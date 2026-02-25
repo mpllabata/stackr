@@ -1,0 +1,4 @@
+.planning/
+build/
+.DS_Store
+*.xcuserstate
