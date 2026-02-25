@@ -32,6 +32,7 @@ target_compile_definitions(MiggyLoops PRIVATE
 target_sources(MiggyLoops PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
+    Source/Audio/AudioEngine.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
