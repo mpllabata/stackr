@@ -38,6 +38,8 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
     Source/UI/InputMeterComponent.cpp
+    Source/UI/LoopTrackComponent.cpp
+    Source/UI/MainButton.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
