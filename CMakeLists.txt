@@ -36,6 +36,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
+    Source/UI/InputMeterComponent.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
