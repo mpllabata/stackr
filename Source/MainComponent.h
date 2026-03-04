@@ -12,6 +12,8 @@
 #include "UI/InputMeterComponent.h"
 #include "UI/LatencyDisplay.h"
 #include "UI/GlitchIndicator.h"
+#include "UI/LoopTrackComponent.h"
+#include "UI/MainButton.h"
 
 #include <memory>
 
@@ -19,14 +21,15 @@
 /*
     Top-level component for Miggy Loops.
 
-    Phase 1 Plan 03: Complete UI shell -- custom device selectors, input level
-    meter, gain and monitor volume knobs, buffer size selector, latency display,
-    glitch indicator, and "no device" message. All on a dark-themed layout.
+    Phase 2 Plan 02: Full loop UI -- LoopTrackComponent showing stacked per-layer
+    waveforms, progress bar, and state colors. MainButton detecting tap/double-tap/
+    long-press on the R key. Full wiring to LoopEngine state transitions.
 
     Inherits juce::Timer to poll audio state at 30 fps for UI updates.
 */
 class MainComponent final : public juce::Component,
-                            public juce::Timer
+                            public juce::Timer,
+                            public juce::KeyListener
 {
 public:
     //==========================================================================
@@ -40,7 +43,21 @@ public:
     // juce::Timer callback -- polls AudioState and triggers repaint
     void timerCallback() override;
 
+    // Expose Component's overloads to avoid [-Woverloaded-virtual] warnings
+    using juce::Component::keyPressed;
+    using juce::Component::keyStateChanged;
+
+    // juce::KeyListener -- handles Cmd+Z (undo) and Cmd+Shift+Z (redo)
+    bool keyPressed (const juce::KeyPress& key, juce::Component* originatingComponent) override;
+    bool keyStateChanged (bool isKeyDown, juce::Component* originatingComponent) override;
+
 private:
+    //==========================================================================
+    // Loop control helpers (called from MainButton callbacks)
+    void handleMainButtonTap();
+    void handleMainButtonDoubleTap();
+    void handleMainButtonLongPress();
+
     //==========================================================================
     // Audio engine (owns AudioDeviceManager and AudioState)
     AudioEngine audioEngine;
@@ -76,6 +93,24 @@ private:
 
     /** Title label: "Miggy Loops". */
     juce::Label titleLabel;
+
+    //==========================================================================
+    // Phase 2 Plan 02: Loop track visualization and control
+
+    /** Loop track visualization: per-layer waveforms, progress bar, state colors. */
+    LoopTrackComponent loopTrack;
+
+    /** Main control button (R key / click). */
+    MainButton mainButton;
+
+    /** Control buttons. */
+    juce::TextButton clearButton { "CLEAR" };
+    juce::TextButton undoButton  { "UNDO" };
+    juce::TextButton redoButton  { "REDO" };
+    juce::TextButton stopButton  { "STOP" };
+
+    /** Tracks the last sample position fed to the waveform thumbnail during recording. */
+    int64_t lastThumbnailFeedPos = 0;
 
     //==========================================================================
     // Local copies read from AudioState on the message thread
