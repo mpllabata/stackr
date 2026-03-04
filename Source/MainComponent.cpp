@@ -3,8 +3,6 @@
 //==============================================================================
 MainComponent::MainComponent()
 {
-    setSize (800, 600);
-
     // Initialise the audio engine -- restores saved device state, starts callback
     audioEngine.initialise();
 
@@ -57,6 +55,9 @@ MainComponent::MainComponent()
     // ------------------------------------------------------------------
     // Poll audio state at 30 fps for smooth UI updates
     startTimerHz (30);
+
+    // Set size LAST -- triggers resized() which requires all components to exist
+    setSize (800, 600);
 }
 
 MainComponent::~MainComponent()
