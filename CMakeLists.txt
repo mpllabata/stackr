@@ -49,24 +49,18 @@ target_link_libraries(MiggyLoops PRIVATE
     juce::juce_recommended_warning_flags
 )
 
-# Signing target: embeds Hardened Runtime and the three required entitlements.
-#
-# Usage: cmake --build build --target sign
-#   (Run AFTER the main build to ensure all resources including the .nib are present.)
-#
-# With a Developer ID Application certificate, replace "-" with the certificate name
-# for notarization-ready distribution signing.
-#
-# NOTE: The Xcode generator handles entitlement embedding automatically via its build
-# phases. With Unix Makefiles (used when full Xcode.app is absent), we provide this
-# explicit sign target instead. When Xcode becomes available, switch to -G Xcode.
-add_custom_target(sign
-    DEPENDS MiggyLoops
+# Disable Xcode's automatic code signing (Finder xattr conflicts).
+# We handle signing in POST_BUILD after stripping extended attributes.
+set_target_properties(MiggyLoops PROPERTIES
+    XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO"
+)
+
+add_custom_command(TARGET MiggyLoops POST_BUILD
     COMMAND xattr -cr "$<TARGET_BUNDLE_DIR:MiggyLoops>"
     COMMAND codesign --force --deep --sign "-"
             --options runtime
             --entitlements "${CMAKE_BINARY_DIR}/MiggyLoops_artefacts/JuceLibraryCode/MiggyLoops.entitlements"
             "$<TARGET_BUNDLE_DIR:MiggyLoops>"
-    COMMENT "Signing app bundle with Hardened Runtime and entitlements"
+    COMMENT "Stripping xattrs and signing with Hardened Runtime + entitlements"
     VERBATIM
 )
