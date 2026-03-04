@@ -39,6 +39,32 @@ struct AudioState
     // True when an audio device is active and streaming
     std::atomic<bool> deviceConnected { false };
 
+    // =========================================================================
+    // Loop engine state
+
+    // Loop engine state (written by message thread via LoopEngine API; read by audio thread)
+    std::atomic<int> loopState { 0 };           // cast to LoopState enum
+
+    // Playback position in samples (written by audio thread; read by UI for progress bar)
+    std::atomic<int64_t> playbackPos { 0 };
+
+    // Loop length in samples (written by message thread when recording stops; read by audio thread)
+    std::atomic<int64_t> loopLength { 0 };
+
+    // Recording position in samples (written by audio thread during recording; read by UI for waveform)
+    std::atomic<int64_t> recordPos { 0 };
+
+    // Flags for UI: has undo available, has redo available
+    std::atomic<bool> undoAvailable { false };
+    std::atomic<bool> redoAvailable { false };
+
+    // Layer count for UI (written by message thread; read by UI)
+    std::atomic<int> layerCount { 0 };
+
+    // Pending playback position (message thread writes; audio thread adopts on next callback)
+    std::atomic<int64_t> pendingPlayPos { 0 };
+    std::atomic<bool> hasPendingPlayPos { false };
+
     // Non-copyable (atomics are not copyable)
     AudioState() = default;
     AudioState (const AudioState&) = delete;

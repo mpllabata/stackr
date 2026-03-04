@@ -1,0 +1,475 @@
+#include "LoopEngine.h"
+
+//==============================================================================
+LoopEngine::LoopEngine (AudioState& state)
+    : audioState (state)
+{
+}
+
+//==============================================================================
+void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
+{
+    currentSampleRate = sampleRate;
+
+    // Pre-allocate all buffers for the maximum loop duration.
+    // setSize args: (numChannels, numSamples, keepExistingContent, clearExtraSpace, avoidReallocating)
+    maxLoopSamples = static_cast<int64_t> (sampleRate * 60.0 * MAX_LOOP_MINUTES);
+    const int maxSamplesInt = static_cast<int> (maxLoopSamples);
+
+    loopBuf.setSize  (1, maxSamplesInt, false, true, false);
+    undoBuf.setSize  (1, maxSamplesInt, false, true, false);
+    redoBuf.setSize  (1, maxSamplesInt, false, true, false);
+
+    loopBuf.clear();
+    undoBuf.clear();
+    redoBuf.clear();
+
+    layerSnapshots.clear();
+
+    loopLengthSamples = 0;
+    recordedSamples   = 0;
+    currentPlayPos    = 0;
+
+    // Reset all loop-related atomics
+    audioState.loopState.store   (static_cast<int> (LoopState::Empty), std::memory_order_relaxed);
+    audioState.playbackPos.store (0, std::memory_order_relaxed);
+    audioState.loopLength.store  (0, std::memory_order_relaxed);
+    audioState.recordPos.store   (0, std::memory_order_relaxed);
+    audioState.undoAvailable.store (false, std::memory_order_relaxed);
+    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+    audioState.layerCount.store  (0, std::memory_order_relaxed);
+    audioState.hasPendingPlayPos.store (false, std::memory_order_relaxed);
+}
+
+//==============================================================================
+void LoopEngine::releaseResources()
+{
+    // Nothing to release -- buffers remain allocated for fast re-prepare.
+    // The audio callback will not be called after this.
+}
+
+//==============================================================================
+// REAL-TIME SAFE: zero alloc, zero locks (except SpinLock ScopedTryLockType)
+void LoopEngine::processBlock (const float* input,
+                               float* const* outputChannelData,
+                               int           numOutputChannels,
+                               int           numSamples,
+                               float         inputGain,
+                               float         monitorGain)
+{
+    // Acquire current state with acquire semantics so all preceding message-thread
+    // stores (loopLength, pendingPlayPos, etc.) are visible.
+    const auto state = static_cast<LoopState> (
+        audioState.loopState.load (std::memory_order_acquire));
+
+    // Check for pending position update from message thread (resume/clear).
+    // This must be checked before we use currentPlayPos.
+    if (audioState.hasPendingPlayPos.load (std::memory_order_acquire))
+    {
+        currentPlayPos = audioState.pendingPlayPos.load (std::memory_order_relaxed);
+        audioState.hasPendingPlayPos.store (false, std::memory_order_release);
+    }
+
+    // Try to acquire the buffer swap lock.
+    // If message thread holds it (undo/redo in progress), we gracefully skip
+    // the lock-protected section and play whatever is in loopBuf currently.
+    juce::SpinLock::ScopedTryLockType tryLock (bufferSwapLock);
+
+    // Get pointer to the live loop buffer's channel data (mono, channel 0)
+    const float* loopData  = loopBuf.getReadPointer (0);
+    float*       loopWrite = loopBuf.getWritePointer (0);
+
+    switch (state)
+    {
+        //----------------------------------------------------------------------
+        case LoopState::Recording:
+        {
+            const int64_t remaining  = maxLoopSamples - recordedSamples;
+            const int     writeCount = static_cast<int> (
+                std::min (static_cast<int64_t> (numSamples), remaining));
+
+            if (writeCount > 0 && input != nullptr)
+            {
+                // Copy input * inputGain into loopBuf at current record position
+                juce::FloatVectorOperations::copyWithMultiply (
+                    loopWrite + recordedSamples, input, inputGain, writeCount);
+            }
+            else if (writeCount > 0)
+            {
+                // No input: write silence into loopBuf for this region
+                juce::FloatVectorOperations::clear (loopWrite + recordedSamples, writeCount);
+            }
+
+            recordedSamples += writeCount;
+            audioState.recordPos.store (recordedSamples, std::memory_order_relaxed);
+
+            // Auto-stop at 5-minute limit: transition to PLAYING without gap
+            if (recordedSamples >= maxLoopSamples)
+            {
+                loopLengthSamples = recordedSamples;
+                audioState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
+                currentPlayPos = 0;
+                audioState.playbackPos.store (0, std::memory_order_relaxed);
+                // Release store on loopState ensures preceding stores are visible
+                audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                                            std::memory_order_release);
+            }
+
+            // Monitor: pass input through to all output channels
+            if (input != nullptr)
+            {
+                for (int ch = 0; ch < numOutputChannels; ++ch)
+                {
+                    if (outputChannelData[ch] != nullptr)
+                    {
+                        juce::FloatVectorOperations::copyWithMultiply (
+                            outputChannelData[ch], input, monitorGain, numSamples);
+                    }
+                }
+            }
+            break;
+        }
+
+        //----------------------------------------------------------------------
+        case LoopState::Playing:
+        {
+            if (loopLengthSamples > 0)
+            {
+                // Handle wrap-around within the block
+                int remaining = numSamples;
+                int outOffset = 0;
+
+                while (remaining > 0)
+                {
+                    const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
+                    const int     chunk = static_cast<int> (
+                        std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
+
+                    // Mix loop into each output channel
+                    for (int ch = 0; ch < numOutputChannels; ++ch)
+                    {
+                        if (outputChannelData[ch] != nullptr)
+                        {
+                            juce::FloatVectorOperations::add (
+                                outputChannelData[ch] + outOffset,
+                                loopData + currentPlayPos,
+                                chunk);
+                        }
+                    }
+
+                    currentPlayPos += chunk;
+                    outOffset      += chunk;
+                    remaining      -= chunk;
+
+                    if (currentPlayPos >= loopLengthSamples)
+                        currentPlayPos = 0;
+                }
+
+                audioState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+            }
+
+            // Monitor: add input * monitorGain onto output
+            if (input != nullptr)
+            {
+                for (int ch = 0; ch < numOutputChannels; ++ch)
+                {
+                    if (outputChannelData[ch] != nullptr)
+                    {
+                        juce::FloatVectorOperations::addWithMultiply (
+                            outputChannelData[ch], input, monitorGain, numSamples);
+                    }
+                }
+            }
+            break;
+        }
+
+        //----------------------------------------------------------------------
+        case LoopState::Overdubbing:
+        {
+            if (loopLengthSamples > 0)
+            {
+                // Handle wrap-around within the block
+                int remaining = numSamples;
+                int outOffset = 0;
+
+                while (remaining > 0)
+                {
+                    const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
+                    const int     chunk = static_cast<int> (
+                        std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
+
+                    // Mix input * inputGain additively INTO loopBuf
+                    if (input != nullptr)
+                    {
+                        for (int i = 0; i < chunk; ++i)
+                        {
+                            loopWrite[currentPlayPos + i] += input[outOffset + i] * inputGain;
+                        }
+                    }
+
+                    // Output = loop contents (now includes overdub)
+                    for (int ch = 0; ch < numOutputChannels; ++ch)
+                    {
+                        if (outputChannelData[ch] != nullptr)
+                        {
+                            juce::FloatVectorOperations::add (
+                                outputChannelData[ch] + outOffset,
+                                loopData + currentPlayPos,
+                                chunk);
+                        }
+                    }
+
+                    currentPlayPos += chunk;
+                    outOffset      += chunk;
+                    remaining      -= chunk;
+
+                    if (currentPlayPos >= loopLengthSamples)
+                        currentPlayPos = 0;
+                }
+
+                audioState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+            }
+
+            // Monitor: add input * monitorGain onto output
+            if (input != nullptr)
+            {
+                for (int ch = 0; ch < numOutputChannels; ++ch)
+                {
+                    if (outputChannelData[ch] != nullptr)
+                    {
+                        juce::FloatVectorOperations::addWithMultiply (
+                            outputChannelData[ch], input, monitorGain, numSamples);
+                    }
+                }
+            }
+            break;
+        }
+
+        //----------------------------------------------------------------------
+        case LoopState::Empty:
+        case LoopState::Stopped:
+        default:
+        {
+            // Output is already cleared by AudioEngine before calling processBlock.
+            // Monitor: pass input through to all output channels
+            if (input != nullptr)
+            {
+                for (int ch = 0; ch < numOutputChannels; ++ch)
+                {
+                    if (outputChannelData[ch] != nullptr)
+                    {
+                        juce::FloatVectorOperations::copyWithMultiply (
+                            outputChannelData[ch], input, monitorGain, numSamples);
+                    }
+                }
+            }
+            break;
+        }
+    }
+
+    // Peak metering: compute peak from input and store for UI
+    if (input != nullptr)
+    {
+        float peak = 0.0f;
+        for (int i = 0; i < numSamples; ++i)
+            peak = std::max (peak, std::abs (input[i]));
+
+        audioState.inputPeakLevel.store (peak, std::memory_order_relaxed);
+    }
+    else
+    {
+        audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
+    }
+}
+
+//==============================================================================
+// --- State transitions (ALL called from message thread) ---
+
+LoopState LoopEngine::getState() const
+{
+    return static_cast<LoopState> (audioState.loopState.load (std::memory_order_acquire));
+}
+
+void LoopEngine::startRecording()
+{
+    // Clear the loop buffer and reset recording state
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        loopBuf.clear();
+    }
+
+    recordedSamples = 0;
+    layerSnapshots.clear();
+
+    audioState.undoAvailable.store (false, std::memory_order_relaxed);
+    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+    audioState.layerCount.store    (0,     std::memory_order_relaxed);
+    audioState.recordPos.store     (0,     std::memory_order_relaxed);
+
+    // Release store ensures preceding relaxed stores are visible before state change
+    audioState.loopState.store (static_cast<int> (LoopState::Recording),
+                                std::memory_order_release);
+}
+
+void LoopEngine::stopRecordingAndPlay()
+{
+    loopLengthSamples = recordedSamples;
+
+    // Store loopLength BEFORE loopState (correct ordering: audio thread reads loopLength
+    // after seeing loopState == Playing)
+    audioState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
+
+    // Set playback to start from beginning
+    currentPlayPos = 0;
+    audioState.pendingPlayPos.store (0, std::memory_order_relaxed);
+    audioState.hasPendingPlayPos.store (true, std::memory_order_release);
+
+    // Release store on loopState ensures loopLength store is visible
+    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+
+    // Capture base layer snapshot (message thread only -- safe to allocate here)
+    if (loopLengthSamples > 0)
+    {
+        layerSnapshots.resize (1);
+        layerSnapshots[0].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
+        layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+}
+
+void LoopEngine::startOverdub()
+{
+    // Snapshot current loopBuf into undoBuf (message thread holds lock during copy)
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        undoBuf.copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    audioState.undoAvailable.store (true,  std::memory_order_relaxed);
+    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+
+    audioState.loopState.store (static_cast<int> (LoopState::Overdubbing),
+                                std::memory_order_release);
+}
+
+void LoopEngine::stopOverdub()
+{
+    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+
+    // Capture overdub layer snapshot (message thread only -- safe to allocate here)
+    if (loopLengthSamples > 0)
+    {
+        if (static_cast<int> (layerSnapshots.size()) < 2)
+            layerSnapshots.push_back (juce::AudioBuffer<float>());
+
+        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
+        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+}
+
+void LoopEngine::stop()
+{
+    audioState.loopState.store (static_cast<int> (LoopState::Stopped),
+                                std::memory_order_release);
+}
+
+void LoopEngine::resume()
+{
+    if (stopBehavior == StopBehavior::ResetToStart)
+    {
+        // Signal audio thread to reset position to start
+        audioState.pendingPlayPos.store (0, std::memory_order_relaxed);
+        audioState.hasPendingPlayPos.store (true, std::memory_order_release);
+    }
+    // If ResumeFromPosition, currentPlayPos is unchanged -- audio thread continues from where it left off
+
+    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+}
+
+void LoopEngine::clear()
+{
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        loopBuf.clear();
+        undoBuf.clear();
+        redoBuf.clear();
+    }
+
+    layerSnapshots.clear();
+
+    loopLengthSamples = 0;
+    recordedSamples   = 0;
+
+    // Signal audio thread to reset position
+    audioState.pendingPlayPos.store (0, std::memory_order_relaxed);
+    audioState.hasPendingPlayPos.store (true, std::memory_order_release);
+
+    audioState.layerCount.store    (0,     std::memory_order_relaxed);
+    audioState.loopLength.store    (0,     std::memory_order_relaxed);
+    audioState.playbackPos.store   (0,     std::memory_order_relaxed);
+    audioState.recordPos.store     (0,     std::memory_order_relaxed);
+    audioState.undoAvailable.store (false, std::memory_order_relaxed);
+    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+
+    audioState.loopState.store (static_cast<int> (LoopState::Empty),
+                                std::memory_order_release);
+}
+
+void LoopEngine::undoOverdub()
+{
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        // Save current post-overdub state to redoBuf
+        redoBuf.copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+        // Restore pre-overdub state from undoBuf
+        loopBuf.copyFrom (0, 0, undoBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    // Pop overdub layer snapshot: keep only the base recording (index 0)
+    if (layerSnapshots.size() > 1)
+        layerSnapshots.resize (1);
+
+    audioState.undoAvailable.store (false, std::memory_order_relaxed);
+    audioState.redoAvailable.store (true,  std::memory_order_relaxed);
+    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+
+    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+}
+
+void LoopEngine::redoOverdub()
+{
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        // Restore post-overdub state from redoBuf
+        loopBuf.copyFrom (0, 0, redoBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    // Restore overdub layer snapshot from loopBuf (which now equals redoBuf)
+    if (loopLengthSamples > 0)
+    {
+        if (static_cast<int> (layerSnapshots.size()) < 2)
+            layerSnapshots.push_back (juce::AudioBuffer<float>());
+
+        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
+        // redoBuf == loopBuf at this point; snapshot from loopBuf
+        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    audioState.undoAvailable.store (true,  std::memory_order_relaxed);
+    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+
+    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+}

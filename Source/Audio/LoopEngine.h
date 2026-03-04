@@ -1,0 +1,123 @@
+#pragma once
+#include <juce_audio_basics/juce_audio_basics.h>
+#include "AudioState.h"
+
+//==============================================================================
+/**
+    LoopState - The state machine states for LoopEngine.
+*/
+enum class LoopState : int
+{
+    Empty       = 0,
+    Recording   = 1,
+    Playing     = 2,
+    Overdubbing = 3,
+    Stopped     = 4
+};
+
+//==============================================================================
+/**
+    LoopEngine - Core real-time loop engine for Miggy Loops.
+
+    Manages audio recording, looped playback, additive overdub, and single-level
+    undo/redo via a state machine. All audio processing runs inside the RT
+    callback (processBlock) with zero allocations and zero locks (except
+    SpinLock::ScopedTryLockType during buffer swap).
+
+    Per-layer buffer snapshots (base recording + up to 1 overdub) are maintained
+    for UI waveform rendering. These snapshots are ONLY accessed from the message
+    thread -- never from processBlock.
+
+    Thread safety:
+      - processBlock() runs on the real-time audio thread: zero alloc, zero locks
+        (SpinLock tryLock only -- never blocks).
+      - All state transition methods (startRecording, stopRecordingAndPlay, etc.)
+        run on the message thread only.
+      - layerSnapshots is strictly message-thread-only.
+*/
+class LoopEngine
+{
+public:
+    //==========================================================================
+    explicit LoopEngine (AudioState& audioState);
+    ~LoopEngine() = default;
+
+    //==========================================================================
+    // Called from AudioEngine::audioDeviceAboutToStart -- allocates buffers
+    void prepare (double sampleRate, int maxBufferSize);
+
+    // Called from AudioEngine::audioDeviceStopped
+    void releaseResources();
+
+    // Called every audio callback -- processes numSamples from input,
+    // writes to output, handles recording/playback/overdub based on state.
+    // REAL-TIME SAFE: zero alloc, zero locks (except SpinLock try-acquire during undo)
+    void processBlock (const float* input, float* const* outputChannelData,
+                       int numOutputChannels, int numSamples,
+                       float inputGain, float monitorGain);
+
+    //==========================================================================
+    // --- State transitions (ALL called from message thread) ---
+    void startRecording();          // EMPTY/STOPPED -> RECORDING
+    void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
+    void startOverdub();            // PLAYING -> OVERDUBBING (snapshots undo buffer + layer)
+    void stopOverdub();             // OVERDUBBING -> PLAYING
+    void stop();                    // PLAYING/OVERDUBBING -> STOPPED
+    void resume();                  // STOPPED -> PLAYING (from current pos or start, based on setting)
+    void clear();                   // any -> EMPTY (resets everything including layer snapshots)
+
+    void undoOverdub();             // swap loopBuf with undoBuf, pop last layer snapshot, go to PLAYING
+    void redoOverdub();             // swap loopBuf with redoBuf, restore layer snapshot, go to PLAYING
+
+    //==========================================================================
+    // Setting: stop behavior
+    enum class StopBehavior { ResumeFromPosition, ResetToStart };
+    void setStopBehavior (StopBehavior b) { stopBehavior = b; }
+
+    //==========================================================================
+    // Read-only accessors for UI (message thread)
+    LoopState getState() const;
+    const juce::AudioBuffer<float>& getLoopBuffer() const { return loopBuf; }
+    int64_t getLoopLengthSamples() const { return loopLengthSamples; }
+    double getCurrentSampleRate() const { return currentSampleRate; }
+
+    // Per-layer snapshots for stacked waveform rendering (message thread only).
+    // Index 0 = base recording. Index 1 = post-overdub (when present).
+    // Maximum 2 entries (base + 1 overdub -- matches single-level undo depth).
+    const std::vector<juce::AudioBuffer<float>>& getLayerSnapshots() const { return layerSnapshots; }
+
+private:
+    //==========================================================================
+    AudioState& audioState;
+
+    // Pre-allocated buffers (allocated in prepare(), never in processBlock)
+    juce::AudioBuffer<float> loopBuf;    // The live loop (mono)
+    juce::AudioBuffer<float> undoBuf;    // Pre-overdub snapshot
+    juce::AudioBuffer<float> redoBuf;    // Post-undo snapshot for redo
+
+    // Per-layer snapshots for UI waveform rendering (message thread only).
+    // Index 0 = base recording. Index 1 = post-overdub (when present).
+    // Max size: 2 (matches 1-level undo depth).
+    // These buffers are NOT used in the RT callback -- only for UI rendering.
+    std::vector<juce::AudioBuffer<float>> layerSnapshots;
+
+    // SpinLock for undo/redo buffer swap (message thread holds lock during copy;
+    // audio thread uses ScopedTryLockType -- never blocks)
+    juce::SpinLock bufferSwapLock;
+
+    int64_t loopLengthSamples = 0;
+    int64_t recordedSamples = 0;
+    int64_t maxLoopSamples = 0;
+
+    // Audio thread owns currentPlayPos (plain int64_t, not atomic).
+    // Message thread communicates position changes via pendingPlayPos/hasPendingPlayPos in AudioState.
+    int64_t currentPlayPos = 0;
+
+    double currentSampleRate = 44100.0;
+
+    StopBehavior stopBehavior = StopBehavior::ResetToStart;
+
+    static constexpr double MAX_LOOP_MINUTES = 5.0;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoopEngine)
+};
