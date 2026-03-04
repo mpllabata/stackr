@@ -33,6 +33,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp

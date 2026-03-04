@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include "AudioState.h"
+#include "LoopEngine.h"
 
 //==============================================================================
 /**
@@ -54,6 +55,12 @@ public:
     */
     AudioState& getAudioState() { return audioState; }
 
+    /**
+        Expose the LoopEngine for UI control (state transitions, UI queries).
+        All LoopEngine state transition methods are message-thread only.
+    */
+    LoopEngine& getLoopEngine() { return loopEngine; }
+
     //==========================================================================
     // juce::AudioIODeviceCallback -- real-time thread, lock-free, zero-alloc
 
@@ -82,6 +89,9 @@ private:
     //==========================================================================
     juce::AudioDeviceManager deviceManager;
     AudioState audioState;
+
+    // LoopEngine must be declared after audioState (it takes AudioState& in its constructor)
+    LoopEngine loopEngine { audioState };
 
     // Application properties for device state persistence
     juce::ApplicationProperties appProperties;

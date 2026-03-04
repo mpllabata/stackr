@@ -96,45 +96,22 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     juce::ScopedNoDenormals noDenormals;
 
     // Read gain values (written by UI thread) -- relaxed: no ordering needed
-    const float inputGainValue  = audioState.inputGain.load  (std::memory_order_relaxed);
+    const float inputGainValue   = audioState.inputGain.load   (std::memory_order_relaxed);
     const float monitorGainValue = audioState.monitorGain.load (std::memory_order_relaxed);
-    const float totalGain = inputGainValue * monitorGainValue;
 
     // Get input pointer (mono input channel 0)
     const float* input = (numInputChannels > 0) ? inputChannelData[0] : nullptr;
 
-    if (input != nullptr)
+    // Clear all output channels -- LoopEngine adds to output (does not overwrite)
+    for (int ch = 0; ch < numOutputChannels; ++ch)
     {
-        // Track peak level for UI metering
-        float peak = 0.0f;
-        for (int i = 0; i < numSamples; ++i)
-            peak = std::max (peak, std::abs (input[i] * inputGainValue));
-
-        audioState.inputPeakLevel.store (peak, std::memory_order_relaxed);
-
-        // Passthrough: copy input to all output channels with combined gain
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-        {
-            if (outputChannelData[ch] != nullptr)
-            {
-                juce::FloatVectorOperations::copyWithMultiply (
-                    outputChannelData[ch], input, totalGain, numSamples);
-            }
-        }
+        if (outputChannelData[ch] != nullptr)
+            juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
     }
-    else
-    {
-        // No input: silence all outputs
-        audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
 
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-        {
-            if (outputChannelData[ch] != nullptr)
-            {
-                juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
-            }
-        }
-    }
+    // Delegate all audio processing to LoopEngine
+    loopEngine.processBlock (input, outputChannelData, numOutputChannels,
+                             numSamples, inputGainValue, monitorGainValue);
 }
 
 //==============================================================================
@@ -157,11 +134,15 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     audioState.roundTripLatencyMs.store (rttMs, std::memory_order_relaxed);
 
     audioState.deviceConnected.store (true, std::memory_order_relaxed);
+
+    // Prepare LoopEngine: allocates buffers for 5-minute max at current sample rate
+    loopEngine.prepare (sampleRate, bufferSize);
 }
 
 //==============================================================================
 void AudioEngine::audioDeviceStopped()
 {
+    loopEngine.releaseResources();
     audioState.deviceConnected.store (false, std::memory_order_relaxed);
 }
 
