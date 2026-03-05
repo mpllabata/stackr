@@ -206,10 +206,22 @@ void MainComponent::handleMainButtonDoubleTap()
 void MainComponent::handleMainButtonLongPress()
 {
     auto& le = audioEngine.getLoopEngine();
-    le.undoOverdub();
-    // Rebuild layer thumbnails -- undo removes overdub layer (layerSnapshots back to 1 entry)
-    loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-        le.getLoopLengthSamples(), le.getCurrentSampleRate());
+    auto state = le.getState();
+
+    // 2+ layers: undo the overdub (remove most recent layer)
+    if (audioEngine.getAudioState().undoAvailable.load (std::memory_order_relaxed))
+    {
+        le.undoOverdub();
+        loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
+            le.getLoopLengthSamples(), le.getCurrentSampleRate());
+    }
+    // 1 layer only: clear the whole track
+    else if (state != LoopState::Empty && state != LoopState::Recording)
+    {
+        le.clear();
+        loopTrack.flashClear();
+        lastThumbnailFeedPos = 0;
+    }
 }
 
 //==============================================================================
@@ -233,6 +245,18 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         le.undoOverdub();
         loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
             le.getLoopLengthSamples(), le.getCurrentSampleRate());
+        return true;
+    }
+
+    // Spacebar = stop / resume (same as stop button)
+    if (key.getKeyCode() == juce::KeyPress::spaceKey)
+    {
+        auto& le = audioEngine.getLoopEngine();
+        auto state = le.getState();
+        if (state == LoopState::Playing || state == LoopState::Overdubbing)
+            le.stop();
+        else if (state == LoopState::Stopped)
+            le.resume();
         return true;
     }
 

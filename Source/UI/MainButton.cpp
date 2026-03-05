@@ -3,7 +3,7 @@
 //==============================================================================
 MainButton::MainButton()
 {
-    setWantsKeyboardFocus (false); // key events come via keyStateChanged from parent
+    setWantsKeyboardFocus (false); // key events come via KeyListener from parent
 }
 
 //==============================================================================
@@ -14,75 +14,171 @@ void MainButton::setLoopState (LoopState state)
 }
 
 //==============================================================================
-bool MainButton::keyPressed (const juce::KeyPress& /*key*/, juce::Component* /*originatingComponent*/)
+// Keyboard: keyPressed fires on initial press AND every key repeat.
+// We use this as the reliable trigger for "R is being pressed" and start
+// a polling timer to detect long-press and release (since keyStateChanged
+// release events are unreliable with macOS key repeat).
+bool MainButton::keyPressed (const juce::KeyPress& key, juce::Component* /*originatingComponent*/)
 {
-    return false; // handled in keyStateChanged
+    auto kc = key.getKeyCode();
+    if (kc == 'r' || kc == 'R')
+    {
+        if (! isKeyHeld)
+        {
+            // First press — begin tracking
+            isKeyHeld = true;
+            keyDownTime = juce::Time::currentTimeMillis();
+            keyLongPressFired = false;
+
+            // Start polling at 50ms to detect hold duration + release
+            timerMode = TimerMode::KeyHeldPoll;
+            startTimer (POLL_INTERVAL_MS);
+        }
+        // Return true on all R events (initial + repeat) to suppress macOS bonk
+        return true;
+    }
+    return false;
 }
 
 //==============================================================================
+// keyStateChanged: MUST return false so that keyPressed is called afterwards.
+// On macOS, JUCE calls keyStateChanged BEFORE keyPressed. If we return true
+// here, keyPressed is never reached and gesture detection breaks.
 bool MainButton::keyStateChanged (bool /*isKeyDown*/, juce::Component* /*originatingComponent*/)
 {
-    bool rDown = juce::KeyPress::isKeyCurrentlyDown ('r')
-              || juce::KeyPress::isKeyCurrentlyDown ('R');
+    return false;
+}
 
-    if (rDown && !isHeld)
+//==============================================================================
+// Mouse: mouseDown starts hold tracking, mouseUp resolves the gesture.
+// Mouse events are reliable on macOS (unlike keyboard release), so no polling needed.
+void MainButton::mouseDown (const juce::MouseEvent& /*event*/)
+{
+    mouseDownTime = juce::Time::currentTimeMillis();
+    isMouseHeld = true;
+    mouseLongPressFired = false;
+
+    // Start polling timer for mouse long-press detection
+    // (only if keyboard isn't already being tracked)
+    if (timerMode == TimerMode::None || timerMode == TimerMode::DoubleTapWait)
     {
-        // Key just pressed
-        keyDownTime = juce::Time::currentTimeMillis();
-        isHeld = true;
+        // If waiting for double-tap, cancel it — mouse click overrides
+        if (timerMode == TimerMode::DoubleTapWait)
+        {
+            stopTimer();
+            lastTapTime = 0;
+        }
+        timerMode = TimerMode::MouseHeldPoll;
+        startTimer (POLL_INTERVAL_MS);
     }
-    else if (!rDown && isHeld)
-    {
-        // Key just released
-        isHeld = false;
-        int64_t now = juce::Time::currentTimeMillis();
-        int64_t holdMs = now - keyDownTime;
+}
 
-        if (holdMs >= LONG_PRESS_MS)
-        {
-            if (onLongPress)
-                onLongPress();
-        }
-        else
-        {
-            // Check for double-tap
-            if (lastTapTime > 0 && (now - lastTapTime) <= DOUBLE_TAP_MS)
-            {
-                // Double-tap detected
-                lastTapTime = 0;
-                stopTimer();
-                if (onDoubleTap)
-                    onDoubleTap();
-            }
-            else
-            {
-                // Possible single tap -- wait to see if a second tap comes
-                lastTapTime = now;
-                startTimer (DOUBLE_TAP_MS + 10);
-            }
-        }
+void MainButton::mouseUp (const juce::MouseEvent& /*event*/)
+{
+    isMouseHeld = false;
+
+    if (timerMode == TimerMode::MouseHeldPoll)
+    {
+        stopTimer();
+        timerMode = TimerMode::None;
     }
 
-    return false; // don't consume key events globally
+    if (mouseLongPressFired)
+    {
+        mouseLongPressFired = false;
+        return;  // already handled
+    }
+
+    // Quick click = single tap
+    if (onSingleTap)
+        onSingleTap();
 }
 
 //==============================================================================
 void MainButton::timerCallback()
 {
-    stopTimer();
-    if (lastTapTime > 0)
+    if (timerMode == TimerMode::KeyHeldPoll)
     {
-        lastTapTime = 0;
-        if (onSingleTap)
-            onSingleTap();
+        // Poll whether R is still physically held
+        bool stillDown = juce::KeyPress::isKeyCurrentlyDown ('r')
+                      || juce::KeyPress::isKeyCurrentlyDown ('R');
+
+        if (stillDown)
+        {
+            // Key still held — check for long-press threshold
+            int64_t holdMs = juce::Time::currentTimeMillis() - keyDownTime;
+            if (holdMs >= LONG_PRESS_MS && ! keyLongPressFired)
+            {
+                keyLongPressFired = true;
+                if (onLongPress)
+                    onLongPress();
+            }
+            // Keep polling
+        }
+        else
+        {
+            // Key released (detected by poll)
+            stopTimer();
+            isKeyHeld = false;
+            timerMode = TimerMode::None;
+
+            if (keyLongPressFired)
+                return;  // long press already handled
+
+            // Quick tap — run shared tap/double-tap logic
+            handleQuickRelease();
+        }
+    }
+    else if (timerMode == TimerMode::MouseHeldPoll)
+    {
+        // Check for mouse long-press threshold
+        if (isMouseHeld)
+        {
+            int64_t holdMs = juce::Time::currentTimeMillis() - mouseDownTime;
+            if (holdMs >= LONG_PRESS_MS && ! mouseLongPressFired)
+            {
+                mouseLongPressFired = true;
+                if (onLongPress)
+                    onLongPress();
+            }
+        }
+        // mouseUp handles stopping the timer
+    }
+    else if (timerMode == TimerMode::DoubleTapWait)
+    {
+        // No second tap arrived within the window — single tap confirmed
+        stopTimer();
+        timerMode = TimerMode::None;
+        if (lastTapTime > 0)
+        {
+            lastTapTime = 0;
+            if (onSingleTap)
+                onSingleTap();
+        }
     }
 }
 
 //==============================================================================
-void MainButton::mouseDown (const juce::MouseEvent& /*event*/)
+// Shared logic for when a quick tap ends (key released quickly).
+// Handles single-tap vs double-tap detection.
+void MainButton::handleQuickRelease()
 {
-    if (onSingleTap)
-        onSingleTap();
+    int64_t now = juce::Time::currentTimeMillis();
+
+    if (lastTapTime > 0 && (now - lastTapTime) <= DOUBLE_TAP_MS)
+    {
+        // Second tap within window — double-tap detected
+        lastTapTime = 0;
+        if (onDoubleTap)
+            onDoubleTap();
+    }
+    else
+    {
+        // First tap — wait for possible second tap
+        lastTapTime = now;
+        timerMode = TimerMode::DoubleTapWait;
+        startTimer (DOUBLE_TAP_MS + 10);
+    }
 }
 
 //==============================================================================
