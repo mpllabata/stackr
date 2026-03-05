@@ -11,6 +11,10 @@ AudioEngine::AudioEngine()
     options.filenameSuffix   = ".settings";
     options.osxLibrarySubFolder = "Application Support";
     appProperties.setStorageParameters (options);
+
+    // Create 4 LoopEngine instances, each bound to its own TrackState
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        loopEngines[t] = std::make_unique<LoopEngine> (trackStates[t]);
 }
 
 AudioEngine::~AudioEngine()
@@ -102,16 +106,81 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     // Get input pointer (mono input channel 0)
     const float* input = (numInputChannels > 0) ? inputChannelData[0] : nullptr;
 
-    // Clear all output channels -- LoopEngine adds to output (does not overwrite)
+    // Clear all output channels -- engines add to output (do not overwrite)
     for (int ch = 0; ch < numOutputChannels; ++ch)
     {
         if (outputChannelData[ch] != nullptr)
             juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
     }
 
-    // Delegate all audio processing to LoopEngine
-    loopEngine.processBlock (input, outputChannelData, numOutputChannels,
-                             numSamples, inputGainValue, monitorGainValue);
+    // Clear the scratch buffer (receives muted/solo-suppressed track output)
+    scratchOutput.clear();
+
+    // Solo detection pass: if any track is soloed, only soloed tracks contribute audio
+    bool anySoloed = false;
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        if (trackStates[t].soloed.load (std::memory_order_relaxed))
+        {
+            anySoloed = true;
+            break;
+        }
+    }
+
+    // Main mixing loop: iterate all 4 tracks
+    // Monitoring is heard exactly once (not 4x): the first contributing track
+    // gets the real monitorGain; all others get 0.0f.
+    bool monitorDone = false;
+
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const bool muted  = trackStates[t].muted.load  (std::memory_order_relaxed);
+        const bool soloed = trackStates[t].soloed.load (std::memory_order_relaxed);
+        const float vol   = trackStates[t].volume.load (std::memory_order_relaxed);
+
+        // Solo overrides mute (Boss RC behavior): if soloed, always contribute.
+        // If no track is soloed: contribute unless muted.
+        const bool contributes = soloed || (!muted && !anySoloed);
+
+        float* const* outBufs = contributes ? outputChannelData : scratchPtrs;
+
+        // First contributing track gets real monitoring; all others get 0
+        const float thisMonitorGain = (contributes && !monitorDone) ? monitorGainValue : 0.0f;
+        if (contributes && !monitorDone)
+            monitorDone = true;
+
+        loopEngines[t]->processBlock (input, outBufs, numOutputChannels,
+                                      numSamples, inputGainValue * vol, thisMonitorGain);
+    }
+
+    // If NO track contributed (all muted, no solo), add input monitoring manually
+    // so the player always hears themselves.
+    if (input != nullptr && !monitorDone)
+    {
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+        {
+            if (outputChannelData[ch] != nullptr)
+            {
+                juce::FloatVectorOperations::addWithMultiply (
+                    outputChannelData[ch], input, inputGainValue * monitorGainValue, numSamples);
+            }
+        }
+    }
+
+    // Peak metering: compute peak from input and store for UI
+    // (done once here, not per-track)
+    if (input != nullptr)
+    {
+        float peak = 0.0f;
+        for (int i = 0; i < numSamples; ++i)
+            peak = std::max (peak, std::abs (input[i]));
+
+        audioState.inputPeakLevel.store (peak, std::memory_order_relaxed);
+    }
+    else
+    {
+        audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
+    }
 }
 
 //==============================================================================
@@ -135,14 +204,31 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 
     audioState.deviceConnected.store (true, std::memory_order_relaxed);
 
-    // Prepare LoopEngine: allocates buffers for 5-minute max at current sample rate
-    loopEngine.prepare (sampleRate, bufferSize);
+    // 96 kHz warning: LoopEngine buffers handle this via maxLoopSamples math,
+    // but log a note for developer awareness.
+    if (sampleRate > 50000.0)
+    {
+        juce::Logger::writeToLog ("AudioEngine: sample rate " +
+                                  juce::String (sampleRate) +
+                                  " Hz -- buffers will be larger than at 44.1/48 kHz");
+    }
+
+    // Allocate scratch buffer (2 channels, current buffer size)
+    scratchOutput.setSize (2, bufferSize);
+    scratchPtrs[0] = scratchOutput.getWritePointer (0);
+    scratchPtrs[1] = scratchOutput.getWritePointer (1);
+
+    // Prepare all 4 LoopEngine instances
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        loopEngines[t]->prepare (sampleRate, bufferSize);
 }
 
 //==============================================================================
 void AudioEngine::audioDeviceStopped()
 {
-    loopEngine.releaseResources();
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        loopEngines[t]->releaseResources();
+
     audioState.deviceConnected.store (false, std::memory_order_relaxed);
 }
 

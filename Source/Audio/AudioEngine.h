@@ -3,6 +3,7 @@
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_data_structures/juce_data_structures.h>
 #include "AudioState.h"
+#include "TrackState.h"
 #include "LoopEngine.h"
 
 //==============================================================================
@@ -11,8 +12,9 @@
 
     Owns the AudioDeviceManager and handles:
       - Separate input/output device selection
-      - Lock-free real-time passthrough callback
+      - Lock-free real-time passthrough callback with 4-track mixing
       - Atomic level metering via AudioState
+      - Per-track volume/mute/solo via TrackState array
       - Device state persistence across launches (via PropertiesFile)
       - Graceful device disconnect/reconnect handling
 
@@ -25,6 +27,9 @@ class AudioEngine final : public juce::AudioIODeviceCallback,
                           public juce::ChangeListener
 {
 public:
+    //==========================================================================
+    static constexpr int NUM_TRACKS = 4;
+
     //==========================================================================
     AudioEngine();
     ~AudioEngine() override;
@@ -56,10 +61,18 @@ public:
     AudioState& getAudioState() { return audioState; }
 
     /**
-        Expose the LoopEngine for UI control (state transitions, UI queries).
+        Expose per-track TrackState for UI polling and control.
+    */
+    TrackState& getTrackState (int i) { return trackStates[i]; }
+
+    /**
+        Expose a LoopEngine for UI control (state transitions, UI queries).
         All LoopEngine state transition methods are message-thread only.
     */
-    LoopEngine& getLoopEngine() { return loopEngine; }
+    LoopEngine& getLoopEngine (int i) { return *loopEngines[i]; }
+
+    /** Convenience: number of tracks. */
+    static constexpr int getNumTracks() { return NUM_TRACKS; }
 
     //==========================================================================
     // juce::AudioIODeviceCallback -- real-time thread, lock-free, zero-alloc
@@ -90,8 +103,13 @@ private:
     juce::AudioDeviceManager deviceManager;
     AudioState audioState;
 
-    // LoopEngine must be declared after audioState (it takes AudioState& in its constructor)
-    LoopEngine loopEngine { audioState };
+    // Per-track state and engine arrays (trackStates must be declared before loopEngines)
+    TrackState trackStates[NUM_TRACKS];
+    std::unique_ptr<LoopEngine> loopEngines[NUM_TRACKS];
+
+    // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
+    juce::AudioBuffer<float> scratchOutput;
+    float* scratchPtrs[2] = { nullptr, nullptr };
 
     // Application properties for device state persistence
     juce::ApplicationProperties appProperties;
