@@ -162,6 +162,11 @@ void TrackRowComponent::setSoloed (bool soloed)
     soloButton.repaint();
 }
 
+void TrackRowComponent::setVolume (float vol)
+{
+    volumeSlider.setValue (static_cast<double> (vol), juce::dontSendNotification);
+}
+
 void TrackRowComponent::setMultiplierVisible (bool visible)
 {
     multiplierButton.setVisible (visible);

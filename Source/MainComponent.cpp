@@ -177,7 +177,7 @@ MainComponent::MainComponent()
     startTimerHz (30);
 
     // Set size LAST -- triggers resized() which requires all components to exist
-    setSize (800, 650);
+    setSize (800, 820);
 }
 
 MainComponent::~MainComponent()
@@ -196,29 +196,25 @@ void MainComponent::handleMainButtonTap()
 
     if (state == LoopState::Empty)
     {
-        if (masterLoopLength == 0)
-        {
-            // First track -- free-length recording
-            le.startRecording();
-            trackRows[activeTrack]->startThumbnailRecording (
-                audioEngine.getAudioState().currentSampleRate.load());
-            lastThumbnailFeedPos[activeTrack] = 0;
-        }
-        else
-        {
-            // Subsequent tracks -- quantized to master loop length * multiplier
-            int64_t targetLength = masterLoopLength * trackMultiplier[activeTrack];
-            le.startRecordingWithLength (targetLength);
-            trackRows[activeTrack]->startThumbnailRecording (
-                audioEngine.getAudioState().currentSampleRate.load());
-            lastThumbnailFeedPos[activeTrack] = 0;
-        }
+        // Always free-length recording -- quantization happens on stop
+        le.startRecording();
+        trackRows[activeTrack]->startThumbnailRecording (
+            audioEngine.getAudioState().currentSampleRate.load());
+        lastThumbnailFeedPos[activeTrack] = 0;
     }
     else if (state == LoopState::Recording)
     {
-        le.stopRecordingAndPlay();
         if (masterLoopLength == 0)
+        {
+            // First track defines master loop length
+            le.stopRecordingAndPlay();
             masterLoopLength = le.getLoopLengthSamples();
+        }
+        else
+        {
+            // Subsequent tracks snap to nearest multiple of master length (1x-8x)
+            le.stopRecordingQuantized (masterLoopLength, 8);
+        }
         rebuildLayerThumbnails (activeTrack);
         updateTrackVisibility();
     }
@@ -275,6 +271,35 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
     if (kc >= '1' && kc <= '4')
     {
         setActiveTrack (kc - '1');
+        return true;
+    }
+
+    // Up/Down arrows: select track
+    if (kc == juce::KeyPress::upKey)
+    {
+        if (activeTrack > 0)
+            setActiveTrack (activeTrack - 1);
+        return true;
+    }
+    if (kc == juce::KeyPress::downKey)
+    {
+        if (activeTrack < NUM_TRACKS - 1)
+            setActiveTrack (activeTrack + 1);
+        return true;
+    }
+
+    // Left/Right arrows: adjust active track volume
+    if (kc == juce::KeyPress::leftKey || kc == juce::KeyPress::rightKey)
+    {
+        auto& ts = audioEngine.getTrackState (activeTrack);
+        float vol = ts.volume.load (std::memory_order_relaxed);
+        float step = 0.05f;
+        if (kc == juce::KeyPress::leftKey)
+            vol = std::max (0.0f, vol - step);
+        else
+            vol = std::min (1.5f, vol + step);
+        ts.volume.store (vol, std::memory_order_relaxed);
+        trackRows[activeTrack]->setVolume (vol);
         return true;
     }
 
@@ -359,18 +384,9 @@ void MainComponent::clearAllTracks()
 //==============================================================================
 void MainComponent::updateTrackVisibility()
 {
-    int highestNonEmpty = -1;
-    for (int t = NUM_TRACKS - 1; t >= 0; --t)
-        if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
-            { highestNonEmpty = t; break; }
-
+    // All 4 tracks always visible
     for (int t = 0; t < NUM_TRACKS; ++t)
-    {
-        bool hasContent   = (audioEngine.getLoopEngine (t).getState() != LoopState::Empty);
-        bool isActiveTrack = (t == activeTrack);
-        bool isHintTrack  = (t == highestNonEmpty + 1 && t < NUM_TRACKS);
-        trackRows[t]->setVisible (hasContent || isActiveTrack || isHintTrack);
-    }
+        trackRows[t]->setVisible (true);
     resized();
 }
 
@@ -513,9 +529,6 @@ void MainComponent::resized()
 
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
-        if (!trackRows[t]->isVisible())
-            continue;
-
         if (t == activeTrack)
             activeTrackY = y;
 

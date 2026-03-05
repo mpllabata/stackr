@@ -356,6 +356,47 @@ void LoopEngine::stopRecordingAndPlay()
                                  std::memory_order_relaxed);
 }
 
+void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier)
+{
+    // Snap recordedSamples to nearest multiple of masterLength (round up, min 1x)
+    int64_t multiplier = (recordedSamples + masterLength - 1) / masterLength; // ceil division
+    if (multiplier < 1) multiplier = 1;
+    if (multiplier > maxMultiplier) multiplier = maxMultiplier;
+
+    loopLengthSamples = masterLength * multiplier;
+
+    // Clamp to what we actually have buffer space for
+    if (loopLengthSamples > static_cast<int64_t> (loopBuf.getNumSamples()))
+        loopLengthSamples = static_cast<int64_t> (loopBuf.getNumSamples());
+
+    // Zero-fill any gap between what was recorded and the quantized length
+    if (recordedSamples < loopLengthSamples)
+    {
+        loopBuf.clear (0, static_cast<int> (recordedSamples),
+                       static_cast<int> (loopLengthSamples - recordedSamples));
+    }
+
+    trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
+
+    currentPlayPos = 0;
+    trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
+    trackState.hasPendingPlayPos.store (true, std::memory_order_release);
+
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+
+    // Capture base layer snapshot
+    if (loopLengthSamples > 0)
+    {
+        layerSnapshots.resize (1);
+        layerSnapshots[0].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
+        layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+}
+
 void LoopEngine::startOverdub()
 {
     // Snapshot current loopBuf into undoBuf (message thread holds lock during copy)

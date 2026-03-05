@@ -117,6 +117,7 @@ public:
     void setActive (bool active);
     void setMuted (bool muted);
     void setSoloed (bool soloed);
+    void setVolume (float vol);
     void setMultiplierVisible (bool visible);
 
     //==========================================================================

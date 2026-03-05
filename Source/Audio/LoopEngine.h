@@ -61,6 +61,7 @@ public:
     void startRecording();          // EMPTY/STOPPED -> RECORDING
     void startRecordingWithLength (int64_t targetLength); // EMPTY/STOPPED -> RECORDING, with fixed loop length
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
+    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = 8); // RECORDING -> PLAYING, snap to nearest multiple of masterLength
     void startOverdub();            // PLAYING -> OVERDUBBING (snapshots undo buffer + layer)
     void stopOverdub();             // OVERDUBBING -> PLAYING
     void stop();                    // PLAYING/OVERDUBBING -> STOPPED
