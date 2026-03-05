@@ -53,26 +53,63 @@ MainComponent::MainComponent()
     addAndMakeVisible (noDeviceLabel);
 
     // ------------------------------------------------------------------
-    // Phase 2 Plan 02: Loop track visualization
-    addAndMakeVisible (loopTrack);
+    // Phase 3 Plan 02: 4-track row components
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        trackRows[t] = std::make_unique<TrackRowComponent> (t);
 
+        // Volume callback: write to TrackState atomic
+        trackRows[t]->onVolumeChanged = [this, t] (float v)
+        {
+            audioEngine.getTrackState (t).volume.store (v, std::memory_order_relaxed);
+        };
+
+        // Mute toggle callback: flip muted flag, update button visual
+        trackRows[t]->onMuteToggled = [this, t]()
+        {
+            auto& ts = audioEngine.getTrackState (t);
+            bool wasMuted = ts.muted.load (std::memory_order_relaxed);
+            ts.muted.store (!wasMuted, std::memory_order_relaxed);
+            trackRows[t]->setMuted (!wasMuted);
+        };
+
+        // Solo toggle callback: flip soloed flag, update button visual
+        trackRows[t]->onSoloToggled = [this, t]()
+        {
+            auto& ts = audioEngine.getTrackState (t);
+            bool wasSoloed = ts.soloed.load (std::memory_order_relaxed);
+            ts.soloed.store (!wasSoloed, std::memory_order_relaxed);
+            trackRows[t]->setSoloed (!wasSoloed);
+        };
+
+        // Multiplier callback: store per-track multiplier
+        trackRows[t]->onMultiplierChanged = [this, t] (int m)
+        {
+            trackMultiplier[t] = m;
+        };
+
+        addAndMakeVisible (*trackRows[t]);
+    }
+
+    // ------------------------------------------------------------------
     // Main control button -- R key events routed via addKeyListener
-    addAndMakeVisible (mainButton);
+    mainButton = std::make_unique<MainButton>();
+
+    mainButton->onSingleTap  = [this]() { handleMainButtonTap(); };
+    mainButton->onDoubleTap  = [this]() { handleMainButtonDoubleTap(); };
+    mainButton->onLongPress  = [this]() { handleMainButtonLongPress(); };
+
+    addAndMakeVisible (*mainButton);
 
     // Required for keyStateChanged to reach MainButton via addKeyListener
     setWantsKeyboardFocus (true);
-    // Route key events to MainButton (gesture detection) and this component (Cmd+Z)
-    addKeyListener (&mainButton);
+    // Route key events to MainButton (gesture detection) and this component (number keys, Cmd+Z, etc.)
+    addKeyListener (mainButton.get());
     addKeyListener (this);
-
-    // Wire MainButton gesture callbacks
-    mainButton.onSingleTap  = [this]() { handleMainButtonTap(); };
-    mainButton.onDoubleTap  = [this]() { handleMainButtonDoubleTap(); };
-    mainButton.onLongPress  = [this]() { handleMainButtonLongPress(); };
 
     // ------------------------------------------------------------------
     // Control buttons: style and wire callbacks
-    auto styleButton = [](juce::TextButton& btn)
+    auto styleButton = [] (juce::TextButton& btn)
     {
         btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2a3e));
         btn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
@@ -91,56 +128,62 @@ MainComponent::MainComponent()
 
     clearButton.onClick = [this]()
     {
-        audioEngine.getLoopEngine().clear();
-        loopTrack.flashClear();
-        lastThumbnailFeedPos = 0;
+        auto& le = audioEngine.getLoopEngine (activeTrack);
+        le.clear();
+        trackRows[activeTrack]->flashClear();
+        lastThumbnailFeedPos[activeTrack] = 0;
+
+        // Check if we should reset masterLoopLength
+        bool anyTrackHasContent = false;
+        for (int t = 0; t < NUM_TRACKS; ++t)
+            if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
+                anyTrackHasContent = true;
+        if (!anyTrackHasContent)
+            masterLoopLength = 0;
+
+        updateTrackVisibility();
     };
 
     undoButton.onClick = [this]()
     {
-        auto& le = audioEngine.getLoopEngine();
-        le.undoOverdub();
-        // Rebuild all layer thumbnails -- undo removes the overdub layer
-        loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-            le.getLoopLengthSamples(), le.getCurrentSampleRate());
+        audioEngine.getLoopEngine (activeTrack).undoOverdub();
+        rebuildLayerThumbnails (activeTrack);
     };
 
     redoButton.onClick = [this]()
     {
-        auto& le = audioEngine.getLoopEngine();
-        le.redoOverdub();
-        // Rebuild all layer thumbnails -- redo restores the overdub layer
-        loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-            le.getLoopLengthSamples(), le.getCurrentSampleRate());
+        audioEngine.getLoopEngine (activeTrack).redoOverdub();
+        rebuildLayerThumbnails (activeTrack);
     };
 
     stopButton.onClick = [this]()
     {
-        auto& le = audioEngine.getLoopEngine();
-        auto state = le.getState();
-        if (state == LoopState::Stopped)
-            le.resume();
-        else if (state == LoopState::Playing || state == LoopState::Overdubbing)
-            le.stop();
+        audioEngine.getLoopEngine (activeTrack).stop();
     };
 
     // Initial button states
     undoButton.setEnabled (false);
     redoButton.setEnabled (false);
     clearButton.setEnabled (false);
+    stopButton.setEnabled (false);
+
+    // ------------------------------------------------------------------
+    // Initialize active track and visibility
+    setActiveTrack (0);
+    updateTrackVisibility();
 
     // ------------------------------------------------------------------
     // Poll audio state at 30 fps for smooth UI updates
     startTimerHz (30);
 
     // Set size LAST -- triggers resized() which requires all components to exist
-    setSize (800, 600);
+    setSize (800, 650);
 }
 
 MainComponent::~MainComponent()
 {
     stopTimer();
-    removeKeyListener (&mainButton);
+    removeKeyListener (mainButton.get());
     removeKeyListener (this);
     audioEngine.shutdown();
 }
@@ -148,115 +191,130 @@ MainComponent::~MainComponent()
 //==============================================================================
 void MainComponent::handleMainButtonTap()
 {
-    auto& le = audioEngine.getLoopEngine();
+    auto& le = audioEngine.getLoopEngine (activeTrack);
     auto state = le.getState();
 
-    switch (state)
+    if (state == LoopState::Empty)
     {
-        case LoopState::Empty:
+        if (masterLoopLength == 0)
+        {
+            // First track -- free-length recording
             le.startRecording();
-            loopTrack.startThumbnailRecording (le.getCurrentSampleRate());
-            lastThumbnailFeedPos = 0;
-            break;
-
-        case LoopState::Recording:
-            le.stopRecordingAndPlay();
-            // Rebuild layer thumbnails from the completed base recording
-            loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-                le.getLoopLengthSamples(), le.getCurrentSampleRate());
-            break;
-
-        case LoopState::Playing:
-            le.startOverdub();
-            // No thumbnail rebuild here -- overdub layer captured on stopOverdub
-            break;
-
-        case LoopState::Overdubbing:
-            le.stopOverdub();
-            // Rebuild layer thumbnails -- overdub layer now captured in layerSnapshots[1]
-            loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-                le.getLoopLengthSamples(), le.getCurrentSampleRate());
-            break;
-
-        case LoopState::Stopped:
-            le.resume();
-            break;
+            trackRows[activeTrack]->startThumbnailRecording (
+                audioEngine.getAudioState().currentSampleRate.load());
+            lastThumbnailFeedPos[activeTrack] = 0;
+        }
+        else
+        {
+            // Subsequent tracks -- quantized to master loop length * multiplier
+            int64_t targetLength = masterLoopLength * trackMultiplier[activeTrack];
+            le.startRecordingWithLength (targetLength);
+            trackRows[activeTrack]->startThumbnailRecording (
+                audioEngine.getAudioState().currentSampleRate.load());
+            lastThumbnailFeedPos[activeTrack] = 0;
+        }
+    }
+    else if (state == LoopState::Recording)
+    {
+        le.stopRecordingAndPlay();
+        if (masterLoopLength == 0)
+            masterLoopLength = le.getLoopLengthSamples();
+        rebuildLayerThumbnails (activeTrack);
+        updateTrackVisibility();
+    }
+    else if (state == LoopState::Playing)
+    {
+        le.startOverdub();
+    }
+    else if (state == LoopState::Overdubbing)
+    {
+        le.stopOverdub();
+        rebuildLayerThumbnails (activeTrack);
+    }
+    else if (state == LoopState::Stopped)
+    {
+        le.resume();
     }
 }
 
 //==============================================================================
 void MainComponent::handleMainButtonDoubleTap()
 {
-    auto& le = audioEngine.getLoopEngine();
+    auto& le = audioEngine.getLoopEngine (activeTrack);
     auto state = le.getState();
 
     if (state == LoopState::Playing || state == LoopState::Overdubbing)
-    {
         le.stop();
-    }
-    else if (state == LoopState::Empty)
-    {
-        // Double-tap while empty = clear (per CONTEXT.md)
-        le.clear();
-        loopTrack.flashClear();
-    }
 }
 
 //==============================================================================
 void MainComponent::handleMainButtonLongPress()
 {
-    auto& le = audioEngine.getLoopEngine();
-    auto state = le.getState();
+    // Long-press R = clear active track
+    auto& le = audioEngine.getLoopEngine (activeTrack);
+    le.clear();
+    trackRows[activeTrack]->flashClear();
+    lastThumbnailFeedPos[activeTrack] = 0;
 
-    // 2+ layers: undo the overdub (remove most recent layer)
-    if (audioEngine.getAudioState().undoAvailable.load (std::memory_order_relaxed))
-    {
-        le.undoOverdub();
-        loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-            le.getLoopLengthSamples(), le.getCurrentSampleRate());
-    }
-    // 1 layer only: clear the whole track
-    else if (state != LoopState::Empty && state != LoopState::Recording)
-    {
-        le.clear();
-        loopTrack.flashClear();
-        lastThumbnailFeedPos = 0;
-    }
+    // Check if we should reset masterLoopLength
+    bool anyTrackHasContent = false;
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
+            anyTrackHasContent = true;
+    if (!anyTrackHasContent)
+        masterLoopLength = 0;
+
+    updateTrackVisibility();
 }
 
 //==============================================================================
 bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*originatingComponent*/)
 {
-    // Cmd+Shift+Z = redo
+    // Number keys 1-4: select active track (MUST consume before other handlers)
+    const int kc = key.getKeyCode();
+    if (kc >= '1' && kc <= '4')
+    {
+        setActiveTrack (kc - '1');
+        return true;
+    }
+
+    // Cmd+Shift+Z = redo on active track
     if (key.getModifiers().isCommandDown() && key.getModifiers().isShiftDown()
         && key.getKeyCode() == 'Z')
     {
-        auto& le = audioEngine.getLoopEngine();
-        le.redoOverdub();
-        loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-            le.getLoopLengthSamples(), le.getCurrentSampleRate());
+        audioEngine.getLoopEngine (activeTrack).redoOverdub();
+        rebuildLayerThumbnails (activeTrack);
         return true;
     }
 
-    // Cmd+Z = undo
+    // Cmd+Z = undo on active track
     if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z')
     {
-        auto& le = audioEngine.getLoopEngine();
-        le.undoOverdub();
-        loopTrack.rebuildLayerThumbnails (le.getLayerSnapshots(),
-            le.getLoopLengthSamples(), le.getCurrentSampleRate());
+        audioEngine.getLoopEngine (activeTrack).undoOverdub();
+        rebuildLayerThumbnails (activeTrack);
         return true;
     }
 
-    // Spacebar = stop / resume (same as stop button)
+    // Cmd+Shift+Backspace = clear all tracks
+    if (key.getModifiers().isCommandDown() && key.getModifiers().isShiftDown()
+        && key.getKeyCode() == juce::KeyPress::backspaceKey)
+    {
+        clearAllTracks();
+        return true;
+    }
+
+    // Spacebar = master transport (stop ALL playing/overdubbing, or resume ALL stopped)
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
-        auto& le = audioEngine.getLoopEngine();
-        auto state = le.getState();
-        if (state == LoopState::Playing || state == LoopState::Overdubbing)
-            le.stop();
-        else if (state == LoopState::Stopped)
-            le.resume();
+        for (int t = 0; t < NUM_TRACKS; ++t)
+        {
+            auto& le = audioEngine.getLoopEngine (t);
+            auto state = le.getState();
+            if (state == LoopState::Playing || state == LoopState::Overdubbing)
+                le.stop();
+            else if (state == LoopState::Stopped)
+                le.resume();
+        }
         return true;
     }
 
@@ -270,74 +328,130 @@ bool MainComponent::keyStateChanged (bool /*isKeyDown*/, juce::Component* /*orig
 }
 
 //==============================================================================
+void MainComponent::setActiveTrack (int index)
+{
+    activeTrack = juce::jlimit (0, NUM_TRACKS - 1, index);
+
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        trackRows[t]->setActive (t == activeTrack);
+
+    // Update multiplier button visibility: show only on empty tracks when masterLoopLength > 0
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        trackRows[t]->setMultiplierVisible (
+            masterLoopLength > 0 && audioEngine.getLoopEngine (t).getState() == LoopState::Empty);
+
+    resized();  // repositions MainButton inline with active track
+}
+
+//==============================================================================
+void MainComponent::clearAllTracks()
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        audioEngine.getLoopEngine (t).clear();
+        trackRows[t]->flashClear();
+        lastThumbnailFeedPos[t] = 0;
+    }
+    masterLoopLength = 0;
+    updateTrackVisibility();
+}
+
+//==============================================================================
+void MainComponent::updateTrackVisibility()
+{
+    int highestNonEmpty = -1;
+    for (int t = NUM_TRACKS - 1; t >= 0; --t)
+        if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
+            { highestNonEmpty = t; break; }
+
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        bool hasContent   = (audioEngine.getLoopEngine (t).getState() != LoopState::Empty);
+        bool isActiveTrack = (t == activeTrack);
+        bool isHintTrack  = (t == highestNonEmpty + 1 && t < NUM_TRACKS);
+        trackRows[t]->setVisible (hasContent || isActiveTrack || isHintTrack);
+    }
+    resized();
+}
+
+//==============================================================================
+void MainComponent::rebuildLayerThumbnails (int trackIndex)
+{
+    auto& le = audioEngine.getLoopEngine (trackIndex);
+    trackRows[trackIndex]->rebuildLayerThumbnails (
+        le.getLayerSnapshots(), le.getLoopLengthSamples(), le.getCurrentSampleRate());
+}
+
+//==============================================================================
 void MainComponent::timerCallback()
 {
-    auto& state = audioEngine.getAudioState();
+    auto& audioState = audioEngine.getAudioState();
 
     // Read connection state
-    displayConnected = state.deviceConnected.load (std::memory_order_relaxed);
+    displayConnected = audioState.deviceConnected.load (std::memory_order_relaxed);
 
-    // Read and decay peak level (exchange to 0; decay handled in InputMeterComponent)
-    float newPeak = state.inputPeakLevel.exchange (0.0f, std::memory_order_relaxed);
+    // Read and decay peak level
+    float newPeak = audioState.inputPeakLevel.exchange (0.0f, std::memory_order_relaxed);
     inputMeter.setPeak (newPeak);
 
     // Read round-trip latency
-    displayLatencyMs = state.roundTripLatencyMs.load (std::memory_order_relaxed);
+    displayLatencyMs = audioState.roundTripLatencyMs.load (std::memory_order_relaxed);
     latencyDisplay.setLatencyMs (displayLatencyMs);
 
     // Check CPU and glitch flag
-    double cpuUsage  = audioEngine.getDeviceManager().getCpuUsage();
-    bool glitchFlag  = state.glitchDetected.exchange (false, std::memory_order_relaxed);
+    double cpuUsage = audioEngine.getDeviceManager().getCpuUsage();
+    bool glitchFlag = audioState.glitchDetected.exchange (false, std::memory_order_relaxed);
     if (cpuUsage > 0.85 || glitchFlag)
         glitchIndicator.flash();
 
     // Show/hide "no device" label and meter based on connection
-    noDeviceLabel.setVisible (!displayConnected);
-    inputMeter   .setVisible ( displayConnected);
+    noDeviceLabel .setVisible (!displayConnected);
+    inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
 
     // ------------------------------------------------------------------
-    // Poll loop state
-    auto& le = audioEngine.getLoopEngine();
-    auto loopState = le.getState();
-
-    int64_t pos = state.playbackPos.load (std::memory_order_relaxed);
-    int64_t len = state.loopLength.load  (std::memory_order_relaxed);
-    float fraction = (len > 0) ? static_cast<float> (pos) / static_cast<float> (len) : 0.0f;
-
-    bool undoAvail = state.undoAvailable.load (std::memory_order_relaxed);
-    bool redoAvail = state.redoAvailable.load (std::memory_order_relaxed);
-
-    loopTrack.updateState (loopState, fraction, undoAvail, redoAvail);
-    mainButton.setLoopState (loopState);
-
-    // Feed waveform thumbnail during recording (feeds into layerThumbnails[0])
-    if (loopState == LoopState::Recording)
+    // Poll all 4 track states
+    for (int t = 0; t < NUM_TRACKS; ++t)
     {
-        int64_t recPos = state.recordPos.load (std::memory_order_relaxed);
-        if (recPos > lastThumbnailFeedPos)
+        auto& ts    = audioEngine.getTrackState (t);
+        auto& le    = audioEngine.getLoopEngine (t);
+        auto state  = static_cast<LoopState> (ts.loopState.load (std::memory_order_relaxed));
+        int64_t pos = ts.playbackPos.load (std::memory_order_relaxed);
+        int64_t len = ts.loopLength.load  (std::memory_order_relaxed);
+        float frac  = (len > 0) ? static_cast<float> (pos) / static_cast<float> (len) : 0.0f;
+        bool undoA  = ts.undoAvailable.load (std::memory_order_relaxed);
+        bool redoA  = ts.redoAvailable.load (std::memory_order_relaxed);
+
+        trackRows[t]->updateLoopState (state, frac, undoA, redoA);
+
+        // Feed waveform thumbnail during recording or overdubbing
+        if (state == LoopState::Recording || state == LoopState::Overdubbing)
         {
-            const float* data = le.getLoopBuffer().getReadPointer (0, (int) lastThumbnailFeedPos);
-            int count = (int) (recPos - lastThumbnailFeedPos);
-            loopTrack.feedThumbnail (data, lastThumbnailFeedPos, count);
-            lastThumbnailFeedPos = recPos;
+            int64_t recPos = ts.recordPos.load (std::memory_order_relaxed);
+            if (recPos > lastThumbnailFeedPos[t])
+            {
+                const float* data = le.getLoopBuffer().getReadPointer (0, (int) lastThumbnailFeedPos[t]);
+                int count = (int) (recPos - lastThumbnailFeedPos[t]);
+                trackRows[t]->feedThumbnail (data, lastThumbnailFeedPos[t], count);
+                lastThumbnailFeedPos[t] = recPos;
+            }
         }
     }
 
-    // Enable/disable undo/redo buttons
-    undoButton.setEnabled (undoAvail);
-    redoButton.setEnabled (redoAvail);
+    // Update MainButton display state from active track
+    auto activeState = audioEngine.getLoopEngine (activeTrack).getState();
+    mainButton->setLoopState (activeState);
 
-    // Enable/disable stop button (only when playing or overdubbing or stopped)
-    bool canStop   = (loopState == LoopState::Playing || loopState == LoopState::Overdubbing);
-    bool canResume = (loopState == LoopState::Stopped);
-    stopButton.setEnabled (canStop || canResume);
-    stopButton.setButtonText (canResume ? "PLAY" : "STOP");
+    // Update control button enabled states based on active track
+    auto& activeTs = audioEngine.getTrackState (activeTrack);
+    undoButton .setEnabled (activeTs.undoAvailable.load (std::memory_order_relaxed));
+    redoButton .setEnabled (activeTs.redoAvailable.load (std::memory_order_relaxed));
+    clearButton.setEnabled (activeState != LoopState::Empty);
+    stopButton .setEnabled (activeState == LoopState::Playing
+                            || activeState == LoopState::Overdubbing
+                            || activeState == LoopState::Stopped);
 
-    // Enable clear only when not empty and not recording
-    clearButton.setEnabled (loopState != LoopState::Empty && loopState != LoopState::Recording);
-
-    // Trigger a repaint for the background (title, status)
+    // Trigger repaint for background/title
     repaint();
 }
 
@@ -357,11 +471,13 @@ void MainComponent::resized()
 
     // ------------------------------------------------------------------
     // Row heights
-    const int titleH    = 44;
-    const int deviceH   = 56;
-    const int bufferH   = 44;
-    const int controlH  = 72; // meter + knobs + main button + control buttons
-    const int glitchSz  = 16;
+    const int titleH   = 44;
+    const int deviceH  = 56;
+    const int bufferH  = 44;
+    const int controlH = 72;   // meter + knobs + main button + control buttons
+    const int glitchSz = 16;
+    const int trackH   = 90;   // height of each visible track row
+    const int btnSz    = 60;   // MainButton circle size
 
     int y = margin;
 
@@ -381,30 +497,49 @@ void MainComponent::resized()
     // Buffer size selector (left third) + latency display (right)
     const int bufferW  = (w - margin * 2) / 3;
     const int latencyW = w - margin * 2 - bufferW - 8;
-
     bufferSizeSelector.setBounds (margin, y, bufferW, bufferH);
     latencyDisplay.setBounds (margin + bufferW + 8, y + (bufferH - 20) / 2, latencyW, 20);
     y += bufferH + margin / 2;
 
     // ------------------------------------------------------------------
-    // Loop track component -- fills remaining space above the control bar
-    int trackBottom = h - controlH - margin * 2;
-    int trackH = trackBottom - y;
-    if (trackH < 80) trackH = 80;
-    loopTrack.setBounds (margin, y, w - margin * 2, trackH);
-    y += trackH + margin / 2;
+    // Track rows stacked vertically (visible tracks only)
+    // MainButton is positioned to the left of the active track row
+    const int mainBtnX = margin;
+    const int trackX   = margin + btnSz + margin;
+    const int trackW   = w - trackX - margin;
+
+    int trackAreaY = y;  // remember where tracks start for "no device" label
+    int activeTrackY = y;  // will be updated as we lay out visible tracks
+
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        if (!trackRows[t]->isVisible())
+            continue;
+
+        if (t == activeTrack)
+            activeTrackY = y;
+
+        trackRows[t]->setBounds (trackX, y, trackW, trackH);
+        y += trackH + margin / 2;
+    }
+
+    // Position MainButton inline with active track row (vertically centered)
+    mainButton->setBounds (mainBtnX,
+                           activeTrackY + (trackH - btnSz) / 2,
+                           btnSz, btnSz);
+
+    // "No device" label -- centred in track area
+    noDeviceLabel.setBounds (trackX, trackAreaY, trackW, 40);
 
     // ------------------------------------------------------------------
-    // Control bar: [Meter] [InputGain] [Monitor] [MainButton] [UNDO] [REDO] [CLEAR] [STOP]
-    // "No device" label -- centred in loop track area when shown
-    noDeviceLabel.setBounds (margin, h / 3, w - margin * 2, 40);
+    // Control bar at the bottom: [Meter] [InputGain] [Monitor] [UNDO] [REDO] [CLEAR] [STOP]
+    y = h - controlH - margin;
 
-    const int meterW      = 24;
-    const int knobW       = 72;
-    const int knobH       = controlH;
-    const int btnSz       = controlH;     // main button circle
-    const int smallBtnW   = 60;
-    const int smallBtnH   = 28;
+    const int meterW    = 24;
+    const int knobW     = 72;
+    const int knobH     = controlH;
+    const int smallBtnW = 60;
+    const int smallBtnH = 28;
 
     int cx = margin;
 
@@ -417,16 +552,12 @@ void MainComponent::resized()
     monitorVolumeKnob->setBounds (cx, y, knobW, knobH);
     cx += knobW + 12;
 
-    // Main button (circle)
-    mainButton.setBounds (cx, y, btnSz, btnSz);
-    cx += btnSz + 12;
-
-    // Small control buttons stacked in two rows if needed, or laid horizontally
+    // Small control buttons in two rows
     int btnY1 = y + (controlH - smallBtnH * 2 - 4) / 2;
     int btnY2 = btnY1 + smallBtnH + 4;
 
-    undoButton.setBounds  (cx,              btnY1, smallBtnW, smallBtnH);
-    redoButton.setBounds  (cx + smallBtnW + 4, btnY1, smallBtnW, smallBtnH);
-    clearButton.setBounds (cx,              btnY2, smallBtnW, smallBtnH);
-    stopButton.setBounds  (cx + smallBtnW + 4, btnY2, smallBtnW, smallBtnH);
+    undoButton .setBounds (cx,                  btnY1, smallBtnW, smallBtnH);
+    redoButton .setBounds (cx + smallBtnW + 4,  btnY1, smallBtnW, smallBtnH);
+    clearButton.setBounds (cx,                  btnY2, smallBtnW, smallBtnH);
+    stopButton .setBounds (cx + smallBtnW + 4,  btnY2, smallBtnW, smallBtnH);
 }

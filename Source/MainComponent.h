@@ -12,7 +12,7 @@
 #include "UI/InputMeterComponent.h"
 #include "UI/LatencyDisplay.h"
 #include "UI/GlitchIndicator.h"
-#include "UI/LoopTrackComponent.h"
+#include "UI/TrackRowComponent.h"
 #include "UI/MainButton.h"
 
 #include <memory>
@@ -21,9 +21,10 @@
 /*
     Top-level component for Miggy Loops.
 
-    Phase 2 Plan 02: Full loop UI -- LoopTrackComponent showing stacked per-layer
-    waveforms, progress bar, and state colors. MainButton detecting tap/double-tap/
-    long-press on the R key. Full wiring to LoopEngine state transitions.
+    Phase 3 Plan 02: Multi-track UI -- 4 TrackRowComponents (LoopTrackComponent +
+    per-track controls), active track selection via number keys 1-4, MainButton
+    positioned inline with active track row, master transport (spacebar), per-track
+    clear, clear-all (Cmd+Shift+Backspace), and 4-track timerCallback polling.
 
     Inherits juce::Timer to poll audio state at 30 fps for UI updates.
 */
@@ -47,16 +48,27 @@ public:
     using juce::Component::keyPressed;
     using juce::Component::keyStateChanged;
 
-    // juce::KeyListener -- handles Cmd+Z (undo) and Cmd+Shift+Z (redo)
+    // juce::KeyListener -- handles number keys 1-4, spacebar, Cmd+Z, Cmd+Shift+Z,
+    // and Cmd+Shift+Backspace (clear all)
     bool keyPressed (const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged (bool isKeyDown, juce::Component* originatingComponent) override;
 
 private:
     //==========================================================================
+    // Multi-track constants
+    static constexpr int NUM_TRACKS = AudioEngine::NUM_TRACKS;
+
+    //==========================================================================
     // Loop control helpers (called from MainButton callbacks)
     void handleMainButtonTap();
     void handleMainButtonDoubleTap();
     void handleMainButtonLongPress();
+
+    // Multi-track management
+    void setActiveTrack (int index);
+    void clearAllTracks();
+    void updateTrackVisibility();
+    void rebuildLayerThumbnails (int trackIndex);
 
     //==========================================================================
     // Audio engine (owns AudioDeviceManager and AudioState)
@@ -95,22 +107,36 @@ private:
     juce::Label titleLabel;
 
     //==========================================================================
-    // Phase 2 Plan 02: Loop track visualization and control
+    // Phase 3 Plan 02: Multi-track UI
 
-    /** Loop track visualization: per-layer waveforms, progress bar, state colors. */
-    LoopTrackComponent loopTrack;
+    /** Four track rows (one per track). Heap-allocated because TrackRowComponent
+        constructor takes trackIndex. */
+    std::unique_ptr<TrackRowComponent> trackRows[NUM_TRACKS];
 
-    /** Main control button (R key / click). */
-    MainButton mainButton;
+    /** Main control button (R key / click). Heap-allocated so it can be
+        dynamically repositioned inline with the active track row. */
+    std::unique_ptr<MainButton> mainButton;
 
-    /** Control buttons. */
+    /** Control buttons -- act on the currently active track. */
     juce::TextButton clearButton { "CLEAR" };
     juce::TextButton undoButton  { "UNDO" };
     juce::TextButton redoButton  { "REDO" };
     juce::TextButton stopButton  { "STOP" };
 
-    /** Tracks the last sample position fed to the waveform thumbnail during recording. */
-    int64_t lastThumbnailFeedPos = 0;
+    /** Currently active track index (0-3, message-thread-only). */
+    int activeTrack = 0;
+
+    /** Master loop length in samples (0 = not yet defined; set after first
+        track finishes recording). All subsequent tracks align to this length
+        (multiplied by their trackMultiplier). */
+    int64_t masterLoopLength = 0;
+
+    /** Per-track length multiplier (1, 2, or 4). */
+    int trackMultiplier[NUM_TRACKS] = { 1, 1, 1, 1 };
+
+    /** Per-track thumbnail feed position (tracks last sample position fed to
+        the waveform thumbnail during recording). */
+    int64_t lastThumbnailFeedPos[NUM_TRACKS] = {};
 
     //==========================================================================
     // Local copies read from AudioState on the message thread
