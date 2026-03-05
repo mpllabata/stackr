@@ -1,0 +1,64 @@
+#pragma once
+
+#include <atomic>
+
+//==============================================================================
+/**
+    TrackState - Per-track atomic communication struct for multi-track looping.
+
+    Written by the audio callback on the real-time thread (audio -> UI fields).
+    Written by the message thread (UI -> audio fields).
+
+    All atomics use memory_order_relaxed: single-producer-single-consumer with
+    no ordering dependencies between fields, except loopState which uses
+    acquire/release to coordinate state transitions.
+
+    One TrackState instance per track. AudioEngine holds an array of NUM_TRACKS.
+*/
+struct TrackState
+{
+    // =========================================================================
+    // Message thread -> audio thread
+
+    // Per-track volume scalar (0.0 - 1.0+); written by UI, read by audio callback
+    std::atomic<float> volume { 1.0f };
+
+    // Mute flag; if true, track output is routed to scratch buffer (not main output)
+    std::atomic<bool> muted { false };
+
+    // Solo flag; if any track is soloed, only soloed tracks contribute to output
+    std::atomic<bool> soloed { false };
+
+    // =========================================================================
+    // Audio thread -> UI
+
+    // Loop engine state (written by message thread via LoopEngine API; read by audio thread)
+    std::atomic<int> loopState { 0 };           // cast to LoopState enum
+
+    // Playback position in samples (written by audio thread; read by UI for progress bar)
+    std::atomic<int64_t> playbackPos { 0 };
+
+    // Loop length in samples (written by message thread when recording stops; read by audio thread)
+    std::atomic<int64_t> loopLength { 0 };
+
+    // Recording position in samples (written by audio thread during recording; read by UI for waveform)
+    std::atomic<int64_t> recordPos { 0 };
+
+    // Flags for UI: has undo available, has redo available
+    std::atomic<bool> undoAvailable { false };
+    std::atomic<bool> redoAvailable { false };
+
+    // Layer count for UI (written by message thread; read by UI)
+    std::atomic<int> layerCount { 0 };
+
+    // =========================================================================
+    // Pending position handoff (message thread writes; audio thread adopts on next callback)
+
+    std::atomic<int64_t> pendingPlayPos { 0 };
+    std::atomic<bool> hasPendingPlayPos { false };
+
+    // Non-copyable (atomics are not copyable)
+    TrackState() = default;
+    TrackState (const TrackState&) = delete;
+    TrackState& operator= (const TrackState&) = delete;
+};

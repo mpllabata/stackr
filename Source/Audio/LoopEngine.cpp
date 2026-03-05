@@ -1,8 +1,8 @@
 #include "LoopEngine.h"
 
 //==============================================================================
-LoopEngine::LoopEngine (AudioState& state)
-    : audioState (state)
+LoopEngine::LoopEngine (TrackState& state)
+    : trackState (state)
 {
 }
 
@@ -31,14 +31,14 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
     currentPlayPos    = 0;
 
     // Reset all loop-related atomics
-    audioState.loopState.store   (static_cast<int> (LoopState::Empty), std::memory_order_relaxed);
-    audioState.playbackPos.store (0, std::memory_order_relaxed);
-    audioState.loopLength.store  (0, std::memory_order_relaxed);
-    audioState.recordPos.store   (0, std::memory_order_relaxed);
-    audioState.undoAvailable.store (false, std::memory_order_relaxed);
-    audioState.redoAvailable.store (false, std::memory_order_relaxed);
-    audioState.layerCount.store  (0, std::memory_order_relaxed);
-    audioState.hasPendingPlayPos.store (false, std::memory_order_relaxed);
+    trackState.loopState.store   (static_cast<int> (LoopState::Empty), std::memory_order_relaxed);
+    trackState.playbackPos.store (0, std::memory_order_relaxed);
+    trackState.loopLength.store  (0, std::memory_order_relaxed);
+    trackState.recordPos.store   (0, std::memory_order_relaxed);
+    trackState.undoAvailable.store (false, std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
+    trackState.layerCount.store  (0,     std::memory_order_relaxed);
+    trackState.hasPendingPlayPos.store (false, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -60,14 +60,14 @@ void LoopEngine::processBlock (const float* input,
     // Acquire current state with acquire semantics so all preceding message-thread
     // stores (loopLength, pendingPlayPos, etc.) are visible.
     const auto state = static_cast<LoopState> (
-        audioState.loopState.load (std::memory_order_acquire));
+        trackState.loopState.load (std::memory_order_acquire));
 
     // Check for pending position update from message thread (resume/clear).
     // This must be checked before we use currentPlayPos.
-    if (audioState.hasPendingPlayPos.load (std::memory_order_acquire))
+    if (trackState.hasPendingPlayPos.load (std::memory_order_acquire))
     {
-        currentPlayPos = audioState.pendingPlayPos.load (std::memory_order_relaxed);
-        audioState.hasPendingPlayPos.store (false, std::memory_order_release);
+        currentPlayPos = trackState.pendingPlayPos.load (std::memory_order_relaxed);
+        trackState.hasPendingPlayPos.store (false, std::memory_order_release);
     }
 
     // Try to acquire the buffer swap lock.
@@ -101,17 +101,17 @@ void LoopEngine::processBlock (const float* input,
             }
 
             recordedSamples += writeCount;
-            audioState.recordPos.store (recordedSamples, std::memory_order_relaxed);
+            trackState.recordPos.store (recordedSamples, std::memory_order_relaxed);
 
-            // Auto-stop at 5-minute limit: transition to PLAYING without gap
+            // Auto-stop at limit: transition to PLAYING without gap
             if (recordedSamples >= maxLoopSamples)
             {
                 loopLengthSamples = recordedSamples;
-                audioState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
+                trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
                 currentPlayPos = 0;
-                audioState.playbackPos.store (0, std::memory_order_relaxed);
+                trackState.playbackPos.store (0, std::memory_order_relaxed);
                 // Release store on loopState ensures preceding stores are visible
-                audioState.loopState.store (static_cast<int> (LoopState::Playing),
+                trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                             std::memory_order_release);
             }
 
@@ -165,7 +165,7 @@ void LoopEngine::processBlock (const float* input,
                         currentPlayPos = 0;
                 }
 
-                audioState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+                trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
             }
 
             // Monitor: add input * monitorGain onto output
@@ -227,7 +227,7 @@ void LoopEngine::processBlock (const float* input,
                         currentPlayPos = 0;
                 }
 
-                audioState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+                trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
             }
 
             // Monitor: add input * monitorGain onto output
@@ -267,19 +267,7 @@ void LoopEngine::processBlock (const float* input,
         }
     }
 
-    // Peak metering: compute peak from input and store for UI
-    if (input != nullptr)
-    {
-        float peak = 0.0f;
-        for (int i = 0; i < numSamples; ++i)
-            peak = std::max (peak, std::abs (input[i]));
-
-        audioState.inputPeakLevel.store (peak, std::memory_order_relaxed);
-    }
-    else
-    {
-        audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
-    }
+    // Peak metering moved to AudioEngine (done once, not per-track)
 }
 
 //==============================================================================
@@ -287,7 +275,7 @@ void LoopEngine::processBlock (const float* input,
 
 LoopState LoopEngine::getState() const
 {
-    return static_cast<LoopState> (audioState.loopState.load (std::memory_order_acquire));
+    return static_cast<LoopState> (trackState.loopState.load (std::memory_order_acquire));
 }
 
 void LoopEngine::startRecording()
@@ -298,16 +286,44 @@ void LoopEngine::startRecording()
         loopBuf.clear();
     }
 
+    // Reset maxLoopSamples to default 5-minute limit
+    maxLoopSamples = static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES);
+
     recordedSamples = 0;
     layerSnapshots.clear();
 
-    audioState.undoAvailable.store (false, std::memory_order_relaxed);
-    audioState.redoAvailable.store (false, std::memory_order_relaxed);
-    audioState.layerCount.store    (0,     std::memory_order_relaxed);
-    audioState.recordPos.store     (0,     std::memory_order_relaxed);
+    trackState.undoAvailable.store (false, std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
+    trackState.layerCount.store    (0,     std::memory_order_relaxed);
+    trackState.recordPos.store     (0,     std::memory_order_relaxed);
 
     // Release store ensures preceding relaxed stores are visible before state change
-    audioState.loopState.store (static_cast<int> (LoopState::Recording),
+    trackState.loopState.store (static_cast<int> (LoopState::Recording),
+                                std::memory_order_release);
+}
+
+void LoopEngine::startRecordingWithLength (int64_t targetLength)
+{
+    // Clear the loop buffer and reset recording state
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        loopBuf.clear();
+    }
+
+    // Override maxLoopSamples with the target length so processBlock auto-stops
+    // at exactly targetLength samples (used for quantized multi-track recording).
+    maxLoopSamples = targetLength;
+
+    recordedSamples = 0;
+    layerSnapshots.clear();
+
+    trackState.undoAvailable.store (false, std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
+    trackState.layerCount.store    (0,     std::memory_order_relaxed);
+    trackState.recordPos.store     (0,     std::memory_order_relaxed);
+
+    // Release store ensures preceding relaxed stores are visible before state change
+    trackState.loopState.store (static_cast<int> (LoopState::Recording),
                                 std::memory_order_release);
 }
 
@@ -317,15 +333,15 @@ void LoopEngine::stopRecordingAndPlay()
 
     // Store loopLength BEFORE loopState (correct ordering: audio thread reads loopLength
     // after seeing loopState == Playing)
-    audioState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
+    trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
     // Set playback to start from beginning
     currentPlayPos = 0;
-    audioState.pendingPlayPos.store (0, std::memory_order_relaxed);
-    audioState.hasPendingPlayPos.store (true, std::memory_order_release);
+    trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
+    trackState.hasPendingPlayPos.store (true, std::memory_order_release);
 
     // Release store on loopState ensures loopLength store is visible
-    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
     // Capture base layer snapshot (message thread only -- safe to allocate here)
@@ -336,7 +352,7 @@ void LoopEngine::stopRecordingAndPlay()
         layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
-    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
                                  std::memory_order_relaxed);
 }
 
@@ -348,16 +364,16 @@ void LoopEngine::startOverdub()
         undoBuf.copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
-    audioState.undoAvailable.store (true,  std::memory_order_relaxed);
-    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+    trackState.undoAvailable.store (true,  std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
 
-    audioState.loopState.store (static_cast<int> (LoopState::Overdubbing),
+    trackState.loopState.store (static_cast<int> (LoopState::Overdubbing),
                                 std::memory_order_release);
 }
 
 void LoopEngine::stopOverdub()
 {
-    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
     // Capture overdub layer snapshot (message thread only -- safe to allocate here)
@@ -370,13 +386,13 @@ void LoopEngine::stopOverdub()
         layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
-    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
                                  std::memory_order_relaxed);
 }
 
 void LoopEngine::stop()
 {
-    audioState.loopState.store (static_cast<int> (LoopState::Stopped),
+    trackState.loopState.store (static_cast<int> (LoopState::Stopped),
                                 std::memory_order_release);
 }
 
@@ -385,12 +401,12 @@ void LoopEngine::resume()
     if (stopBehavior == StopBehavior::ResetToStart)
     {
         // Signal audio thread to reset position to start
-        audioState.pendingPlayPos.store (0, std::memory_order_relaxed);
-        audioState.hasPendingPlayPos.store (true, std::memory_order_release);
+        trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
+        trackState.hasPendingPlayPos.store (true, std::memory_order_release);
     }
     // If ResumeFromPosition, currentPlayPos is unchanged -- audio thread continues from where it left off
 
-    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 }
 
@@ -409,17 +425,17 @@ void LoopEngine::clear()
     recordedSamples   = 0;
 
     // Signal audio thread to reset position
-    audioState.pendingPlayPos.store (0, std::memory_order_relaxed);
-    audioState.hasPendingPlayPos.store (true, std::memory_order_release);
+    trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
+    trackState.hasPendingPlayPos.store (true, std::memory_order_release);
 
-    audioState.layerCount.store    (0,     std::memory_order_relaxed);
-    audioState.loopLength.store    (0,     std::memory_order_relaxed);
-    audioState.playbackPos.store   (0,     std::memory_order_relaxed);
-    audioState.recordPos.store     (0,     std::memory_order_relaxed);
-    audioState.undoAvailable.store (false, std::memory_order_relaxed);
-    audioState.redoAvailable.store (false, std::memory_order_relaxed);
+    trackState.layerCount.store    (0,     std::memory_order_relaxed);
+    trackState.loopLength.store    (0,     std::memory_order_relaxed);
+    trackState.playbackPos.store   (0,     std::memory_order_relaxed);
+    trackState.recordPos.store     (0,     std::memory_order_relaxed);
+    trackState.undoAvailable.store (false, std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
 
-    audioState.loopState.store (static_cast<int> (LoopState::Empty),
+    trackState.loopState.store (static_cast<int> (LoopState::Empty),
                                 std::memory_order_release);
 }
 
@@ -437,12 +453,12 @@ void LoopEngine::undoOverdub()
     if (layerSnapshots.size() > 1)
         layerSnapshots.resize (1);
 
-    audioState.undoAvailable.store (false, std::memory_order_relaxed);
-    audioState.redoAvailable.store (true,  std::memory_order_relaxed);
-    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+    trackState.undoAvailable.store (false, std::memory_order_relaxed);
+    trackState.redoAvailable.store (true,  std::memory_order_relaxed);
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
                                  std::memory_order_relaxed);
 
-    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 }
 
@@ -465,11 +481,11 @@ void LoopEngine::redoOverdub()
         layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
-    audioState.undoAvailable.store (true,  std::memory_order_relaxed);
-    audioState.redoAvailable.store (false, std::memory_order_relaxed);
-    audioState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+    trackState.undoAvailable.store (true,  std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
                                  std::memory_order_relaxed);
 
-    audioState.loopState.store (static_cast<int> (LoopState::Playing),
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 }

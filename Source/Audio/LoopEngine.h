@@ -1,6 +1,6 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
-#include "AudioState.h"
+#include "TrackState.h"
 
 //==============================================================================
 /**
@@ -39,7 +39,7 @@ class LoopEngine
 {
 public:
     //==========================================================================
-    explicit LoopEngine (AudioState& audioState);
+    explicit LoopEngine (TrackState& trackState);
     ~LoopEngine() = default;
 
     //==========================================================================
@@ -59,6 +59,7 @@ public:
     //==========================================================================
     // --- State transitions (ALL called from message thread) ---
     void startRecording();          // EMPTY/STOPPED -> RECORDING
+    void startRecordingWithLength (int64_t targetLength); // EMPTY/STOPPED -> RECORDING, with fixed loop length
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
     void startOverdub();            // PLAYING -> OVERDUBBING (snapshots undo buffer + layer)
     void stopOverdub();             // OVERDUBBING -> PLAYING
@@ -88,7 +89,7 @@ public:
 
 private:
     //==========================================================================
-    AudioState& audioState;
+    TrackState& trackState;
 
     // Pre-allocated buffers (allocated in prepare(), never in processBlock)
     juce::AudioBuffer<float> loopBuf;    // The live loop (mono)
@@ -110,7 +111,7 @@ private:
     int64_t maxLoopSamples = 0;
 
     // Audio thread owns currentPlayPos (plain int64_t, not atomic).
-    // Message thread communicates position changes via pendingPlayPos/hasPendingPlayPos in AudioState.
+    // Message thread communicates position changes via pendingPlayPos/hasPendingPlayPos in TrackState.
     int64_t currentPlayPos = 0;
 
     double currentSampleRate = 44100.0;
