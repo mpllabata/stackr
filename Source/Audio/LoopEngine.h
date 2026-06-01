@@ -109,6 +109,7 @@ private:
 
     int64_t loopLengthSamples = 0;
     int64_t recordedSamples = 0;
+    int64_t usedSamples = 0;
     int64_t maxLoopSamples = 0;
 
     // Audio thread owns currentPlayPos (plain int64_t, not atomic).

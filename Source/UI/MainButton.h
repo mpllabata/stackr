@@ -7,13 +7,8 @@
 /**
     MainButton - Large circular button that serves as the main loop control.
 
-    Detects three gestures on the R key (or mouse click on the button):
-      - Single tap: press and release R within LONG_PRESS_MS, no second tap within DOUBLE_TAP_MS
-      - Double tap: two taps within DOUBLE_TAP_MS of each other
-      - Long press: hold R (or mouse button) for >= LONG_PRESS_MS
-
-    Keyboard detection uses a 50ms polling timer to avoid macOS key-repeat
-    interference with release detection.
+    Fires the primary loop action immediately on R key-down or mouse-down.
+    Keyboard release is polled only to reset the held flag after macOS key-repeat.
 */
 class MainButton : public juce::Component,
                    public juce::KeyListener,
@@ -25,7 +20,7 @@ public:
     void paint (juce::Graphics& g) override;
     void resized() override;
 
-    // Mouse gesture support (tap + long press)
+    // Mouse support: primary loop action fires on button-down.
     void mouseDown (const juce::MouseEvent& event) override;
     void mouseUp (const juce::MouseEvent& event) override;
 
@@ -33,7 +28,7 @@ public:
     using juce::Component::keyPressed;
     using juce::Component::keyStateChanged;
 
-    // juce::KeyListener -- keyboard gesture detection (2-arg versions)
+    // juce::KeyListener -- immediate R key-down trigger (2-arg versions)
     bool keyPressed (const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged (bool isKeyDown, juce::Component* originatingComponent) override;
 
@@ -42,32 +37,19 @@ public:
 
     // Callbacks (set by MainComponent)
     std::function<void()> onSingleTap;
-    std::function<void()> onDoubleTap;
-    std::function<void()> onLongPress;
 
 private:
     void timerCallback() override;
-    void handleQuickRelease();  // shared tap/double-tap logic for key and mouse
 
     LoopState displayState = LoopState::Empty;
 
-    // Keyboard gesture state
-    int64_t keyDownTime = 0;
-    int64_t lastTapTime = 0;
+    // Keyboard repeat/release state
     bool isKeyHeld = false;
-    bool keyLongPressFired = false;
 
-    // Mouse gesture state
-    int64_t mouseDownTime = 0;
-    bool isMouseHeld = false;
-    bool mouseLongPressFired = false;
-
-    enum class TimerMode { None, KeyHeldPoll, MouseHeldPoll, DoubleTapWait };
+    enum class TimerMode { None, KeyReleasePoll };
     TimerMode timerMode = TimerMode::None;
 
-    static constexpr int LONG_PRESS_MS  = 500;
-    static constexpr int DOUBLE_TAP_MS  = 350;
-    static constexpr int POLL_INTERVAL_MS = 50;
+    static constexpr int POLL_INTERVAL_MS = 16;
 
     juce::Colour getButtonColour() const;
     juce::String getButtonLabel() const;

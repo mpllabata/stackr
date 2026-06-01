@@ -122,7 +122,8 @@ public:
 
     //==========================================================================
     // Delegate methods to LoopTrackComponent
-    void updateLoopState (LoopState state, float progress, bool undoAvail, bool redoAvail);
+    void updateLoopState (LoopState state, float progress, bool undoAvail, bool redoAvail,
+                          double nowMs);
     void startThumbnailRecording (double sampleRate);
     void feedThumbnail (const float* data, int64_t startSample, int numNewSamples);
     void rebuildLayerThumbnails (const std::vector<juce::AudioBuffer<float>>& layers,

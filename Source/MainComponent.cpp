@@ -38,6 +38,7 @@ MainComponent::MainComponent()
 
     // Latency display
     addAndMakeVisible (latencyDisplay);
+    addAndMakeVisible (measureLatencyButton);
 
     // Glitch indicator
     addAndMakeVisible (glitchIndicator);
@@ -51,6 +52,16 @@ MainComponent::MainComponent()
     noDeviceLabel.setJustificationType (juce::Justification::centred);
     noDeviceLabel.setVisible (false);
     addAndMakeVisible (noDeviceLabel);
+
+    sampleRateNoticeLabel.setText ("", juce::dontSendNotification);
+    sampleRateNoticeLabel.setColour (juce::Label::backgroundColourId,
+                                     juce::Colour (0xdd2b2d42));
+    sampleRateNoticeLabel.setColour (juce::Label::textColourId,
+                                     juce::Colour (0xffffc857));
+    sampleRateNoticeLabel.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    sampleRateNoticeLabel.setJustificationType (juce::Justification::centred);
+    sampleRateNoticeLabel.setVisible (false);
+    addAndMakeVisible (sampleRateNoticeLabel);
 
     // ------------------------------------------------------------------
     // Phase 3 Plan 02: 4-track row components
@@ -96,8 +107,6 @@ MainComponent::MainComponent()
     mainButton = std::make_unique<MainButton>();
 
     mainButton->onSingleTap  = [this]() { handleMainButtonTap(); };
-    mainButton->onDoubleTap  = [this]() { handleMainButtonDoubleTap(); };
-    mainButton->onLongPress  = [this]() { handleMainButtonLongPress(); };
 
     addAndMakeVisible (*mainButton);
 
@@ -120,29 +129,14 @@ MainComponent::MainComponent()
     styleButton (undoButton);
     styleButton (redoButton);
     styleButton (stopButton);
+    styleButton (measureLatencyButton);
 
     addAndMakeVisible (clearButton);
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
     addAndMakeVisible (stopButton);
 
-    clearButton.onClick = [this]()
-    {
-        auto& le = audioEngine.getLoopEngine (activeTrack);
-        le.clear();
-        trackRows[activeTrack]->flashClear();
-        lastThumbnailFeedPos[activeTrack] = 0;
-
-        // Check if we should reset masterLoopLength
-        bool anyTrackHasContent = false;
-        for (int t = 0; t < NUM_TRACKS; ++t)
-            if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
-                anyTrackHasContent = true;
-        if (!anyTrackHasContent)
-            masterLoopLength = 0;
-
-        updateTrackVisibility();
-    };
+    clearButton.onClick = [this]() { clearActiveTrack(); };
 
     undoButton.onClick = [this]()
     {
@@ -161,6 +155,15 @@ MainComponent::MainComponent()
         audioEngine.getLoopEngine (activeTrack).stop();
     };
 
+    measureLatencyButton.onClick = [this]()
+    {
+        auto& audioState = audioEngine.getAudioState();
+        audioState.measuredLatencySamples.store (-1, std::memory_order_relaxed);
+        audioState.latencyMeasureStatus.store (
+            static_cast<int> (LatencyMeasureStatus::Measuring), std::memory_order_relaxed);
+        audioState.latencyMeasureRequested.store (true, std::memory_order_relaxed);
+    };
+
     // Initial button states
     undoButton.setEnabled (false);
     redoButton.setEnabled (false);
@@ -173,8 +176,8 @@ MainComponent::MainComponent()
     updateTrackVisibility();
 
     // ------------------------------------------------------------------
-    // Poll audio state at 30 fps for smooth UI updates
-    startTimerHz (30);
+    // Poll audio state at 60 fps for smooth UI updates
+    startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
     setSize (800, 820);
@@ -231,36 +234,6 @@ void MainComponent::handleMainButtonTap()
     {
         le.resume();
     }
-}
-
-//==============================================================================
-void MainComponent::handleMainButtonDoubleTap()
-{
-    auto& le = audioEngine.getLoopEngine (activeTrack);
-    auto state = le.getState();
-
-    if (state == LoopState::Playing || state == LoopState::Overdubbing)
-        le.stop();
-}
-
-//==============================================================================
-void MainComponent::handleMainButtonLongPress()
-{
-    // Long-press R = clear active track
-    auto& le = audioEngine.getLoopEngine (activeTrack);
-    le.clear();
-    trackRows[activeTrack]->flashClear();
-    lastThumbnailFeedPos[activeTrack] = 0;
-
-    // Check if we should reset masterLoopLength
-    bool anyTrackHasContent = false;
-    for (int t = 0; t < NUM_TRACKS; ++t)
-        if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
-            anyTrackHasContent = true;
-    if (!anyTrackHasContent)
-        masterLoopLength = 0;
-
-    updateTrackVisibility();
 }
 
 //==============================================================================
@@ -328,6 +301,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         return true;
     }
 
+    // Delete/Backspace = clear active track
+    if (key.getKeyCode() == juce::KeyPress::deleteKey
+        || key.getKeyCode() == juce::KeyPress::backspaceKey)
+    {
+        clearActiveTrack();
+        return true;
+    }
+
     // Spacebar = master transport (stop ALL playing/overdubbing, or resume ALL stopped)
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
@@ -369,6 +350,25 @@ void MainComponent::setActiveTrack (int index)
 }
 
 //==============================================================================
+void MainComponent::clearActiveTrack()
+{
+    auto& le = audioEngine.getLoopEngine (activeTrack);
+    le.clear();
+    trackRows[activeTrack]->flashClear();
+    lastThumbnailFeedPos[activeTrack] = 0;
+
+    // Check if we should reset masterLoopLength
+    bool anyTrackHasContent = false;
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
+            anyTrackHasContent = true;
+    if (!anyTrackHasContent)
+        masterLoopLength = 0;
+
+    updateTrackVisibility();
+}
+
+//==============================================================================
 void MainComponent::clearAllTracks()
 {
     for (int t = 0; t < NUM_TRACKS; ++t)
@@ -401,18 +401,37 @@ void MainComponent::rebuildLayerThumbnails (int trackIndex)
 //==============================================================================
 void MainComponent::timerCallback()
 {
+    const double nowMs = juce::Time::getMillisecondCounterHiRes();
     auto& audioState = audioEngine.getAudioState();
+
+    if (audioState.sampleRateChanged.exchange (false, std::memory_order_relaxed))
+    {
+        clearAllTracks();
+        sampleRateNoticeLabel.setText ("Sample rate changed - loops cleared",
+                                       juce::dontSendNotification);
+        sampleRateNoticeEndMs = nowMs + 3000.0;
+    }
+
+    sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
 
     // Read connection state
     displayConnected = audioState.deviceConnected.load (std::memory_order_relaxed);
 
     // Read and decay peak level
     float newPeak = audioState.inputPeakLevel.exchange (0.0f, std::memory_order_relaxed);
-    inputMeter.setPeak (newPeak);
+    inputMeter.setPeak (newPeak, nowMs);
 
     // Read round-trip latency
     displayLatencyMs = audioState.roundTripLatencyMs.load (std::memory_order_relaxed);
-    latencyDisplay.setLatencyMs (displayLatencyMs);
+    const double displaySampleRate = audioState.currentSampleRate.load (std::memory_order_relaxed);
+    const int measuredLatencySamples =
+        audioState.measuredLatencySamples.load (std::memory_order_relaxed);
+    const int latencyMeasureStatus =
+        audioState.latencyMeasureStatus.load (std::memory_order_relaxed);
+    latencyDisplay.setLatency (displayLatencyMs,
+                               measuredLatencySamples,
+                               latencyMeasureStatus,
+                               displaySampleRate);
 
     // Check CPU and glitch flag
     double cpuUsage = audioEngine.getDeviceManager().getCpuUsage();
@@ -424,6 +443,10 @@ void MainComponent::timerCallback()
     noDeviceLabel .setVisible (!displayConnected);
     inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
+    measureLatencyButton.setVisible (displayConnected);
+    measureLatencyButton.setEnabled (
+        displayConnected
+        && latencyMeasureStatus != static_cast<int> (LatencyMeasureStatus::Measuring));
 
     // ------------------------------------------------------------------
     // Poll all 4 track states
@@ -438,12 +461,12 @@ void MainComponent::timerCallback()
         bool undoA  = ts.undoAvailable.load (std::memory_order_relaxed);
         bool redoA  = ts.redoAvailable.load (std::memory_order_relaxed);
 
-        trackRows[t]->updateLoopState (state, frac, undoA, redoA);
+        trackRows[t]->updateLoopState (state, frac, undoA, redoA, nowMs);
 
         // Feed waveform thumbnail during recording or overdubbing
         if (state == LoopState::Recording || state == LoopState::Overdubbing)
         {
-            int64_t recPos = ts.recordPos.load (std::memory_order_relaxed);
+            int64_t recPos = ts.recordPos.load (std::memory_order_acquire);
             if (recPos > lastThumbnailFeedPos[t])
             {
                 const float* data = le.getLoopBuffer().getReadPointer (0, (int) lastThumbnailFeedPos[t]);
@@ -512,9 +535,14 @@ void MainComponent::resized()
     // ------------------------------------------------------------------
     // Buffer size selector (left third) + latency display (right)
     const int bufferW  = (w - margin * 2) / 3;
-    const int latencyW = w - margin * 2 - bufferW - 8;
+    const int measureW = 88;
+    const int latencyW = w - margin * 2 - bufferW - measureW - 16;
     bufferSizeSelector.setBounds (margin, y, bufferW, bufferH);
     latencyDisplay.setBounds (margin + bufferW + 8, y + (bufferH - 20) / 2, latencyW, 20);
+    measureLatencyButton.setBounds (w - margin - measureW,
+                                    y + (bufferH - 28) / 2,
+                                    measureW,
+                                    28);
     y += bufferH + margin / 2;
 
     // ------------------------------------------------------------------
@@ -543,6 +571,7 @@ void MainComponent::resized()
 
     // "No device" label -- centred in track area
     noDeviceLabel.setBounds (trackX, trackAreaY, trackW, 40);
+    sampleRateNoticeLabel.setBounds (trackX, trackAreaY + 44, trackW, 30);
 
     // ------------------------------------------------------------------
     // Control bar at the bottom: [Meter] [InputGain] [Monitor] [UNDO] [REDO] [CLEAR] [STOP]

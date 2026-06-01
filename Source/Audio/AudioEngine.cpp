@@ -1,5 +1,33 @@
 #include "AudioEngine.h"
 
+#include <cmath>
+
+namespace
+{
+    constexpr int   latencyMeasurePulseSamples = 8;
+    constexpr float latencyMeasurePulseLevel = 0.75f;
+    constexpr float latencyMeasureDetectThreshold = 0.25f;
+    constexpr double latencyMeasureTimeoutSeconds = 3.0;
+
+    bool hasWritableOutput (float* const* outputChannelData, int numOutputChannels) noexcept
+    {
+        if (outputChannelData == nullptr)
+            return false;
+
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+            if (outputChannelData[ch] != nullptr)
+                return true;
+
+        return false;
+    }
+
+    void storeLatencyMeasureStatus (AudioState& audioState, LatencyMeasureStatus status) noexcept
+    {
+        audioState.latencyMeasureStatus.store (static_cast<int> (status),
+                                               std::memory_order_relaxed);
+    }
+}
+
 //==============================================================================
 AudioEngine::AudioEngine()
 {
@@ -23,6 +51,38 @@ AudioEngine::~AudioEngine()
     // If the owner forgot, do a best-effort cleanup to avoid dangling callbacks.
     deviceManager.removeAudioCallback (this);
     deviceManager.removeChangeListener (this);
+}
+
+//==============================================================================
+bool AudioEngine::hasAnyTrackContent() const
+{
+    for (const auto& state : trackStates)
+    {
+        const auto loopState = state.loopState.load (std::memory_order_acquire);
+
+        if (loopState != static_cast<int> (LoopState::Empty))
+            return true;
+
+        if (state.loopLength.load (std::memory_order_relaxed) > 0
+            || state.recordPos.load (std::memory_order_relaxed) > 0)
+            return true;
+    }
+
+    return false;
+}
+
+void AudioEngine::flagSampleRateChangeIfNeeded (double newSampleRate)
+{
+    const auto previousSampleRate = lastPreparedSampleRate.load (std::memory_order_relaxed);
+
+    if (previousSampleRate <= 0.0)
+        return;
+
+    if (std::abs (newSampleRate - previousSampleRate) < 0.5)
+        return;
+
+    if (hasAnyTrackContent())
+        audioState.sampleRateChanged.store (true, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -167,6 +227,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         }
     }
 
+    handleLatencyMeasurement (input, outputChannelData, numOutputChannels, numSamples);
+
     // Peak metering: compute peak from input and store for UI
     // (done once here, not per-track)
     if (input != nullptr)
@@ -195,6 +257,8 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     const int    inLatency   = device->getInputLatencyInSamples();
     const int    outLatency  = device->getOutputLatencyInSamples();
 
+    flagSampleRateChangeIfNeeded (sampleRate);
+
     audioState.currentSampleRate.store  (sampleRate,  std::memory_order_relaxed);
     audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
 
@@ -203,6 +267,10 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     audioState.roundTripLatencyMs.store (rttMs, std::memory_order_relaxed);
 
     audioState.deviceConnected.store (true, std::memory_order_relaxed);
+    audioState.latencyMeasureRequested.store (false, std::memory_order_relaxed);
+    audioState.measuredLatencySamples.store (-1, std::memory_order_relaxed);
+    storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Idle);
+    latencyMeasureActive = false;
 
     // 96 kHz warning: LoopEngine buffers handle this via maxLoopSamples math,
     // but log a note for developer awareness.
@@ -221,6 +289,8 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     // Prepare all 4 LoopEngine instances
     for (int t = 0; t < NUM_TRACKS; ++t)
         loopEngines[t]->prepare (sampleRate, bufferSize);
+
+    lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -229,6 +299,12 @@ void AudioEngine::audioDeviceStopped()
     for (int t = 0; t < NUM_TRACKS; ++t)
         loopEngines[t]->releaseResources();
 
+    if (latencyMeasureActive
+        || audioState.latencyMeasureStatus.load (std::memory_order_relaxed)
+              == static_cast<int> (LatencyMeasureStatus::Measuring))
+        storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Unavailable);
+
+    latencyMeasureActive = false;
     audioState.deviceConnected.store (false, std::memory_order_relaxed);
 }
 
@@ -260,6 +336,8 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
 
     if (sampleRate > 0.0)
     {
+        flagSampleRateChangeIfNeeded (sampleRate);
+
         audioState.currentSampleRate.store  (sampleRate, std::memory_order_relaxed);
         audioState.currentBufferSize.store  (bufferSize, std::memory_order_relaxed);
 
@@ -268,6 +346,76 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
     }
 
     audioState.deviceConnected.store (true, std::memory_order_relaxed);
+}
+
+//==============================================================================
+void AudioEngine::handleLatencyMeasurement (const float* input,
+                                            float* const* outputChannelData,
+                                            int numOutputChannels,
+                                            int numSamples)
+{
+    if (audioState.latencyMeasureRequested.exchange (false, std::memory_order_relaxed))
+    {
+        audioState.measuredLatencySamples.store (-1, std::memory_order_relaxed);
+
+        if (input == nullptr || !hasWritableOutput (outputChannelData, numOutputChannels))
+        {
+            latencyMeasureActive = false;
+            storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Unavailable);
+        }
+        else
+        {
+            const double sampleRate = audioState.currentSampleRate.load (std::memory_order_relaxed);
+            latencyMeasureActive = true;
+            latencyMeasurePulseSamplesRemaining = latencyMeasurePulseSamples;
+            latencyMeasureSamplesElapsed = 0;
+            latencyMeasureIgnoreSamples = numSamples;
+            latencyMeasureTimeoutSamples = static_cast<int> (
+                (sampleRate > 0.0 ? sampleRate : 44100.0) * latencyMeasureTimeoutSeconds);
+            storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Measuring);
+        }
+    }
+
+    if (!latencyMeasureActive)
+        return;
+
+    if (input == nullptr || !hasWritableOutput (outputChannelData, numOutputChannels))
+    {
+        latencyMeasureActive = false;
+        storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Unavailable);
+        return;
+    }
+
+    for (int i = 0; i < numSamples; ++i)
+    {
+        if (latencyMeasurePulseSamplesRemaining > 0)
+        {
+            for (int ch = 0; ch < numOutputChannels; ++ch)
+                if (outputChannelData[ch] != nullptr)
+                    outputChannelData[ch][i] += latencyMeasurePulseLevel;
+
+            --latencyMeasurePulseSamplesRemaining;
+        }
+
+        if (latencyMeasureSamplesElapsed >= latencyMeasureIgnoreSamples
+            && std::abs (input[i]) >= latencyMeasureDetectThreshold)
+        {
+            audioState.measuredLatencySamples.store (latencyMeasureSamplesElapsed,
+                                                     std::memory_order_relaxed);
+            storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Measured);
+            latencyMeasureActive = false;
+            return;
+        }
+
+        ++latencyMeasureSamplesElapsed;
+
+        if (latencyMeasureSamplesElapsed >= latencyMeasureTimeoutSamples)
+        {
+            storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Timeout);
+            latencyMeasureActive = false;
+            return;
+        }
+    }
 }
 
 //==============================================================================

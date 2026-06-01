@@ -31,7 +31,7 @@ public:
         @param peak  Linear peak amplitude [0.0, 1.0+].
         Call from a Timer on the message thread.
     */
-    void setPeak (float peak);
+    void setPeak (float peak, double nowMs);
 
     //==========================================================================
     void paint (juce::Graphics& g) override;
@@ -39,14 +39,17 @@ public:
 
 private:
     //==========================================================================
-    /** Smoothed display level -- decays at 0.92 per call to setPeak(). */
+    /** Smoothed display level -- decays at the old 30 fps rate using elapsed time. */
     float displayLevel { 0.0f };
+    double lastUpdateMs { 0.0 };
 
     /** Peak hold level (cosmetic -- resets after ~1 s if not exceeded). */
     float peakHold     { 0.0f };
-    int   peakHoldFrames { 0 };
+    double peakHoldUntilMs { 0.0 };
 
-    static constexpr float kDecay = 0.92f;  // per frame at 30 fps -> ~250 ms fall
+    static constexpr float kDecayAt30Fps = 0.92f;  // old per-frame decay at 30 fps
+    static constexpr double kReferenceFrameMs = 1000.0 / 30.0;
+    static constexpr double kPeakHoldMs = 1000.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InputMeterComponent)
 };

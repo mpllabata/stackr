@@ -23,9 +23,9 @@ public:
     void paint (juce::Graphics& g) override;
     void resized() override;
 
-    // Called from MainComponent::timerCallback at 30fps
+    // Called from MainComponent::timerCallback with a monotonic timestamp in milliseconds.
     void updateState (LoopState state, float playbackFraction,
-                      bool undoAvail, bool redoAvail);
+                      bool undoAvail, bool redoAvail, double nowMs);
 
     // Called when recording starts -- reset all layer thumbnails
     void startThumbnailRecording (double sampleRate);
@@ -62,14 +62,20 @@ private:
     static constexpr float LAYER_OPACITY_BASE    = 0.40f;
     static constexpr float LAYER_OPACITY_OVERDUB = 0.75f;
 
-    // Recording pulse animation
-    float pulseAlpha = 1.0f;
-    bool pulseDirection = false; // false = fading out, true = fading in
+    // Recording pulse animation. Rate matches the previous 30 fps step tuning.
+    static constexpr float kPulseMinAlpha = 0.15f;
+    static constexpr float kPulseMaxAlpha = 0.40f;
+    static constexpr float kPulseInitialAlpha = 1.0f;
+    static constexpr float kPulseAlphaStepAt30Fps = 0.06f;
+    static constexpr double kReferenceFrameMs = 1000.0 / 30.0;
+    float pulseAlpha = kPulseInitialAlpha;
+    float pulseDirection = -1.0f;
+    double lastPulseUpdateMs = 0.0;
 
     // Clear flash
     bool isFlashing = false;
-    int flashFramesRemaining = 0;
-    static constexpr int FLASH_FRAMES = 6; // ~200ms at 30fps
+    double clearFlashEndMs = 0.0;
+    static constexpr double kClearFlashDurationMs = 200.0;
 
     juce::Colour getStateColour() const;
     juce::Colour getStateBorderColour() const;

@@ -10,7 +10,7 @@ LoopTrackComponent::~LoopTrackComponent() {}
 
 //==============================================================================
 void LoopTrackComponent::updateState (LoopState state, float playbackFraction,
-                                      bool /*undoAvail*/, bool /*redoAvail*/)
+                                      bool /*undoAvail*/, bool /*redoAvail*/, double nowMs)
 {
     currentState = state;
     progressFraction = playbackFraction;
@@ -18,33 +18,35 @@ void LoopTrackComponent::updateState (LoopState state, float playbackFraction,
     // Advance pulse animation during recording
     if (currentState == LoopState::Recording)
     {
-        if (pulseDirection)
+        if (lastPulseUpdateMs <= 0.0)
+            lastPulseUpdateMs = nowMs;
+
+        const double elapsedMs = juce::jlimit (0.0, 250.0, nowMs - lastPulseUpdateMs);
+        const float alphaDelta = static_cast<float> (elapsedMs / kReferenceFrameMs)
+                                 * kPulseAlphaStepAt30Fps;
+        pulseAlpha += alphaDelta * pulseDirection;
+
+        if (pulseDirection < 0.0f && pulseAlpha <= kPulseMinAlpha)
         {
-            pulseAlpha += 0.06f; // fade in
-            if (pulseAlpha >= 0.40f)
-            {
-                pulseAlpha = 0.40f;
-                pulseDirection = false;
-            }
+            pulseAlpha = kPulseMinAlpha + (kPulseMinAlpha - pulseAlpha);
+            pulseDirection = 1.0f;
         }
-        else
+        else if (pulseDirection > 0.0f && pulseAlpha >= kPulseMaxAlpha)
         {
-            pulseAlpha -= 0.06f; // fade out
-            if (pulseAlpha <= 0.15f)
-            {
-                pulseAlpha = 0.15f;
-                pulseDirection = true;
-            }
+            pulseAlpha = kPulseMaxAlpha - (pulseAlpha - kPulseMaxAlpha);
+            pulseDirection = -1.0f;
         }
+
+        pulseAlpha = juce::jlimit (kPulseMinAlpha, kPulseInitialAlpha, pulseAlpha);
+        lastPulseUpdateMs = nowMs;
+    }
+    else
+    {
+        lastPulseUpdateMs = 0.0;
     }
 
     // Handle flash animation
-    if (isFlashing)
-    {
-        --flashFramesRemaining;
-        if (flashFramesRemaining <= 0)
-            isFlashing = false;
-    }
+    isFlashing = nowMs < clearFlashEndMs;
 
     repaint();
 }
@@ -109,7 +111,7 @@ void LoopTrackComponent::flashClear()
 {
     layerThumbnails.clear();
     isFlashing = true;
-    flashFramesRemaining = FLASH_FRAMES;
+    clearFlashEndMs = juce::Time::getMillisecondCounterHiRes() + kClearFlashDurationMs;
 }
 
 //==============================================================================

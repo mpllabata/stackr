@@ -178,9 +178,10 @@ void TrackRowComponent::setMultiplierVisible (bool visible)
 //==============================================================================
 
 void TrackRowComponent::updateLoopState (LoopState state, float progress,
-                                         bool undoAvail, bool redoAvail)
+                                         bool undoAvail, bool redoAvail,
+                                         double nowMs)
 {
-    loopTrack.updateState (state, progress, undoAvail, redoAvail);
+    loopTrack.updateState (state, progress, undoAvail, redoAvail, nowMs);
 }
 
 void TrackRowComponent::startThumbnailRecording (double sampleRate)

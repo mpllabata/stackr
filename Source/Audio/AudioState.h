@@ -2,6 +2,15 @@
 
 #include <atomic>
 
+enum class LatencyMeasureStatus : int
+{
+    Idle        = 0,
+    Measuring   = 1,
+    Measured    = 2,
+    Timeout     = 3,
+    Unavailable = 4
+};
+
 //==============================================================================
 /**
     AudioState - Plain struct with atomic fields for device/monitoring-level
@@ -33,11 +42,20 @@ struct AudioState
     // Updated in audioDeviceAboutToStart
     std::atomic<double> currentSampleRate { 44100.0 };
 
+    // Set by device callbacks when a sample-rate change invalidates existing loops;
+    // cleared by UI via exchange(false) before it clears tracks on the message thread.
+    std::atomic<bool> sampleRateChanged { false };
+
     // Updated in audioDeviceAboutToStart
     std::atomic<int> currentBufferSize { 128 };
 
     // Computed from device properties: (inLatency + bufferSize + outLatency) / sampleRate * 1000
     std::atomic<double> roundTripLatencyMs { 0.0 };
+
+    // Optional loopback latency measurement: UI sets request, audio callback publishes status/result
+    std::atomic<bool> latencyMeasureRequested { false };
+    std::atomic<int> latencyMeasureStatus { static_cast<int> (LatencyMeasureStatus::Idle) };
+    std::atomic<int> measuredLatencySamples { -1 };
 
     // True when an audio device is active and streaming
     std::atomic<bool> deviceConnected { false };

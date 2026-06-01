@@ -1,4 +1,5 @@
 #include "InputMeterComponent.h"
+#include <cmath>
 
 //==============================================================================
 InputMeterComponent::InputMeterComponent()
@@ -7,22 +8,26 @@ InputMeterComponent::InputMeterComponent()
 }
 
 //==============================================================================
-void InputMeterComponent::setPeak (float peak)
+void InputMeterComponent::setPeak (float peak, double nowMs)
 {
-    // Smoothed decay: keep higher of new peak or decayed previous value
-    displayLevel = std::max (peak, displayLevel * kDecay);
+    const double elapsedMs = lastUpdateMs > 0.0
+        ? juce::jlimit (0.0, 250.0, nowMs - lastUpdateMs)
+        : kReferenceFrameMs;
+    lastUpdateMs = nowMs;
+
+    const float decay = static_cast<float> (std::pow (
+        kDecayAt30Fps, elapsedMs / kReferenceFrameMs));
+
+    // Smoothed decay: keep higher of new peak or elapsed-time-decayed previous value
+    displayLevel = std::max (peak, displayLevel * decay);
 
     // Peak hold logic
     if (displayLevel >= peakHold)
     {
         peakHold       = displayLevel;
-        peakHoldFrames = 30;  // hold for ~1 second at 30 fps
+        peakHoldUntilMs = nowMs + kPeakHoldMs;
     }
-    else if (peakHoldFrames > 0)
-    {
-        --peakHoldFrames;
-    }
-    else
+    else if (nowMs >= peakHoldUntilMs)
     {
         peakHold = 0.0f;
     }

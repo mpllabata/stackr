@@ -1,5 +1,23 @@
 #include "LoopEngine.h"
 
+namespace
+{
+int getClampedSampleCount (const juce::AudioBuffer<float>& buffer, int64_t requestedSamples)
+{
+    const auto clampedSamples = std::min (std::max<int64_t> (requestedSamples, 0),
+                                          static_cast<int64_t> (buffer.getNumSamples()));
+    return static_cast<int> (clampedSamples);
+}
+
+void clearBufferPrefix (juce::AudioBuffer<float>& buffer, int64_t samplesToClear)
+{
+    const auto clampedSamples = getClampedSampleCount (buffer, samplesToClear);
+
+    if (clampedSamples > 0)
+        buffer.clear (0, 0, clampedSamples);
+}
+}
+
 //==============================================================================
 LoopEngine::LoopEngine (TrackState& state)
     : trackState (state)
@@ -28,6 +46,7 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
 
     loopLengthSamples = 0;
     recordedSamples   = 0;
+    usedSamples       = 0;
     currentPlayPos    = 0;
 
     // Reset all loop-related atomics
@@ -101,7 +120,7 @@ void LoopEngine::processBlock (const float* input,
             }
 
             recordedSamples += writeCount;
-            trackState.recordPos.store (recordedSamples, std::memory_order_relaxed);
+            trackState.recordPos.store (recordedSamples, std::memory_order_release);
 
             // Auto-stop at limit: transition to PLAYING without gap
             if (recordedSamples >= maxLoopSamples)
@@ -115,14 +134,14 @@ void LoopEngine::processBlock (const float* input,
                                             std::memory_order_release);
             }
 
-            // Monitor: pass input through to all output channels
+            // Monitor: ADD input through to all output channels (multi-track safe)
             if (input != nullptr)
             {
                 for (int ch = 0; ch < numOutputChannels; ++ch)
                 {
                     if (outputChannelData[ch] != nullptr)
                     {
-                        juce::FloatVectorOperations::copyWithMultiply (
+                        juce::FloatVectorOperations::addWithMultiply (
                             outputChannelData[ch], input, monitorGain, numSamples);
                     }
                 }
@@ -251,14 +270,14 @@ void LoopEngine::processBlock (const float* input,
         default:
         {
             // Output is already cleared by AudioEngine before calling processBlock.
-            // Monitor: pass input through to all output channels
+            // Monitor: ADD input through to all output channels (multi-track safe)
             if (input != nullptr)
             {
                 for (int ch = 0; ch < numOutputChannels; ++ch)
                 {
                     if (outputChannelData[ch] != nullptr)
                     {
-                        juce::FloatVectorOperations::copyWithMultiply (
+                        juce::FloatVectorOperations::addWithMultiply (
                             outputChannelData[ch], input, monitorGain, numSamples);
                     }
                 }
@@ -280,16 +299,20 @@ LoopState LoopEngine::getState() const
 
 void LoopEngine::startRecording()
 {
-    // Clear the loop buffer and reset recording state
+    const auto previousUsedSamples = std::max (usedSamples,
+                                               std::max (loopLengthSamples, recordedSamples));
+
+    // Clear only the previously used loop region; recording overwrites from sample 0.
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
-        loopBuf.clear();
+        clearBufferPrefix (loopBuf, previousUsedSamples);
     }
 
     // Reset maxLoopSamples to default 5-minute limit
     maxLoopSamples = static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES);
 
     recordedSamples = 0;
+    usedSamples = 0;
     layerSnapshots.clear();
 
     trackState.undoAvailable.store (false, std::memory_order_relaxed);
@@ -304,10 +327,13 @@ void LoopEngine::startRecording()
 
 void LoopEngine::startRecordingWithLength (int64_t targetLength)
 {
-    // Clear the loop buffer and reset recording state
+    const auto previousUsedSamples = std::max (usedSamples,
+                                               std::max (loopLengthSamples, recordedSamples));
+
+    // Clear only the previously used loop region; recording overwrites from sample 0.
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
-        loopBuf.clear();
+        clearBufferPrefix (loopBuf, previousUsedSamples);
     }
 
     // Override maxLoopSamples with the target length so processBlock auto-stops
@@ -315,6 +341,7 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
     maxLoopSamples = targetLength;
 
     recordedSamples = 0;
+    usedSamples = 0;
     layerSnapshots.clear();
 
     trackState.undoAvailable.store (false, std::memory_order_relaxed);
@@ -330,6 +357,7 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
 void LoopEngine::stopRecordingAndPlay()
 {
     loopLengthSamples = recordedSamples;
+    usedSamples = std::max (loopLengthSamples, recordedSamples);
 
     // Store loopLength BEFORE loopState (correct ordering: audio thread reads loopLength
     // after seeing loopState == Playing)
@@ -375,6 +403,8 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
         loopBuf.clear (0, static_cast<int> (recordedSamples),
                        static_cast<int> (loopLengthSamples - recordedSamples));
     }
+
+    usedSamples = std::max (loopLengthSamples, recordedSamples);
 
     trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
@@ -453,17 +483,21 @@ void LoopEngine::resume()
 
 void LoopEngine::clear()
 {
+    const auto previousUsedSamples = std::max (usedSamples,
+                                               std::max (loopLengthSamples, recordedSamples));
+
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
-        loopBuf.clear();
-        undoBuf.clear();
-        redoBuf.clear();
+        clearBufferPrefix (loopBuf, previousUsedSamples);
+        clearBufferPrefix (undoBuf, previousUsedSamples);
+        clearBufferPrefix (redoBuf, previousUsedSamples);
     }
 
     layerSnapshots.clear();
 
     loopLengthSamples = 0;
     recordedSamples   = 0;
+    usedSamples       = 0;
 
     // Signal audio thread to reset position
     trackState.pendingPlayPos.store (0, std::memory_order_relaxed);

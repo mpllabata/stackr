@@ -26,7 +26,7 @@
     positioned inline with active track row, master transport (spacebar), per-track
     clear, clear-all (Cmd+Shift+Backspace), and 4-track timerCallback polling.
 
-    Inherits juce::Timer to poll audio state at 30 fps for UI updates.
+    Inherits juce::Timer to poll audio state at 60 fps for UI updates.
 */
 class MainComponent final : public juce::Component,
                             public juce::Timer,
@@ -48,8 +48,8 @@ public:
     using juce::Component::keyPressed;
     using juce::Component::keyStateChanged;
 
-    // juce::KeyListener -- handles number keys 1-4, spacebar, Cmd+Z, Cmd+Shift+Z,
-    // and Cmd+Shift+Backspace (clear all)
+    // juce::KeyListener -- handles number keys 1-4, spacebar, Delete/Backspace,
+    // Cmd+Z, Cmd+Shift+Z, and Cmd+Shift+Backspace (clear all)
     bool keyPressed (const juce::KeyPress& key, juce::Component* originatingComponent) override;
     bool keyStateChanged (bool isKeyDown, juce::Component* originatingComponent) override;
 
@@ -61,11 +61,10 @@ private:
     //==========================================================================
     // Loop control helpers (called from MainButton callbacks)
     void handleMainButtonTap();
-    void handleMainButtonDoubleTap();
-    void handleMainButtonLongPress();
 
     // Multi-track management
     void setActiveTrack (int index);
+    void clearActiveTrack();
     void clearAllTracks();
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
@@ -97,11 +96,17 @@ private:
     /** Round-trip latency label. */
     LatencyDisplay latencyDisplay;
 
+    /** Developer loopback latency measurement trigger. */
+    juce::TextButton measureLatencyButton { "MEASURE" };
+
     /** Glitch flash indicator (LED-style, upper area). */
     GlitchIndicator glitchIndicator;
 
     /** Label shown when no audio interface is connected. */
     juce::Label noDeviceLabel;
+
+    /** Brief status notice for safety resets. */
+    juce::Label sampleRateNoticeLabel;
 
     /** Title label: "Miggy Loops". */
     juce::Label titleLabel;
@@ -137,10 +142,10 @@ private:
     /** Per-track thumbnail feed position (tracks last sample position fed to
         the waveform thumbnail during recording). */
     int64_t lastThumbnailFeedPos[NUM_TRACKS] = {};
+    double sampleRateNoticeEndMs = 0.0;
 
     //==========================================================================
     // Local copies read from AudioState on the message thread
-    float   displayPeakLevel     { 0.0f };
     double  displayLatencyMs     { 0.0 };
     bool    displayConnected     { false };
 

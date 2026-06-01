@@ -6,6 +6,8 @@
 #include "TrackState.h"
 #include "LoopEngine.h"
 
+#include <atomic>
+
 //==============================================================================
 /**
     AudioEngine - Core audio I/O engine for Miggy Loops.
@@ -97,6 +99,12 @@ public:
 
 private:
     //==========================================================================
+    bool hasAnyTrackContent() const;
+    void flagSampleRateChangeIfNeeded (double newSampleRate);
+    void handleLatencyMeasurement (const float* input,
+                                   float* const* outputChannelData,
+                                   int numOutputChannels,
+                                   int numSamples);
     void saveDeviceState();
 
     //==========================================================================
@@ -110,6 +118,14 @@ private:
     // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
     juce::AudioBuffer<float> scratchOutput;
     float* scratchPtrs[2] = { nullptr, nullptr };
+    std::atomic<double> lastPreparedSampleRate { 0.0 };
+
+    // RT-owned loopback measurement state. Cross-thread request/result lives in AudioState.
+    bool latencyMeasureActive = false;
+    int  latencyMeasurePulseSamplesRemaining = 0;
+    int  latencyMeasureSamplesElapsed = 0;
+    int  latencyMeasureIgnoreSamples = 0;
+    int  latencyMeasureTimeoutSamples = 0;
 
     // Application properties for device state persistence
     juce::ApplicationProperties appProperties;
