@@ -133,19 +133,6 @@ void LoopEngine::processBlock (const float* input,
                 trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                             std::memory_order_release);
             }
-
-            // Monitor: ADD input through to all output channels (multi-track safe)
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
             break;
         }
 
@@ -154,19 +141,6 @@ void LoopEngine::processBlock (const float* input,
         {
             mixLoopSection (input, outputChannelData, numOutputChannels, numSamples,
                            inputGain, /*overdub*/false, loopWrite, loopData);
-
-            // Monitor: add input * monitorGain onto output
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
             break;
         }
 
@@ -175,19 +149,6 @@ void LoopEngine::processBlock (const float* input,
         {
             mixLoopSection (input, outputChannelData, numOutputChannels, numSamples,
                            inputGain, /*overdub*/true, loopWrite, loopData);
-
-            // Monitor: add input * monitorGain onto output
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
             break;
         }
 
@@ -197,21 +158,11 @@ void LoopEngine::processBlock (const float* input,
         default:
         {
             // Output is already cleared by AudioEngine before calling processBlock.
-            // Monitor: ADD input through to all output channels (multi-track safe)
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
             break;
         }
     }
+
+    mixMonitorInput (input, outputChannelData, numOutputChannels, numSamples, monitorGain);
 
     // Peak metering moved to AudioEngine (done once, not per-track)
 }
@@ -262,6 +213,24 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
     }
 
     trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+}
+
+//==============================================================================
+// REAL-TIME SAFE: zero alloc, zero locks.
+void LoopEngine::mixMonitorInput (const float* input, float* const* outputChannelData,
+                                  int numOutputChannels, int numSamples, float monitorGain)
+{
+    if (input == nullptr)
+        return;
+
+    for (int ch = 0; ch < numOutputChannels; ++ch)
+    {
+        if (outputChannelData[ch] != nullptr)
+        {
+            juce::FloatVectorOperations::addWithMultiply (
+                outputChannelData[ch], input, monitorGain, numSamples);
+        }
+    }
 }
 
 //==============================================================================

@@ -99,6 +99,12 @@ private:
                         float inputGain, bool overdub,
                         float* loopWrite, const float* loopData);
 
+    // RT-safe: adds input*monitorGain onto every output channel. Identical
+    // across all four LoopState cases in processBlock, so it's called once
+    // after the switch instead of duplicated per case.
+    static void mixMonitorInput (const float* input, float* const* outputChannelData,
+                                int numOutputChannels, int numSamples, float monitorGain);
+
     TrackState& trackState;
 
     // Pre-allocated buffers (allocated in prepare(), never in processBlock)
