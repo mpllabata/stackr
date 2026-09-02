@@ -80,6 +80,7 @@ add_executable(LoopEngineTests
     Tests/LoopEngineTests.cpp
     Source/Audio/LoopEngine.cpp
 )
+target_compile_options(LoopEngineTests PRIVATE -UNDEBUG)
 target_include_directories(LoopEngineTests PRIVATE Source/Audio)
 target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
