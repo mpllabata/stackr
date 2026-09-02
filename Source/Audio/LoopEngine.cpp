@@ -220,10 +220,8 @@ void LoopEngine::processBlock (const float* input,
                     // Mix input * inputGain additively INTO loopBuf
                     if (input != nullptr)
                     {
-                        for (int i = 0; i < chunk; ++i)
-                        {
-                            loopWrite[currentPlayPos + i] += input[outOffset + i] * inputGain;
-                        }
+                        juce::FloatVectorOperations::addWithMultiply (
+                            loopWrite + currentPlayPos, input + outOffset, inputGain, chunk);
                     }
 
                     // Output = loop contents (now includes overdub)
