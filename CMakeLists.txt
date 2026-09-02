@@ -72,3 +72,14 @@ add_custom_command(TARGET MiggyLoops POST_BUILD
     COMMENT "Stripping xattrs and signing with Hardened Runtime + entitlements"
     VERBATIM
 )
+
+# --- Unit tests (plain assert()-based executables, no test framework dep) --
+enable_testing()
+
+add_executable(LoopEngineTests
+    Tests/LoopEngineTests.cpp
+    Source/Audio/LoopEngine.cpp
+)
+target_include_directories(LoopEngineTests PRIVATE Source/Audio)
+target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
+add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
