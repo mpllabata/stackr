@@ -152,40 +152,8 @@ void LoopEngine::processBlock (const float* input,
         //----------------------------------------------------------------------
         case LoopState::Playing:
         {
-            if (loopLengthSamples > 0)
-            {
-                // Handle wrap-around within the block
-                int remaining = numSamples;
-                int outOffset = 0;
-
-                while (remaining > 0)
-                {
-                    const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
-                    const int     chunk = static_cast<int> (
-                        std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
-
-                    // Mix loop into each output channel
-                    for (int ch = 0; ch < numOutputChannels; ++ch)
-                    {
-                        if (outputChannelData[ch] != nullptr)
-                        {
-                            juce::FloatVectorOperations::add (
-                                outputChannelData[ch] + outOffset,
-                                loopData + currentPlayPos,
-                                chunk);
-                        }
-                    }
-
-                    currentPlayPos += chunk;
-                    outOffset      += chunk;
-                    remaining      -= chunk;
-
-                    if (currentPlayPos >= loopLengthSamples)
-                        currentPlayPos = 0;
-                }
-
-                trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
-            }
+            mixLoopSection (input, outputChannelData, numOutputChannels, numSamples,
+                           inputGain, /*overdub*/false, loopWrite, loopData);
 
             // Monitor: add input * monitorGain onto output
             if (input != nullptr)
@@ -205,47 +173,8 @@ void LoopEngine::processBlock (const float* input,
         //----------------------------------------------------------------------
         case LoopState::Overdubbing:
         {
-            if (loopLengthSamples > 0)
-            {
-                // Handle wrap-around within the block
-                int remaining = numSamples;
-                int outOffset = 0;
-
-                while (remaining > 0)
-                {
-                    const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
-                    const int     chunk = static_cast<int> (
-                        std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
-
-                    // Mix input * inputGain additively INTO loopBuf
-                    if (input != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            loopWrite + currentPlayPos, input + outOffset, inputGain, chunk);
-                    }
-
-                    // Output = loop contents (now includes overdub)
-                    for (int ch = 0; ch < numOutputChannels; ++ch)
-                    {
-                        if (outputChannelData[ch] != nullptr)
-                        {
-                            juce::FloatVectorOperations::add (
-                                outputChannelData[ch] + outOffset,
-                                loopData + currentPlayPos,
-                                chunk);
-                        }
-                    }
-
-                    currentPlayPos += chunk;
-                    outOffset      += chunk;
-                    remaining      -= chunk;
-
-                    if (currentPlayPos >= loopLengthSamples)
-                        currentPlayPos = 0;
-                }
-
-                trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
-            }
+            mixLoopSection (input, outputChannelData, numOutputChannels, numSamples,
+                           inputGain, /*overdub*/true, loopWrite, loopData);
 
             // Monitor: add input * monitorGain onto output
             if (input != nullptr)
@@ -285,6 +214,54 @@ void LoopEngine::processBlock (const float* input,
     }
 
     // Peak metering moved to AudioEngine (done once, not per-track)
+}
+
+//==============================================================================
+// REAL-TIME SAFE: zero alloc, zero locks. Shared wrap-around chunking logic
+// for Playing and Overdubbing -- see LoopEngine.h for the contract.
+void LoopEngine::mixLoopSection (const float* input, float* const* outputChannelData,
+                                 int numOutputChannels, int numSamples,
+                                 float inputGain, bool overdub,
+                                 float* loopWrite, const float* loopData)
+{
+    if (loopLengthSamples <= 0)
+        return;
+
+    int remaining = numSamples;
+    int outOffset = 0;
+
+    while (remaining > 0)
+    {
+        const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
+        const int     chunk = static_cast<int> (
+            std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
+
+        if (overdub && input != nullptr)
+        {
+            juce::FloatVectorOperations::addWithMultiply (
+                loopWrite + currentPlayPos, input + outOffset, inputGain, chunk);
+        }
+
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+        {
+            if (outputChannelData[ch] != nullptr)
+            {
+                juce::FloatVectorOperations::add (
+                    outputChannelData[ch] + outOffset,
+                    loopData + currentPlayPos,
+                    chunk);
+            }
+        }
+
+        currentPlayPos += chunk;
+        outOffset      += chunk;
+        remaining      -= chunk;
+
+        if (currentPlayPos >= loopLengthSamples)
+            currentPlayPos = 0;
+    }
+
+    trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
 }
 
 //==============================================================================

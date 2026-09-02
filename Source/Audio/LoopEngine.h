@@ -90,6 +90,15 @@ public:
 
 private:
     //==========================================================================
+    // RT-safe: mixes one playback pass over the current block, handling loop
+    // wrap-around. Playing and Overdubbing share this exact chunking logic;
+    // overdub is the only behavioral difference (it also writes into loopBuf).
+    // Updates currentPlayPos and publishes trackState.playbackPos.
+    void mixLoopSection (const float* input, float* const* outputChannelData,
+                        int numOutputChannels, int numSamples,
+                        float inputGain, bool overdub,
+                        float* loopWrite, const float* loopData);
+
     TrackState& trackState;
 
     // Pre-allocated buffers (allocated in prepare(), never in processBlock)
