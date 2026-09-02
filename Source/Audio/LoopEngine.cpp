@@ -243,30 +243,8 @@ LoopState LoopEngine::getState() const
 
 void LoopEngine::startRecording()
 {
-    const auto previousUsedSamples = std::max (usedSamples,
-                                               std::max (loopLengthSamples, recordedSamples));
-
-    // Clear only the previously used loop region; recording overwrites from sample 0.
-    {
-        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
-        clearBufferPrefix (loopBuf, previousUsedSamples);
-    }
-
-    // Reset maxLoopSamples to default 5-minute limit
-    maxLoopSamples = static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES);
-
-    recordedSamples = 0;
-    usedSamples = 0;
-    layerSnapshots.clear();
-
-    trackState.undoAvailable.store (false, std::memory_order_relaxed);
-    trackState.redoAvailable.store (false, std::memory_order_relaxed);
-    trackState.layerCount.store    (0,     std::memory_order_relaxed);
-    trackState.recordPos.store     (0,     std::memory_order_relaxed);
-
-    // Release store ensures preceding relaxed stores are visible before state change
-    trackState.loopState.store (static_cast<int> (LoopState::Recording),
-                                std::memory_order_release);
+    // Default 5-minute limit; startRecordingWithLength does everything else.
+    startRecordingWithLength (static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES));
 }
 
 void LoopEngine::startRecordingWithLength (int64_t targetLength)
