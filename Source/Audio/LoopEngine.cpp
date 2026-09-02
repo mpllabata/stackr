@@ -294,16 +294,7 @@ void LoopEngine::stopRecordingAndPlay()
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    // Capture base layer snapshot (message thread only -- safe to allocate here)
-    if (loopLengthSamples > 0)
-    {
-        layerSnapshots.resize (1);
-        layerSnapshots[0].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
-        layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
-    }
-
-    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
-                                 std::memory_order_relaxed);
+    captureBaseLayerSnapshot();
 }
 
 void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier)
@@ -337,12 +328,35 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    // Capture base layer snapshot
+    captureBaseLayerSnapshot();
+}
+
+//==============================================================================
+// Message-thread only -- safe to allocate here.
+void LoopEngine::captureBaseLayerSnapshot()
+{
     if (loopLengthSamples > 0)
     {
         layerSnapshots.resize (1);
         layerSnapshots[0].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
         layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+}
+
+//==============================================================================
+// Message-thread only -- safe to allocate here.
+void LoopEngine::captureOverdubLayerSnapshot()
+{
+    if (loopLengthSamples > 0)
+    {
+        if (static_cast<int> (layerSnapshots.size()) < 2)
+            layerSnapshots.push_back (juce::AudioBuffer<float>());
+
+        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
+        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
     trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
@@ -369,18 +383,7 @@ void LoopEngine::stopOverdub()
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    // Capture overdub layer snapshot (message thread only -- safe to allocate here)
-    if (loopLengthSamples > 0)
-    {
-        if (static_cast<int> (layerSnapshots.size()) < 2)
-            layerSnapshots.push_back (juce::AudioBuffer<float>());
-
-        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
-        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
-    }
-
-    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
-                                 std::memory_order_relaxed);
+    captureOverdubLayerSnapshot();
 }
 
 void LoopEngine::stop()
@@ -467,16 +470,8 @@ void LoopEngine::redoOverdub()
         loopBuf.copyFrom (0, 0, redoBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
-    // Restore overdub layer snapshot from loopBuf (which now equals redoBuf)
-    if (loopLengthSamples > 0)
-    {
-        if (static_cast<int> (layerSnapshots.size()) < 2)
-            layerSnapshots.push_back (juce::AudioBuffer<float>());
-
-        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
-        // redoBuf == loopBuf at this point; snapshot from loopBuf
-        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
-    }
+    // redoBuf == loopBuf at this point; snapshot from loopBuf
+    captureOverdubLayerSnapshot();
 
     trackState.undoAvailable.store (true,  std::memory_order_relaxed);
     trackState.redoAvailable.store (false, std::memory_order_relaxed);

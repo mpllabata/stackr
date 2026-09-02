@@ -105,6 +105,15 @@ private:
     static void mixMonitorInput (const float* input, float* const* outputChannelData,
                                 int numOutputChannels, int numSamples, float monitorGain);
 
+    // Message-thread only. Captures loopBuf's current loopLengthSamples-length
+    // prefix into layerSnapshots[0] (the base recording) and publishes layerCount.
+    void captureBaseLayerSnapshot();
+
+    // Message-thread only. Captures loopBuf's current loopLengthSamples-length
+    // prefix into layerSnapshots[1] (the overdub layer, appended if absent) and
+    // publishes layerCount.
+    void captureOverdubLayerSnapshot();
+
     TrackState& trackState;
 
     // Pre-allocated buffers (allocated in prepare(), never in processBlock)
