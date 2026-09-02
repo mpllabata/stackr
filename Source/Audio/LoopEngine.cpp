@@ -475,8 +475,6 @@ void LoopEngine::redoOverdub()
 
     trackState.undoAvailable.store (true,  std::memory_order_relaxed);
     trackState.redoAvailable.store (false, std::memory_order_relaxed);
-    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
-                                 std::memory_order_relaxed);
 
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);

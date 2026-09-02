@@ -94,6 +94,8 @@ private:
     // wrap-around. Playing and Overdubbing share this exact chunking logic;
     // overdub is the only behavioral difference (it also writes into loopBuf).
     // Updates currentPlayPos and publishes trackState.playbackPos.
+    // Precondition: 0 <= currentPlayPos < loopLengthSamples (violating this
+    // could spin the wrap loop).
     void mixLoopSection (const float* input, float* const* outputChannelData,
                         int numOutputChannels, int numSamples,
                         float inputGain, bool overdub,

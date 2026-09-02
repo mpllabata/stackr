@@ -33,7 +33,7 @@ namespace
     // the call site (changeListenerCallback does; audioDeviceAboutToStart
     // trusts the device to report a valid rate, matching prior behavior).
     double computeRoundTripLatencyMs (int inputLatencySamples, int bufferSize,
-                                      int outputLatencySamples, double sampleRate)
+                                      int outputLatencySamples, double sampleRate) noexcept
     {
         return ((inputLatencySamples + bufferSize + outputLatencySamples) / sampleRate) * 1000.0;
     }
