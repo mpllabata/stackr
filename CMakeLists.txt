@@ -44,6 +44,7 @@ target_sources(MiggyLoops PRIVATE
 )
 
 target_link_libraries(MiggyLoops PRIVATE
+    juce::juce_animation
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats
