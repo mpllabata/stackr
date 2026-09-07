@@ -433,7 +433,7 @@ void MainComponent::timerCallback()
     noDeviceLabel .setVisible (!displayConnected);
     inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
-    measureLatencyButton.setVisible (displayConnected);
+    measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);
     measureLatencyButton.setEnabled (
         displayConnected
         && latencyMeasureStatus != static_cast<int> (LatencyMeasureStatus::Measuring));
@@ -500,9 +500,10 @@ void MainComponent::resized()
     // pattern for composing multiple flex regions in one resized().
     auto bounds = getLocalBounds();
     const bool iconOnly = bounds.getWidth() < 650; // fluid threshold, spec section 7
+    isNarrowWidth = iconOnly;
 
     // ---- Top strip: wordmark + device/buffer readout + glitch LED ----
-    auto topStripBounds = bounds.removeFromTop (32).reduced (8, 4);
+    auto topStripBounds = bounds.removeFromTop (52).reduced (8, 4);
 
     juce::FlexBox topStrip;
     topStrip.flexDirection = juce::FlexBox::Direction::row;
@@ -510,20 +511,23 @@ void MainComponent::resized()
 
     topStrip.items.add (juce::FlexItem (titleLabel).withWidth (iconOnly ? 90.0f : 140.0f).withHeight (24.0f)
                              .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
-    topStrip.items.add (juce::FlexItem (deviceSelector).withFlex (1.0f, 1.0f, 200.0f).withHeight (24.0f)
+    topStrip.items.add (juce::FlexItem (deviceSelector).withFlex (1.0f, 1.0f, 200.0f).withHeight (44.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    topStrip.items.add (juce::FlexItem (bufferSizeSelector).withWidth (72.0f).withHeight (24.0f)
+    topStrip.items.add (juce::FlexItem (bufferSizeSelector).withWidth (72.0f).withHeight (44.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
     topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
-    measureLatencyButton.setVisible (!iconOnly && measureLatencyButton.isVisible());
+    measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);
     topStrip.items.add (juce::FlexItem (measureLatencyButton).withWidth (iconOnly ? 0.0f : 64.0f).withHeight (22.0f));
 
     topStrip.performLayout (topStripBounds.toFloat());
 
     // ---- Transport row: REC + input/monitor knobs + control buttons + latency ----
-    auto transportBounds = bounds.removeFromBottom (72).reduced (8, 4);
+    // Height budget: 80px so the 72px-tall GainKnobs (18px label + 18px textbox
+    // + ~28px rotary, per GainKnob::resized()) fit after the 8px vertical
+    // reduction below.
+    auto transportBounds = bounds.removeFromBottom (80).reduced (8, 4);
 
     juce::FlexBox transport;
     transport.flexDirection = juce::FlexBox::Direction::row;
@@ -534,9 +538,9 @@ void MainComponent::resized()
                              .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
     transport.items.add (juce::FlexItem (inputMeter).withWidth (18.0f).withHeight (44.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    transport.items.add (juce::FlexItem (*inputGainKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (56.0f)
+    transport.items.add (juce::FlexItem (*inputGainKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (72.0f)
                              .withMargin (juce::FlexItem::Margin (0, 6, 0, 0)));
-    transport.items.add (juce::FlexItem (*monitorVolumeKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (56.0f)
+    transport.items.add (juce::FlexItem (*monitorVolumeKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (72.0f)
                              .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
     transport.items.add (juce::FlexItem (undoButton).withWidth (48.0f).withHeight (24.0f)
                              .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
@@ -544,8 +548,9 @@ void MainComponent::resized()
                              .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
     transport.items.add (juce::FlexItem (clearButton).withWidth (48.0f).withHeight (24.0f)
                              .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
-    transport.items.add (juce::FlexItem (stopButton).withFlex (1.0f, 0.0f, 48.0f).withHeight (24.0f)
+    transport.items.add (juce::FlexItem (stopButton).withWidth (48.0f).withHeight (24.0f)
                              .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+    transport.items.add (juce::FlexItem().withFlex (1.0f));
     transport.items.add (juce::FlexItem (latencyDisplay).withWidth (iconOnly ? 90.0f : 140.0f).withHeight (28.0f));
 
     transport.performLayout (transportBounds.toFloat());

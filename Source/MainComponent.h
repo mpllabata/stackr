@@ -155,6 +155,11 @@ private:
     double  displayLatencyMs     { 0.0 };
     bool    displayConnected     { false };
 
+    /** Set by resized() from the fluid-layout width threshold; read by both
+        resized() and timerCallback() so measureLatencyButton's visibility has
+        a single, consistent source of truth (see CODEMAP.md). */
+    bool    isNarrowWidth        { false };
+
     //==========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };
