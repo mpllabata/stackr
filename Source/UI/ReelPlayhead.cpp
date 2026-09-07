@@ -10,10 +10,31 @@ ReelPlayhead::ReelPlayhead (int trackNumberToShow)
 
 void ReelPlayhead::setState (LoopState state, float progressFraction)
 {
-    if (state == currentState && std::abs (progressFraction - progress) < 0.001f)
-        return;
+    if (state != currentState)
+    {
+        fromColour = displayedColour;
+        toColour = miggy::theme::stateColour (state);
+
+        // NOTE: juce_animation's Easings class has no createEaseInOutSine();
+        // the closest available easing is createEaseInOut() (a cubic-bezier
+        // ease-in-out), used here instead.
+        colourAnimator = juce::ValueAnimatorBuilder{}
+            .withEasing (juce::Easings::createEaseInOut())
+            .withDurationMs (150.0)
+            .withValueChangedCallback ([this] (float alpha)
+            {
+                displayedColour = miggy::theme::interpolate (fromColour, toColour, alpha);
+                repaint();
+            })
+            .build();
+
+        animatorUpdater.addAnimator (colourAnimator);
+        colourAnimator.start();
+    }
 
     currentState = state;
+    // Rotation reads position directly -- no easing/animator needed here,
+    // it already moves continuously via the 60fps timer poll.
     progress = progressFraction;
     repaint();
 }
@@ -24,7 +45,7 @@ void ReelPlayhead::paint (juce::Graphics& g)
     const float diameter = juce::jmin (bounds.getWidth(), bounds.getHeight());
     bounds = bounds.withSizeKeepingCentre (diameter, diameter);
 
-    const auto colour = miggy::theme::stateColour (currentState);
+    const auto colour = displayedColour;
 
     // Outer state-coloured outline
     g.setColour (colour);

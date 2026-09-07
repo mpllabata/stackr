@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
+#include <juce_animation/juce_animation.h>
 #include "../Audio/LoopEngine.h"
+#include "Theme.h"
 
 //==============================================================================
 /**
@@ -29,6 +31,19 @@ private:
     int trackNumber;
     LoopState currentState = LoopState::Empty;
     float progress = 0.0f;
+
+    // Message-thread-only colour crossfade for state changes. The
+    // VBlankAnimatorUpdater is required to actually advance colourAnimator --
+    // a juce::Animator built via ValueAnimatorBuilder does nothing on its own
+    // until something calls Animator::update() periodically; VBlankAnimatorUpdater
+    // does that in sync with this component's display refresh.
+    juce::VBlankAnimatorUpdater animatorUpdater { this };
+    // juce::Animator has no default constructor; seed with an idle,
+    // never-started placeholder Animator until the first real state change.
+    juce::Animator colourAnimator { juce::ValueAnimatorBuilder{}.build() };
+    juce::Colour   displayedColour = miggy::theme::stateEmpty;
+    juce::Colour   fromColour = miggy::theme::stateEmpty;
+    juce::Colour   toColour = miggy::theme::stateEmpty;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ReelPlayhead)
 };

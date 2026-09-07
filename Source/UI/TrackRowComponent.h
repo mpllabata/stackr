@@ -2,6 +2,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_animation/juce_animation.h>
 #include <functional>
 #include "LoopTrackComponent.h"
 #include "ReelPlayhead.h"
@@ -117,6 +118,15 @@ private:
     MuteIconButton     muteButton;
     SoloIconButton     soloButton;
     juce::TextButton   multiplierButton { "1x" };
+
+    // Message-thread-only lane-select highlight glide. As with ReelPlayhead,
+    // a VBlankAnimatorUpdater is required to actually advance the animator --
+    // it isn't self-driving once built/started.
+    juce::VBlankAnimatorUpdater selectAnimatorUpdater { this };
+    // juce::Animator has no default constructor; seed with an idle,
+    // never-started placeholder Animator until the first setActive() call.
+    juce::Animator selectGlideAnimator { juce::ValueAnimatorBuilder{}.build() };
+    float selectAlpha = 0.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackRowComponent)
 };

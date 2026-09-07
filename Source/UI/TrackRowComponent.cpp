@@ -73,18 +73,11 @@ void TrackRowComponent::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds();
 
-    g.fillAll (isActive ? miggy::theme::bgLaneElevated : miggy::theme::bgLane);
+    g.setColour (miggy::theme::bgLane.interpolatedWith (miggy::theme::bgLaneElevated, selectAlpha));
+    g.fillAll();
 
-    if (isActive)
-    {
-        g.setColour (miggy::theme::lineActiveGlow);
-        g.drawRect (bounds, 2);
-    }
-    else
-    {
-        g.setColour (miggy::theme::lineHairline);
-        g.drawRect (bounds, 1);
-    }
+    g.setColour (miggy::theme::lineHairline.interpolatedWith (miggy::theme::lineActiveGlow, selectAlpha));
+    g.drawRect (bounds, selectAlpha > 0.5f ? 2 : 1);
 }
 
 //==============================================================================
@@ -133,7 +126,21 @@ void TrackRowComponent::resized()
 void TrackRowComponent::setActive (bool active)
 {
     isActive = active;
-    repaint();
+    const float start = selectAlpha;
+    const float target = active ? 1.0f : 0.0f;
+
+    selectGlideAnimator = juce::ValueAnimatorBuilder{}
+        .withEasing (juce::Easings::createEaseOut())
+        .withDurationMs (120.0)
+        .withValueChangedCallback ([this, start, target] (float t)
+        {
+            selectAlpha = start + (target - start) * t;
+            repaint();
+        })
+        .build();
+
+    selectAnimatorUpdater.addAnimator (selectGlideAnimator);
+    selectGlideAnimator.start();
 }
 
 void TrackRowComponent::setMuted (bool muted)
