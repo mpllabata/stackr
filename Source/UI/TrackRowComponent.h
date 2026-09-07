@@ -4,12 +4,14 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <functional>
 #include "LoopTrackComponent.h"
+#include "ReelPlayhead.h"
+#include "Theme.h"
 
 //==============================================================================
 /**
-    TrackRowComponent - A single track row composing LoopTrackComponent with
-    inline per-track controls: volume slider, mute/solo icon buttons, track label,
-    and optional loop-length multiplier button.
+    TrackRowComponent - A single track row composing a lane of:
+    reel playhead · waveform · vertical fader · mute/solo · state label ·
+    multiplier (when applicable).
 
     Active track is highlighted with a cyan border.
     All callbacks are set by MainComponent and write to TrackState atomics.
@@ -29,36 +31,17 @@ public:
 
         void paintButton (juce::Graphics& g, bool /*isHighlighted*/, bool /*isDown*/) override
         {
-            auto bounds = getLocalBounds().toFloat().reduced (4.0f);
-            float w = bounds.getWidth();
-            float h = bounds.getHeight();
-            float x = bounds.getX();
-            float y = bounds.getY();
+            auto bounds = getLocalBounds().toFloat().reduced (3.0f);
+            const bool on = getToggleState();
+            const auto colour = on ? miggy::theme::stateOverdub : miggy::theme::fgSecondary;
 
-            // Speaker body (small rectangle on left side)
-            juce::Path speakerPath;
-            float bodyW = w * 0.35f;
-            float bodyH = h * 0.45f;
-            float bodyY = y + (h - bodyH) / 2.0f;
-            speakerPath.addRectangle (x, bodyY, bodyW, bodyH);
+            g.setColour (miggy::theme::bgLane);
+            g.fillRoundedRectangle (bounds, miggy::theme::radius4);
+            g.setColour (colour.withAlpha (on ? 1.0f : 0.5f));
+            g.drawRoundedRectangle (bounds, miggy::theme::radius4, 1.5f);
 
-            // Speaker cone (triangle pointing right)
-            speakerPath.addTriangle (x + bodyW,            bodyY - h * 0.15f,
-                                     x + bodyW,            bodyY + bodyH + h * 0.15f,
-                                     x + w * 0.72f,        y + h * 0.5f);
-
-            juce::Colour iconColour = getToggleState() ? juce::Colours::orange
-                                                       : juce::Colours::lightgrey;
-            g.setColour (iconColour);
-            g.fillPath (speakerPath);
-
-            // Strike-through line when muted
-            if (getToggleState())
-            {
-                g.setColour (juce::Colours::orange);
-                g.drawLine (x + w * 0.1f, y + h * 0.85f,
-                            x + w * 0.85f, y + h * 0.15f, 2.0f);
-            }
+            g.setFont (miggy::theme::labelFont (9.0f, true));
+            g.drawText ("M", bounds, juce::Justification::centred);
         }
 
     private:
@@ -74,31 +57,17 @@ public:
 
         void paintButton (juce::Graphics& g, bool /*isHighlighted*/, bool /*isDown*/) override
         {
-            auto bounds = getLocalBounds().toFloat().reduced (4.0f);
-            float w = bounds.getWidth();
-            float h = bounds.getHeight();
-            float x = bounds.getX();
-            float y = bounds.getY();
+            auto bounds = getLocalBounds().toFloat().reduced (3.0f);
+            const bool on = getToggleState();
+            const auto colour = on ? miggy::theme::stateArmed : miggy::theme::fgSecondary;
 
-            juce::Colour iconColour = getToggleState() ? juce::Colours::yellow
-                                                       : juce::Colours::lightgrey;
-            g.setColour (iconColour);
+            g.setColour (miggy::theme::bgLane);
+            g.fillRoundedRectangle (bounds, miggy::theme::radius4);
+            g.setColour (colour.withAlpha (on ? 1.0f : 0.5f));
+            g.drawRoundedRectangle (bounds, miggy::theme::radius4, 1.5f);
 
-            // Headphone band arc across top
-            juce::Path bandPath;
-            bandPath.addCentredArc (x + w * 0.5f, y + h * 0.45f,
-                                    w * 0.42f, h * 0.35f,
-                                    0.0f,
-                                    juce::MathConstants<float>::pi,
-                                    0.0f,
-                                    true);
-            g.strokePath (bandPath, juce::PathStrokeType (2.0f));
-
-            // Left ear cup (small filled ellipse)
-            g.fillEllipse (x + w * 0.04f, y + h * 0.52f, w * 0.22f, h * 0.34f);
-
-            // Right ear cup (small filled ellipse)
-            g.fillEllipse (x + w * 0.74f, y + h * 0.52f, w * 0.22f, h * 0.34f);
+            g.setFont (miggy::theme::labelFont (9.0f, true));
+            g.drawText ("S", bounds, juce::Justification::centred);
         }
 
     private:
@@ -142,11 +111,11 @@ private:
     bool isActive = false;
     int currentMultiplier = 1;
 
+    ReelPlayhead       reelPlayhead;
     LoopTrackComponent loopTrack;
     juce::Slider       volumeSlider;
     MuteIconButton     muteButton;
     SoloIconButton     soloButton;
-    juce::Label        trackLabel;
     juce::TextButton   multiplierButton { "1x" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TrackRowComponent)
