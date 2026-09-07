@@ -14,7 +14,8 @@
     reel playhead · waveform · vertical fader · mute/solo · state label ·
     multiplier (when applicable).
 
-    Active track is highlighted with a cyan border.
+    Active track is highlighted with a warm oxide glow border
+    (miggy::theme::lineActiveGlow) that glides in/out via a 120ms animation.
     All callbacks are set by MainComponent and write to TrackState atomics.
 */
 class TrackRowComponent : public juce::Component
@@ -23,8 +24,10 @@ public:
     //==========================================================================
     // Inner custom button classes for mute/solo icon rendering
 
-    /** Speaker-icon toggle button. When toggled ON (muted): orange + strike-through.
-        When OFF: light grey. */
+    /** Deck-switch toggle button: a filled rounded-rect with a bgLane
+        background, a state-coloured outline, and an "M" label. When toggled
+        ON (muted): outline/label in stateOverdub at full alpha. When OFF:
+        outline/label in fgSecondary at reduced alpha. */
     class MuteIconButton : public juce::Button
     {
     public:
@@ -49,8 +52,10 @@ public:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MuteIconButton)
     };
 
-    /** Headphone-icon toggle button. When toggled ON (soloed): yellow.
-        When OFF: light grey. */
+    /** Deck-switch toggle button: a filled rounded-rect with a bgLane
+        background, a state-coloured outline, and an "S" label. When toggled
+        ON (soloed): outline/label in stateArmed at full alpha. When OFF:
+        outline/label in fgSecondary at reduced alpha. */
     class SoloIconButton : public juce::Button
     {
     public:

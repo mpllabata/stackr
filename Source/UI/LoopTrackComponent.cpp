@@ -227,7 +227,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
         if (stateText.isNotEmpty())
         {
             g.setColour (getStateColour());
-            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.setFont (miggy::theme::labelFont (12.0f, true));
             g.drawText (stateText,
                         bounds.getRight() - 90, bounds.getY() + 4,
                         86, 16,
@@ -240,7 +240,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
     if ((int) layerThumbnails.size() >= 2)
     {
         g.setColour (miggy::theme::fgPrimary.withAlpha (LAYER_OPACITY_OVERDUB));
-        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.setFont (miggy::theme::labelFont (12.0f, true));
         g.drawText ("x2",
                     bounds.getX() + 6, bounds.getY() + 4,
                     30, 16,

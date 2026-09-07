@@ -46,7 +46,6 @@ TrackRowComponent::TrackRowComponent (int idx)
     // ------------------------------------------------------------------
     // Multiplier button: cycles 1x -> 2x -> 4x -> 1x
     multiplierButton.setClickingTogglesState (false);
-    multiplierButton.setColour (juce::TextButton::buttonColourId, miggy::theme::bgLane);
     multiplierButton.setColour (juce::TextButton::textColourOffId, miggy::theme::fgSecondary);
     multiplierButton.onClick = [this]()
     {

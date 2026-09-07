@@ -117,7 +117,7 @@ void MainButton::paint (juce::Graphics& g)
 
     // Button label text
     g.setColour (miggy::theme::fgPrimary);
-    g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    g.setFont (miggy::theme::displayFont (16.0f, true));
     g.drawText (getButtonLabel(), bounds.toNearestInt(), juce::Justification::centred, false);
 }
 

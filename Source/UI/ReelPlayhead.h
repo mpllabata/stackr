@@ -11,7 +11,7 @@
 
     Shows: track number (centred, New York), a state-coloured outline, a
     segmented inner ring suggesting reel spokes, and (for Playing/Overdubbing)
-    a filled sweep arc showing this track's own position -- independent of
+    a stroked sweep arc showing this track's own position -- independent of
     every other track's reel (see spec section 6 / plan Global Constraints:
     no shared cursor across differing loop-length multiples).
 

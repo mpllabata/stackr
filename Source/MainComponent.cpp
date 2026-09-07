@@ -104,6 +104,11 @@ MainComponent::MainComponent()
         addAndMakeVisible (*trackRows[t]);
     }
 
+    // Track rows are opaque and always-visible, so bring these two overlay
+    // labels back in front of them (otherwise they're permanently hidden).
+    noDeviceLabel.toFront (false);
+    sampleRateNoticeLabel.toFront (false);
+
     // ------------------------------------------------------------------
     // Main control button -- R key events routed via addKeyListener
     mainButton = std::make_unique<MainButton>();

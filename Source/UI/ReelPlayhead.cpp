@@ -1,5 +1,6 @@
 #include "ReelPlayhead.h"
 #include "Theme.h"
+#include <cmath>
 
 //==============================================================================
 ReelPlayhead::ReelPlayhead (int trackNumberToShow)
