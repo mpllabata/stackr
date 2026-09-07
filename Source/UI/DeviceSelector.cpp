@@ -1,18 +1,19 @@
 #include "DeviceSelector.h"
+#include "Theme.h"
 
 //==============================================================================
 DeviceSelector::DeviceSelector()
 {
     // Input label
     inputLabel.setText ("Input Device", juce::dontSendNotification);
-    inputLabel.setColour (juce::Label::textColourId, juce::Colour (0xffb0bec5));
-    inputLabel.setFont (juce::FontOptions (13.0f));
+    inputLabel.setColour (juce::Label::textColourId, miggy::theme::fgTertiary);
+    inputLabel.setFont (miggy::theme::labelFont (10.0f));
     addAndMakeVisible (inputLabel);
 
     // Output label
     outputLabel.setText ("Output Device", juce::dontSendNotification);
-    outputLabel.setColour (juce::Label::textColourId, juce::Colour (0xffb0bec5));
-    outputLabel.setFont (juce::FontOptions (13.0f));
+    outputLabel.setColour (juce::Label::textColourId, miggy::theme::fgTertiary);
+    outputLabel.setFont (miggy::theme::labelFont (10.0f));
     addAndMakeVisible (outputLabel);
 
     // Input combo
@@ -145,15 +146,9 @@ void DeviceSelector::changeListenerCallback (juce::ChangeBroadcaster* /*source*/
 //==============================================================================
 void DeviceSelector::applyDarkStyle (juce::ComboBox& box)
 {
-    // Dark background, light text, subtle border
-    box.setColour (juce::ComboBox::backgroundColourId,   juce::Colour (0xff0d0d1a));
-    box.setColour (juce::ComboBox::textColourId,          juce::Colours::white);
-    box.setColour (juce::ComboBox::outlineColourId,       juce::Colour (0xff37374a));
-    box.setColour (juce::ComboBox::buttonColourId,        juce::Colour (0xff1a1a2e));
-    box.setColour (juce::ComboBox::arrowColourId,         juce::Colour (0xff00e5ff));
-    box.setColour (juce::PopupMenu::backgroundColourId,   juce::Colour (0xff0d0d1a));
-    box.setColour (juce::PopupMenu::textColourId,          juce::Colours::white);
-    box.setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff1e3a5f));
-    box.setColour (juce::PopupMenu::highlightedTextColourId,       juce::Colours::white);
+    box.setColour (juce::ComboBox::backgroundColourId, miggy::theme::bgLane);
+    box.setColour (juce::ComboBox::textColourId, miggy::theme::fgSecondary);
+    box.setColour (juce::ComboBox::outlineColourId, miggy::theme::lineHairline);
+    box.setColour (juce::ComboBox::arrowColourId, miggy::theme::fgTertiary);
     box.setTextWhenNothingSelected ("-- select device --");
 }

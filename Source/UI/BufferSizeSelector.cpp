@@ -1,4 +1,5 @@
 #include "BufferSizeSelector.h"
+#include "Theme.h"
 
 //==============================================================================
 const int BufferSizeSelector::preferredSizes[] = { 32, 64, 128, 256, 512 };
@@ -8,19 +9,14 @@ const int BufferSizeSelector::numPreferred = 5;
 BufferSizeSelector::BufferSizeSelector()
 {
     label.setText ("Buffer Size", juce::dontSendNotification);
-    label.setColour (juce::Label::textColourId, juce::Colour (0xffb0bec5));
-    label.setFont (juce::FontOptions (13.0f));
+    label.setColour (juce::Label::textColourId, miggy::theme::fgTertiary);
+    label.setFont (miggy::theme::labelFont (10.0f));
     addAndMakeVisible (label);
 
-    combo.setColour (juce::ComboBox::backgroundColourId,   juce::Colour (0xff0d0d1a));
-    combo.setColour (juce::ComboBox::textColourId,          juce::Colours::white);
-    combo.setColour (juce::ComboBox::outlineColourId,       juce::Colour (0xff37374a));
-    combo.setColour (juce::ComboBox::buttonColourId,        juce::Colour (0xff1a1a2e));
-    combo.setColour (juce::ComboBox::arrowColourId,         juce::Colour (0xff00e5ff));
-    combo.setColour (juce::PopupMenu::backgroundColourId,   juce::Colour (0xff0d0d1a));
-    combo.setColour (juce::PopupMenu::textColourId,          juce::Colours::white);
-    combo.setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xff1e3a5f));
-    combo.setColour (juce::PopupMenu::highlightedTextColourId,       juce::Colours::white);
+    combo.setColour (juce::ComboBox::backgroundColourId, miggy::theme::bgLane);
+    combo.setColour (juce::ComboBox::textColourId, miggy::theme::fgSecondary);
+    combo.setColour (juce::ComboBox::outlineColourId, miggy::theme::lineHairline);
+    combo.setColour (juce::ComboBox::arrowColourId, miggy::theme::fgTertiary);
     combo.setTextWhenNothingSelected ("-- select --");
 
     combo.onChange = [this]
