@@ -14,6 +14,8 @@
 #include "UI/GlitchIndicator.h"
 #include "UI/TrackRowComponent.h"
 #include "UI/MainButton.h"
+#include "UI/MiggyLookAndFeel.h"
+#include "UI/Theme.h"
 
 #include <memory>
 
@@ -68,6 +70,10 @@ private:
     void clearAllTracks();
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
+
+    //==========================================================================
+    // Custom look-and-feel ("Tape Deck" design system)
+    MiggyLookAndFeel lookAndFeel;
 
     //==========================================================================
     // Audio engine (owns AudioDeviceManager and AudioState)

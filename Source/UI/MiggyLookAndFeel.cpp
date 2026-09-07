@@ -12,6 +12,7 @@ MiggyLookAndFeel::MiggyLookAndFeel()
     setColour (juce::PopupMenu::backgroundColourId, miggy::theme::bgLaneElevated);
     setColour (juce::PopupMenu::textColourId, miggy::theme::fgPrimary);
     setColour (juce::PopupMenu::highlightedBackgroundColourId, miggy::theme::stateOverdub.withAlpha (0.3f));
+    setColour (juce::PopupMenu::highlightedTextColourId, miggy::theme::fgPrimary);
 
     setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
     setColour (juce::TextButton::textColourOffId, miggy::theme::fgSecondary);
