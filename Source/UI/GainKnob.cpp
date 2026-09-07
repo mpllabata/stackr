@@ -21,12 +21,10 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
     // Skew toward centre-feeling (linear is fine for Phase 1; skew in Phase 6)
     slider.setSkewFactorFromMidPoint (1.0);
 
-    // Dark rotary colours
-    slider.setColour (juce::Slider::rotarySliderFillColourId,    juce::Colour (0xff00e5ff));  // cyan fill
-    slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff263238));  // dark track
-    slider.setColour (juce::Slider::textBoxTextColourId,         juce::Colours::white);
-    slider.setColour (juce::Slider::textBoxBackgroundColourId,   juce::Colour (0xff0d0d1a));
-    slider.setColour (juce::Slider::textBoxOutlineColourId,      juce::Colour (0xff37374a));
+    // Textbox styling (rotary fill/outline are rendered by MiggyLookAndFeel, not via colour IDs)
+    slider.setColour (juce::Slider::textBoxTextColourId,       miggy::theme::fgPrimary);
+    slider.setColour (juce::Slider::textBoxBackgroundColourId, miggy::theme::bgApp);
+    slider.setColour (juce::Slider::textBoxOutlineColourId,    miggy::theme::lineHairline);
 
     slider.onValueChange = [this]
     {
