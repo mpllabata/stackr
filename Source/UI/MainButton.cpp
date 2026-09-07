@@ -1,4 +1,5 @@
 #include "MainButton.h"
+#include "Theme.h"
 
 //==============================================================================
 MainButton::MainButton()
@@ -79,15 +80,7 @@ void MainButton::timerCallback()
 //==============================================================================
 juce::Colour MainButton::getButtonColour() const
 {
-    switch (displayState)
-    {
-        case LoopState::Empty:       return juce::Colour (0xff0088cc); // cyan/blue
-        case LoopState::Recording:   return juce::Colour (0xffdd2222); // red
-        case LoopState::Playing:     return juce::Colour (0xff22aa22); // green
-        case LoopState::Overdubbing: return juce::Colour (0xffdd8800); // amber
-        case LoopState::Stopped:     return juce::Colour (0xff555555); // dim grey
-        default:                     return juce::Colour (0xff555555);
-    }
+    return miggy::theme::stateColour (displayState);
 }
 
 juce::String MainButton::getButtonLabel() const
@@ -118,12 +111,12 @@ void MainButton::paint (juce::Graphics& g)
     g.fillEllipse (bounds);
 
     // Subtle inner highlight
-    g.setColour (juce::Colours::white.withAlpha (0.15f));
+    g.setColour (miggy::theme::fgPrimary.withAlpha (0.15f));
     g.fillEllipse (bounds.reduced (4.0f, 4.0f).withY (bounds.getY() + 2.0f)
                        .withHeight (bounds.getHeight() * 0.4f));
 
     // Button label text
-    g.setColour (juce::Colours::white);
+    g.setColour (miggy::theme::fgPrimary);
     g.setFont (juce::FontOptions (16.0f, juce::Font::bold));
     g.drawText (getButtonLabel(), bounds.toNearestInt(), juce::Justification::centred, false);
 }
