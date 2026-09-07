@@ -1,4 +1,5 @@
 #include "GainKnob.h"
+#include "Theme.h"
 
 //==============================================================================
 GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
@@ -6,8 +7,8 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
 {
     // Label
     label.setText (labelText, juce::dontSendNotification);
-    label.setColour (juce::Label::textColourId, juce::Colour (0xffb0bec5));
-    label.setFont (juce::FontOptions (13.0f));
+    label.setColour (juce::Label::textColourId, miggy::theme::fgTertiary);
+    label.setFont (miggy::theme::labelFont(10.0f));
     label.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (label);
 
@@ -23,7 +24,6 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
     // Dark rotary colours
     slider.setColour (juce::Slider::rotarySliderFillColourId,    juce::Colour (0xff00e5ff));  // cyan fill
     slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff263238));  // dark track
-    slider.setColour (juce::Slider::thumbColourId,               juce::Colour (0xff00e5ff));  // cyan thumb
     slider.setColour (juce::Slider::textBoxTextColourId,         juce::Colours::white);
     slider.setColour (juce::Slider::textBoxBackgroundColourId,   juce::Colour (0xff0d0d1a));
     slider.setColour (juce::Slider::textBoxOutlineColourId,      juce::Colour (0xff37374a));
