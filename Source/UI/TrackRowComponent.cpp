@@ -125,6 +125,9 @@ void TrackRowComponent::resized()
 //==============================================================================
 void TrackRowComponent::setActive (bool active)
 {
+    if (active == isActive)
+        return;
+
     isActive = active;
     const float start = selectAlpha;
     const float target = active ? 1.0f : 0.0f;
