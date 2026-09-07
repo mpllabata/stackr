@@ -119,20 +119,7 @@ MainComponent::MainComponent()
     addKeyListener (this);
 
     // ------------------------------------------------------------------
-    // Control buttons: style and wire callbacks
-    auto styleButton = [] (juce::TextButton& btn)
-    {
-        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2a3e));
-        btn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-        btn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-    };
-
-    styleButton (clearButton);
-    styleButton (undoButton);
-    styleButton (redoButton);
-    styleButton (stopButton);
-    styleButton (measureLatencyButton);
-
+    // Control buttons: wire callbacks (styling comes from MiggyLookAndFeel)
     addAndMakeVisible (clearButton);
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
