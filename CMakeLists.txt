@@ -41,6 +41,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/LoopTrackComponent.cpp
     Source/UI/MainButton.cpp
     Source/UI/MiggyLookAndFeel.cpp
+    Source/UI/ReelPlayhead.cpp
     Source/UI/TrackRowComponent.cpp
 )
 
