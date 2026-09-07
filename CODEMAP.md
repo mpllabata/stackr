@@ -6,7 +6,8 @@
 > must never be broken. Keep it accurate: if you change wiring, update this file in the
 > same change.
 >
-> **Last verified against source:** 2026-05-31 (commit `ece570a`). ~3,800 LOC across 24 files.
+> **Last verified against source:** 2026-09-07 (commit `b1032ac`, ui-tape-deck worktree). ~4,300 LOC
+> across 30 files.
 
 ---
 
@@ -17,8 +18,11 @@ audio interface; record/play/overdub loops on **4 fixed tracks** with per-track
 volume/mute/solo, ultra-low-latency wet monitoring, and a single-button workflow.
 
 - **v1 scope:** pure looper. No plugin hosting, no effects, no MIDI, no session save (all deferred).
-- **Current status:** Phase 3 of 7. Audio backend + functional multi-track UI exist. The UI is a
-  *functional placeholder*, not a designed product (Phase 6 "User Interface" has not started).
+- **Current status:** Phase 3 of 7 (audio/looping roadmap). Audio backend + functional multi-track
+  UI exist. A "Tape Deck" visual redesign (`Theme.h` / `MiggyLookAndFeel` / `ReelPlayhead` / fluid
+  `FlexBox` layout — see §4) has since been applied on top of the Phase 3 UI, but it was a
+  visual/layout-only pass with no functional changes — it does not itself constitute completing the
+  full Phase 6 "User Interface" roadmap scope (e.g. a CPU meter is still not built).
 - **Planning lives in** `.planning/` (GSD/tri workflow). Source of truth for roadmap/status:
   `.planning/ROADMAP.md`, `.planning/STATE.md`, `.planning/PROJECT.md`, `.planning/REQUIREMENTS.md`.
 
@@ -39,8 +43,9 @@ open "build/MiggyLoops_artefacts/Debug/Miggy Loops.app"
 ```
 
 - JUCE is vendored as a git submodule at `external/JUCE` (see `.gitmodules`).
-- Build config & module links: `CMakeLists.txt`. JUCE modules linked are listed there; note
-  `juce_animation` is **available in the tree but NOT linked** (see §8 Danger Zones / opportunities).
+- Build config & module links: `CMakeLists.txt`. JUCE modules linked are listed there; `juce_animation`
+  is now **linked and used** (Tape Deck UI redesign) -- see §4 `ReelPlayhead`/`TrackRowComponent` for
+  the two `juce::Animator`-driven motions.
 - Code signing: ad-hoc only (`--sign "-"`). No Developer ID cert → **notarization is blocked**.
 - ⚠️ **`build/` must be regenerated if the repo is moved** — the CMake cache hard-codes the source
   path. If `cmake -B build` errors about a path mismatch: `rm -rf build && cmake -B build -G Xcode`.
@@ -112,18 +117,30 @@ nearest multiple (1×–8×) via `stopRecordingQuantized`.
 
 ### UI layer — `Source/UI/` (all message-thread)
 
+As of the "Tape Deck" UI redesign, `Theme.h` is the single colour/type/spacing source for every
+widget below (no hard-coded `juce::Colour` literals downstream), `MiggyLookAndFeel` is the one
+`LookAndFeel_V4` subclass set on `MainComponent` (owns rotary/linear-slider fill and flat-button
+chrome), and top-level/per-row layout is fluid `FlexBox`, not hand-coded pixel math. Two motions
+are driven by `juce_animation` (`juce::Animator` + `juce::VBlankAnimatorUpdater`, since an
+`Animator` built via `ValueAnimatorBuilder` does nothing until something calls `update()` each
+frame): `ReelPlayhead`'s state-colour crossfade and `TrackRowComponent`'s lane-select highlight
+glide.
+
 | File | Role | Notes |
 |------|------|-------|
-| `MainComponent.h/.cpp` | Top-level component. Owns `AudioEngine` + all widgets. 60fps `Timer` poll loop. Keyboard handling. Layout (hand-coded pixel math in `resized()`). | The hub — read this to see how everything is wired. Delete/Backspace clears the active track; Cmd+Shift+Backspace clears all. |
-| `MainButton.h/.cpp` | Big circular loop control. Fires `onSingleTap` immediately on first **R key-down** or mouse-down, then polls keyboard release at 16ms only to re-arm after macOS key-repeat. | Renders state color/label. No double-tap or long-press gesture. |
-| `TrackRowComponent.h/.cpp` | One track row = `LoopTrackComponent` + volume slider + mute/solo icon buttons + label + multiplier button. Active row gets cyan border. | Mute/Solo icons are hand-drawn `juce::Path` (speaker / headphone). Callbacks set by `MainComponent` → write `TrackState` atomics. |
-| `LoopTrackComponent.h/.cpp` | Waveform/loop visualization: layered thumbnails (base 40% / overdub 75% opacity), progress bar, state-colored border, recording pulse, clear flash. | Uses `juce::AudioThumbnail`. **No live waveform during first recording** (red pulse only — design decision 02-02). |
-| `GainKnob.h/.cpp` | Rotary slider bound to a `std::atomic<float>*` (input gain / monitor). | Writes target on drag (relaxed store). |
-| `InputMeterComponent.h/.cpp` | VU-style vertical meter with smoothed decay + peak-hold. Green/yellow/red zones. | Fed by `setPeak()` from timer. |
-| `DeviceSelector.h/.cpp` | Separate input + output device `ComboBox`es. `ChangeListener` auto-refresh. | No `AudioDeviceSelectorComponent` (decision 01-03). |
-| `BufferSizeSelector.h/.cpp` | Buffer-size combo filtered to {32,64,128,256,512} ∩ device-supported. | |
-| `LatencyDisplay.h` | Label for estimated latency plus optional measured loopback latency. | Estimate = (inLatency + bufferSize + outLatency)/sr. The `MEASURE` button arms an optional loopback test that emits a short pulse on output and reports the detected input return when the user has physically routed output to input. |
-| `GlitchIndicator.h` | LED dot; flashes red ~200ms when CPU > 0.85 or `glitchDetected`. | |
+| `Theme.h` | Header-only `miggy::theme` namespace: "Tape Deck" colour tokens (surfaces/lines/fg/state colours), spacing/radius constants, 3 font helpers (`displayFont` = system serif "New York" for wordmark/track numbers/section labels, `labelFont` = system grotesk for body text, `numericFont` = monospaced for live readouts so digits don't jitter), `stateColour(LoopState)`, and `interpolate()` for colour-crossfade animations. | Single source of truth — every other file in `Source/UI/` includes this instead of hard-coding a `juce::Colour`/`juce::Font` literal. |
+| `MiggyLookAndFeel.h/.cpp` | Custom `juce::LookAndFeel_V4` subclass. Overrides `drawRotarySlider` (thin ring + value arc + pointer, used by `GainKnob`), `drawLinearSlider` (vertical-fader-only: slim track + filled portion + horizontal cap thumb, used by `TrackRowComponent`'s volume slider — falls back to the base-class implementation for any other slider style), `drawButtonBackground` (flat outlined rounded-rect, used by the transport `TextButton`s), and the combo-box/label font getters. All colours pulled from `Theme.h`. | Constructed once as a `MainComponent` member and installed via `setLookAndFeel(&lookAndFeel)` in its constructor, cleared (`setLookAndFeel(nullptr)`) in its destructor. No per-component `setColour()` calls for anything this class owns. |
+| `ReelPlayhead.h/.cpp` | Per-track circular reel playhead — Tape Deck's signature element (one per `TrackRowComponent`). Paints: centred track number (New York), a state-coloured outline (thicker while Recording), a dim segmented inner ring ("reel spokes"), and — for Playing/Overdubbing — a filled sweep arc showing *that track's own* position, independent of every other track's reel/loop-length multiple. | State-colour changes crossfade over 150ms (`ValueAnimatorBuilder` + `Easings::createEaseInOut()`), advanced by a `juce::VBlankAnimatorUpdater` member. The position sweep itself isn't animated — it just repaints from `progress`, already refreshed at 60fps by `MainComponent::timerCallback`. `setState()` is the only public entry point, called from `TrackRowComponent::updateLoopState`. |
+| `MainComponent.h/.cpp` | Top-level component. Owns `AudioEngine`, the one `MiggyLookAndFeel` instance, and all widgets. 60fps `Timer` poll loop. Keyboard handling. `resized()` builds several independent `FlexBox`es (top strip / transport row / 4 track lanes), each laid into a rectangle sliced off the window via `removeFromTop`/`removeFromBottom` — JUCE `FlexBox::items` wrap `Component`s, not other `FlexBox` objects, so composing multiple flex regions in one `resized()` means one `FlexBox` per region rather than a single nested tree. Below a 650px window-width threshold ("iconOnly"), the gain-knob widths shrink and the `MEASURE` latency button is hidden. | The hub — read this to see how everything is wired. Delete/Backspace clears the active track; Cmd+Shift+Backspace clears all. |
+| `MainButton.h/.cpp` | Big circular loop control. Fires `onSingleTap` immediately on first **R key-down** or mouse-down, then polls keyboard release at 16ms only to re-arm after macOS key-repeat. | Self-painted (not routed through `MiggyLookAndFeel`); colour comes from `miggy::theme::stateColour()`. No double-tap or long-press gesture. |
+| `TrackRowComponent.h/.cpp` | One track row = `ReelPlayhead` + `LoopTrackComponent` (waveform) + vertical `juce::Slider` volume fader + `MuteIconButton`/`SoloIconButton` (inner `juce::Button` subclasses) + multiplier button, composed via one `FlexBox` per row in `resized()`. Reel/fader/toggle sizes scale fluidly with the row's own height (clamped to readability floors/ceilings, since row height itself is fluid via `MainComponent`'s lane `FlexBox`); multiplier-button width and an `iconOnly` mode below 420px row width. Active row's background/border crossfades to an elevated "selected" look. Callbacks set by `MainComponent` → write `TrackState` atomics. | Mute/Solo icons are now simple rounded-rect toggle buttons with a single-letter "M"/"S" glyph (styled from `Theme.h`), not hand-drawn speaker/headphone `juce::Path`s. The active-row highlight glide (120ms, `Easings::createEaseOut()`) uses the same `juce::Animator`/`juce::VBlankAnimatorUpdater` pattern as `ReelPlayhead`. The volume fader's visual rendering itself comes from `MiggyLookAndFeel::drawLinearSlider`. |
+| `LoopTrackComponent.h/.cpp` | Waveform/loop visualization: layered thumbnails (base 40% / overdub 75% opacity), progress bar, state-coloured border, recording pulse, clear flash. | Uses `juce::AudioThumbnail`. **No live waveform during first recording** (red pulse only — design decision 02-02). Colours now sourced from `Theme.h` (`bgLane`/`stateColour()`/`fgPrimary`/`lineHairline`) instead of literals; still a single hand-painted canvas (no `FlexBox` — nothing to lay out). |
+| `GainKnob.h/.cpp` | Rotary slider bound to a `std::atomic<float>*` (input gain / monitor). | Writes target on drag (relaxed store). Rotary fill/arc/pointer rendering now comes entirely from `MiggyLookAndFeel::drawRotarySlider`; `GainKnob` itself only sets label/textbox colours (from `Theme.h`) and positions the label/slider. |
+| `InputMeterComponent.h/.cpp` | VU-style vertical meter with smoothed decay + peak-hold. Green/yellow/red zones. | Fed by `setPeak()` from timer. Colours restyled from `Theme.h`. |
+| `DeviceSelector.h/.cpp` | Separate input + output device `ComboBox`es. `ChangeListener` auto-refresh. | No `AudioDeviceSelectorComponent` (decision 01-03). Colours (`applyDarkStyle`) and label fonts now come from `Theme.h`; internal `resized()` is still hand-coded pixel math (splits its own bounds into two label+combo halves) — `MainComponent` places the whole component as a single `FlexBox` item. |
+| `BufferSizeSelector.h/.cpp` | Buffer-size combo filtered to {32,64,128,256,512} ∩ device-supported. | Colours/fonts now come from `Theme.h`; internal `resized()` remains hand-coded pixel math, same pattern as `DeviceSelector`. |
+| `LatencyDisplay.h` | Label for estimated latency plus optional measured loopback latency. | Estimate = (inLatency + bufferSize + outLatency)/sr. The `MEASURE` button arms an optional loopback test that emits a short pulse on output and reports the detected input return when the user has physically routed output to input. Colours/fonts from `Theme.h`. |
+| `GlitchIndicator.h` | LED dot; flashes red ~200ms when CPU > 0.85 or `glitchDetected`. | Colours from `Theme.h`. |
 
 ### Entry point — `Source/`
 
@@ -211,14 +228,21 @@ Ordered by impact. Items marked fixed are retained here as recent audit context.
    granularity. `LoopTrackComponent` pulse/flash and `InputMeterComponent` decay use elapsed
    message-thread time, preserving the old wall-clock timings instead of speeding up with the
    higher timer rate.
-6. **No design system.** No `LookAndFeel`; all widgets are default JUCE chrome. ≥4 inconsistent
-   "navy" backgrounds (`0xff1a1a2e`, `0xff1a1f2e`, `0xff0d0d1a`, `0xff22223a`) used ad hoc. No
-   gradients/shadows/blur; "glow" is a translucent oversized shape; layout is fragile pixel math.
-7. **`juce_animation` is available but unused.** The existing recording pulse, clear flash, and
-   input meter decay are now time-based in the 60fps timer, but animation is still manually coded.
-   No LookAndFeel, easing, or spring animation system exists yet.
-8. **Required aesthetic not built.** Hardware/rack/pedal look, rotating/circular playhead, true
-   state LEDs (REQUIREMENTS.md UI-*) — none exist yet (Phase 6 not started).
+6. **FIXED: no design system.** The "Tape Deck" design system now exists: `Theme.h` is the single
+   colour/type/spacing token source (no more ad hoc "navy" literals), `MiggyLookAndFeel` is a custom
+   `LookAndFeel_V4` subclass set once on `MainComponent`, and top-level/per-row layout uses fluid
+   `FlexBox` instead of hand-coded pixel math (see §4). `DeviceSelector`/`BufferSizeSelector` still
+   do internal pixel-math layout of their own label+combo pairs — only their colours were restyled.
+7. **FIXED: `juce_animation` is now linked and used.** `CMakeLists.txt` links `juce::juce_animation`.
+   `ReelPlayhead` (state-colour crossfade) and `TrackRowComponent` (lane-select highlight glide) each
+   drive a `juce::Animator` (via `ValueAnimatorBuilder` + `Easings`) with a `juce::VBlankAnimatorUpdater`.
+   The pre-existing recording pulse / clear flash / input meter decay remain the older manually-coded,
+   time-based-in-the-60fps-timer style — they were not converted to `juce_animation`.
+8. **ADDRESSED (visual pass): Tape Deck aesthetic built.** Warm oxide/amber palette, a per-track
+   circular `ReelPlayhead` (state-coloured outline + segmented spokes + independent position sweep),
+   vertical faders, and deck-style mute/solo toggles all exist now (see §4). This was a visual/layout
+   redesign only — no functional change — and does not close out every REQUIREMENTS.md UI-* item for
+   the full Phase 6 scope (e.g. no CPU meter).
 9. **FIXED: single-instance guard.** `moreThanOneInstanceAllowed()` now returns false in `Main.cpp`,
    preventing a second app instance from grabbing the audio device.
 10. **PARTIALLY ADDRESSED: optional loopback latency measurement exists.** The top latency row has
@@ -235,11 +259,13 @@ Ordered by impact. Items marked fixed are retained here as recent audit context.
 
 **Built:** device I/O + persistence, lock-free passthrough monitoring, 1–4 track record/play/
 overdub/undo/redo, per-track vol/mute/solo, quantized multi-track lengths, input meter, latency
-estimate, glitch indicator, functional 4-track UI.
+estimate, glitch indicator, 4-track UI styled with the "Tape Deck" design system (`Theme.h` /
+`MiggyLookAndFeel` / `ReelPlayhead` / fluid `FlexBox` layout — see §4).
 
 **Not built (see REQUIREMENTS.md / ROADMAP.md):** BPM/transport/metronome (Phase 4), MIDI control
-& mapping (Phase 5), designed stage UI / LEDs / circular playhead / CPU meter (Phase 6), session
-save/load & stem export (Phase 7), AU/VST plugin hosting & per-track FX (deferred to v2).
+& mapping (Phase 5), CPU meter and any remaining Phase 6 "User Interface" items beyond the Tape
+Deck visual/layout pass, session save/load & stem export (Phase 7), AU/VST plugin hosting &
+per-track FX (deferred to v2).
 
 ---
 
@@ -249,7 +275,9 @@ save/load & stem export (Phase 7), AU/VST plugin hosting & per-track FX (deferre
   `Source/Audio/LoopEngine.cpp` (per-track DSP + state). Respect §5.
 - **Changing controls / timing of actions:** `Source/UI/MainButton.cpp` + `MainComponent::keyPressed`
   / `handleMainButtonTap`.
-- **Restyling / animations / dashboard:** `Source/UI/*` paint methods; introduce a `LookAndFeel`
-  and link `juce_animation` in `CMakeLists.txt`.
+- **Restyling / animations / dashboard:** `Source/UI/*` paint methods; colours/fonts come from
+  `Theme.h`, shared widget chrome from `MiggyLookAndFeel` (already set on `MainComponent`), and
+  `juce_animation` is already linked in `CMakeLists.txt` (see `ReelPlayhead`/`TrackRowComponent`
+  for the existing `juce::Animator` usage pattern).
 - **Adding a feature:** check `.planning/ROADMAP.md` for the phase, then the matching
   `.planning/phases/NN-*/` for plans, context, and research.
