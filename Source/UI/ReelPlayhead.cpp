@@ -10,6 +10,9 @@ ReelPlayhead::ReelPlayhead (int trackNumberToShow)
 
 void ReelPlayhead::setState (LoopState state, float progressFraction)
 {
+    if (state == currentState && std::abs (progressFraction - progress) < 0.001f)
+        return;
+
     if (state != currentState)
     {
         fromColour = displayedColour;
