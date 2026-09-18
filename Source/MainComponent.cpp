@@ -381,26 +381,41 @@ void MainComponent::clearTrack (int trackIndex)
 }
 
 //==============================================================================
+static_assert (PedalConfig::NUM_BUTTONS <= AudioEngine::NUM_TRACKS,
+               "Each pedal button must map to a valid track index");
+
 bool MainComponent::pedalShouldDisambiguateTap (int trackIndex)
 {
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return false;
+
     auto state = audioEngine.getLoopEngine (trackIndex).getState();
     return state == LoopState::Playing || state == LoopState::Overdubbing;
 }
 
 void MainComponent::onPedalTap (int trackIndex)
 {
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return;
+
     setActiveTrack (trackIndex);
     handleMainButtonTap (trackIndex);
 }
 
 void MainComponent::onPedalHold (int trackIndex)
 {
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return;
+
     setActiveTrack (trackIndex);
     clearTrack (trackIndex);
 }
 
 void MainComponent::onPedalDoubleTap (int trackIndex)
 {
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return;
+
     setActiveTrack (trackIndex);
     audioEngine.getLoopEngine (trackIndex).stop();
 }

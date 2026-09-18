@@ -17,17 +17,24 @@ void PedalGestureRecognizer::dispatch (PedalGesture gesture)
 
 void PedalGestureRecognizer::onPress (int64_t nowMs)
 {
-    if (phase == Phase::AwaitingSecondPress
-        && (nowMs - firstReleaseMs) <= doubleTapWindowMs)
+    if (phase == Phase::AwaitingSecondPress)
     {
-        // Second press arrived in time: this is a double-tap, resolved now
-        // (on press-down) for responsiveness rather than waiting for release.
-        phase = Phase::Down;
-        pressStartMs = nowMs;
-        holdFired = false;
-        suppressNextRelease = true;
-        dispatch (PedalGesture::DoubleTap);
-        return;
+        if ((nowMs - firstReleaseMs) <= doubleTapWindowMs)
+        {
+            // Second press arrived in time: this is a double-tap, resolved now
+            // (on press-down) for responsiveness rather than waiting for release.
+            phase = Phase::Down;
+            pressStartMs = nowMs;
+            holdFired = false;
+            suppressNextRelease = true;
+            dispatch (PedalGesture::DoubleTap);
+            return;
+        }
+
+        // The double-tap window already expired (poll() hasn't run since --
+        // e.g. a message-thread stall) -- flush the tap that was waiting
+        // before starting this new press, so it isn't silently dropped.
+        dispatch (PedalGesture::Tap);
     }
 
     phase = Phase::Down;

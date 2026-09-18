@@ -25,7 +25,13 @@
     Device handling: enables and listens to every MIDI input device
     available at start() time, via the shared AudioDeviceManager (the same
     one AudioEngine uses for audio I/O). Devices plugged in after start()
-    require an app restart to be picked up (no hot-plug in v1).
+    require an app restart to be picked up (no hot-plug in v1). Every
+    enabled device is filtered only by channel/CC (see PedalConfig), not by
+    device identity -- this assumes the pedal is the only MIDI gear
+    connected. CC 32-35 collide with standardized Bank Select LSB and
+    Mod/Breath/Foot-controller LSB, so a second MIDI device on the same
+    channel could unintentionally trigger pedal actions (e.g. on a patch
+    change).
 */
 class MidiPedalController : private juce::MidiInputCallback,
                             private juce::Timer

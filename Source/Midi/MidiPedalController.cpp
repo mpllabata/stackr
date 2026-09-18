@@ -31,6 +31,7 @@ MidiPedalController::MidiPedalController (juce::AudioDeviceManager& deviceManage
 
 MidiPedalController::~MidiPedalController()
 {
+    masterReference.clear();
     stopTimer();
     for (auto& identifier : enabledDeviceIdentifiers)
         deviceManager.removeMidiInputDeviceCallback (identifier, this);

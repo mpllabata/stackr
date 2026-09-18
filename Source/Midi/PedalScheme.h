@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PedalAction.h"
+#include "PedalGestureRecognizer.h"
 
 /**
     PedalScheme - decides what a gesture on a given physical pedal button

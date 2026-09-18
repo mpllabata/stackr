@@ -144,5 +144,31 @@ int main()
         assert (! parsePedalMidiMessage (notController).has_value());
     }
 
+    // --- Disambiguation on, a late press after the window already expired: the
+    // pending Tap is flushed immediately rather than silently dropped ---
+    {
+        std::vector<PedalGesture> fired;
+        PedalGestureRecognizer recognizer (600, 250, []() { return true; });
+        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
+
+        recognizer.onPress (0);
+        recognizer.onRelease (50);
+        assert (fired.empty()); // waiting to see if a second press arrives
+
+        // No poll() call here -- the window (50 + 250 = 300) has already
+        // passed by the time this press arrives at 1000, but nothing has
+        // resolved it yet. onPress must flush the pending Tap itself.
+        recognizer.onPress (1000);
+        assert (fired.size() == 1);
+        assert (fired[0] == PedalGesture::Tap);
+
+        // The new press (at 1000) should behave like a normal fresh press,
+        // not be corrupted by the flush.
+        recognizer.onRelease (1050);
+        recognizer.poll (1400);
+        assert (fired.size() == 2);
+        assert (fired[1] == PedalGesture::Tap);
+    }
+
     return 0;
 }
