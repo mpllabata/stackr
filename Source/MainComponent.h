@@ -16,6 +16,8 @@
 #include "UI/MainButton.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
+#include "Midi/MidiPedalController.h"
+#include "Midi/PedalScheme.h"
 
 #include <memory>
 
@@ -32,7 +34,8 @@
 */
 class MainComponent final : public juce::Component,
                             public juce::Timer,
-                            public juce::KeyListener
+                            public juce::KeyListener,
+                            public MidiPedalController::Listener
 {
 public:
     //==========================================================================
@@ -63,13 +66,22 @@ private:
     //==========================================================================
     // Loop control helpers (called from MainButton callbacks)
     void handleMainButtonTap();
+    void handleMainButtonTap (int trackIndex);
 
     // Multi-track management
     void setActiveTrack (int index);
     void clearActiveTrack();
+    void clearTrack (int trackIndex);
     void clearAllTracks();
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
+
+    //==========================================================================
+    // MidiPedalController::Listener
+    bool pedalShouldDisambiguateTap (int trackIndex) override;
+    void onPedalTap (int trackIndex) override;
+    void onPedalHold (int trackIndex) override;
+    void onPedalDoubleTap (int trackIndex) override;
 
     //==========================================================================
     // Custom look-and-feel ("Tape Deck" design system)
@@ -159,6 +171,11 @@ private:
         resized() and timerCallback() so measureLatencyButton's visibility has
         a single, consistent source of truth (see CODEMAP.md). */
     bool    isNarrowWidth        { false };
+
+    //==========================================================================
+    // MIDI pedal control (see docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
+    PerTrackScheme pedalScheme;
+    std::unique_ptr<MidiPedalController> midiPedalController;
 
     //==========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)

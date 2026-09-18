@@ -165,6 +165,13 @@ MainComponent::MainComponent()
     stopButton.setEnabled (false);
 
     // ------------------------------------------------------------------
+    // MIDI pedal control (4-button footswitch -> per-track actions; see
+    // docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
+    midiPedalController = std::make_unique<MidiPedalController> (
+        audioEngine.getDeviceManager(), pedalScheme, *this);
+    midiPedalController->start();
+
+    // ------------------------------------------------------------------
     // Initialize active track and visibility
     setActiveTrack (0);
     updateTrackVisibility();
@@ -189,16 +196,21 @@ MainComponent::~MainComponent()
 //==============================================================================
 void MainComponent::handleMainButtonTap()
 {
-    auto& le = audioEngine.getLoopEngine (activeTrack);
+    handleMainButtonTap (activeTrack);
+}
+
+void MainComponent::handleMainButtonTap (int trackIndex)
+{
+    auto& le = audioEngine.getLoopEngine (trackIndex);
     auto state = le.getState();
 
     if (state == LoopState::Empty)
     {
         // Always free-length recording -- quantization happens on stop
         le.startRecording();
-        trackRows[activeTrack]->startThumbnailRecording (
+        trackRows[trackIndex]->startThumbnailRecording (
             audioEngine.getAudioState().currentSampleRate.load());
-        lastThumbnailFeedPos[activeTrack] = 0;
+        lastThumbnailFeedPos[trackIndex] = 0;
     }
     else if (state == LoopState::Recording)
     {
@@ -213,7 +225,7 @@ void MainComponent::handleMainButtonTap()
             // Subsequent tracks snap to nearest multiple of master length (1x-8x)
             le.stopRecordingQuantized (masterLoopLength, 8);
         }
-        rebuildLayerThumbnails (activeTrack);
+        rebuildLayerThumbnails (trackIndex);
         updateTrackVisibility();
     }
     else if (state == LoopState::Playing)
@@ -223,7 +235,7 @@ void MainComponent::handleMainButtonTap()
     else if (state == LoopState::Overdubbing)
     {
         le.stopOverdub();
-        rebuildLayerThumbnails (activeTrack);
+        rebuildLayerThumbnails (trackIndex);
     }
     else if (state == LoopState::Stopped)
     {
@@ -347,10 +359,15 @@ void MainComponent::setActiveTrack (int index)
 //==============================================================================
 void MainComponent::clearActiveTrack()
 {
-    auto& le = audioEngine.getLoopEngine (activeTrack);
+    clearTrack (activeTrack);
+}
+
+void MainComponent::clearTrack (int trackIndex)
+{
+    auto& le = audioEngine.getLoopEngine (trackIndex);
     le.clear();
-    trackRows[activeTrack]->flashClear();
-    lastThumbnailFeedPos[activeTrack] = 0;
+    trackRows[trackIndex]->flashClear();
+    lastThumbnailFeedPos[trackIndex] = 0;
 
     // Check if we should reset masterLoopLength
     bool anyTrackHasContent = false;
@@ -361,6 +378,31 @@ void MainComponent::clearActiveTrack()
         masterLoopLength = 0;
 
     updateTrackVisibility();
+}
+
+//==============================================================================
+bool MainComponent::pedalShouldDisambiguateTap (int trackIndex)
+{
+    auto state = audioEngine.getLoopEngine (trackIndex).getState();
+    return state == LoopState::Playing || state == LoopState::Overdubbing;
+}
+
+void MainComponent::onPedalTap (int trackIndex)
+{
+    setActiveTrack (trackIndex);
+    handleMainButtonTap (trackIndex);
+}
+
+void MainComponent::onPedalHold (int trackIndex)
+{
+    setActiveTrack (trackIndex);
+    clearTrack (trackIndex);
+}
+
+void MainComponent::onPedalDoubleTap (int trackIndex)
+{
+    setActiveTrack (trackIndex);
+    audioEngine.getLoopEngine (trackIndex).stop();
 }
 
 //==============================================================================

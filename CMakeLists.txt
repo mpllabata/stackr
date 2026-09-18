@@ -16,7 +16,7 @@ juce_add_gui_app(MiggyLoops
     MICROPHONE_PERMISSION_TEXT  "Miggy Loops needs audio input access to record from your guitar interface."
     HARDENED_RUNTIME_ENABLED    TRUE
     HARDENED_RUNTIME_OPTIONS    "com.apple.security.device.audio-input;com.apple.security.cs.disable-library-validation;com.apple.security.cs.allow-unsigned-executable-memory"
-    NEEDS_MIDI_INPUT            FALSE
+    NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
 )
 
@@ -34,6 +34,9 @@ target_sources(MiggyLoops PRIVATE
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/LoopEngine.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+    Source/Midi/PedalMidiParser.cpp
+    Source/Midi/MidiPedalController.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
