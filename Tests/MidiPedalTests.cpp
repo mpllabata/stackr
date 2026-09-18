@@ -1,5 +1,7 @@
 #include "../Source/Midi/PedalGestureRecognizer.h"
 #include "../Source/Midi/PedalScheme.h"
+#include "../Source/Midi/PedalConfig.h"
+#include "../Source/Midi/PedalMidiParser.h"
 
 #include <cassert>
 #include <vector>
@@ -113,6 +115,33 @@ int main()
         auto doubleTap = scheme.resolve (3, PedalGesture::DoubleTap);
         assert (doubleTap.gesture == PedalGesture::DoubleTap);
         assert (doubleTap.trackIndex == 3);
+    }
+
+    // --- parsePedalMidiMessage: mapped CC on the configured channel -> button event ---
+    {
+        auto down = juce::MidiMessage::controllerEvent (PedalConfig::MIDI_CHANNEL, PedalConfig::CC_BASE + 2, 127);
+        auto parsedDown = parsePedalMidiMessage (down);
+        assert (parsedDown.has_value());
+        assert (parsedDown->buttonIndex == 2);
+        assert (parsedDown->isDown == true);
+
+        auto up = juce::MidiMessage::controllerEvent (PedalConfig::MIDI_CHANNEL, PedalConfig::CC_BASE + 2, 0);
+        auto parsedUp = parsePedalMidiMessage (up);
+        assert (parsedUp.has_value());
+        assert (parsedUp->buttonIndex == 2);
+        assert (parsedUp->isDown == false);
+    }
+
+    // --- parsePedalMidiMessage: wrong channel or unmapped CC -> nullopt ---
+    {
+        auto wrongChannel = juce::MidiMessage::controllerEvent (2, PedalConfig::CC_BASE, 127);
+        assert (! parsePedalMidiMessage (wrongChannel).has_value());
+
+        auto unmappedCC = juce::MidiMessage::controllerEvent (PedalConfig::MIDI_CHANNEL, PedalConfig::CC_BASE + 10, 127);
+        assert (! parsePedalMidiMessage (unmappedCC).has_value());
+
+        auto notController = juce::MidiMessage::noteOn (PedalConfig::MIDI_CHANNEL, 60, (juce::uint8) 100);
+        assert (! parsePedalMidiMessage (notController).has_value());
     }
 
     return 0;

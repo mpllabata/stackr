@@ -82,6 +82,7 @@ enable_testing()
 add_executable(MidiPedalTests
     Tests/MidiPedalTests.cpp
     Source/Midi/PedalGestureRecognizer.cpp
+    Source/Midi/PedalMidiParser.cpp
 )
 target_compile_options(MidiPedalTests PRIVATE -UNDEBUG)
 target_include_directories(MidiPedalTests PRIVATE Source/Midi)

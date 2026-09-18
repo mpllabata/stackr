@@ -1,0 +1,80 @@
+#pragma once
+
+#include <juce_audio_devices/juce_audio_devices.h>
+#include <array>
+#include <memory>
+#include <vector>
+
+#include "PedalGestureRecognizer.h"
+#include "PedalScheme.h"
+#include "PedalConfig.h"
+
+/**
+    MidiPedalController - listens for MIDI Control Change messages from a
+    4-button foot pedal (see PedalConfig for the wire format) and turns
+    them into Tap / Hold / DoubleTap gestures per button, routed through a
+    PedalScheme to decide what each gesture means, and reported to a
+    Listener.
+
+    Threading: handleIncomingMidiMessage fires on JUCE's MIDI thread. It
+    does the minimum work there and hops to the message thread via
+    MessageManager::callAsync before touching any gesture-recognizer state
+    or calling the Listener -- everything past that point runs on the
+    message thread, same as mouse/keyboard input. See CODEMAP.md 5.
+
+    Device handling: enables and listens to every MIDI input device
+    available at start() time, via the shared AudioDeviceManager (the same
+    one AudioEngine uses for audio I/O). Devices plugged in after start()
+    require an app restart to be picked up (no hot-plug in v1).
+*/
+class MidiPedalController : private juce::MidiInputCallback,
+                            private juce::Timer
+{
+public:
+    class Listener
+    {
+    public:
+        virtual ~Listener() = default;
+
+        /** True if a tap on this track should get the double-tap
+            disambiguation delay right now (e.g. the track is Playing or
+            Overdubbing). Called on the message thread. */
+        virtual bool pedalShouldDisambiguateTap (int trackIndex) = 0;
+
+        virtual void onPedalTap (int trackIndex) = 0;
+        virtual void onPedalHold (int trackIndex) = 0;
+        virtual void onPedalDoubleTap (int trackIndex) = 0;
+    };
+
+    /**
+        deviceManager: the shared AudioDeviceManager (AudioEngine::getDeviceManager())
+            used to enable and receive MIDI input.
+        scheme: decides what each button's gestures mean. Must outlive this object.
+        listener: receives resolved actions. Must outlive this object.
+    */
+    MidiPedalController (juce::AudioDeviceManager& deviceManager,
+                         PedalScheme& scheme,
+                         Listener& listener);
+    ~MidiPedalController() override;
+
+    /**
+        Enable every currently-available MIDI input device and begin
+        listening. Call once, after construction, from the message thread.
+    */
+    void start();
+
+private:
+    void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
+    void timerCallback() override;
+    void handleButtonEvent (int buttonIndex, bool isDown);
+
+    juce::AudioDeviceManager& deviceManager;
+    PedalScheme& scheme;
+    Listener& listener;
+
+    std::array<std::unique_ptr<PedalGestureRecognizer>, PedalConfig::NUM_BUTTONS> recognizers;
+    std::vector<juce::String> enabledDeviceIdentifiers;
+
+    JUCE_DECLARE_WEAK_REFERENCEABLE (MidiPedalController)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MidiPedalController)
+};
