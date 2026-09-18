@@ -75,3 +75,15 @@ add_custom_command(TARGET MiggyLoops POST_BUILD
     COMMENT "Stripping xattrs and signing with Hardened Runtime + entitlements"
     VERBATIM
 )
+
+# --- Unit tests (plain assert()-based executables, no test framework dep) --
+enable_testing()
+
+add_executable(MidiPedalTests
+    Tests/MidiPedalTests.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+)
+target_compile_options(MidiPedalTests PRIVATE -UNDEBUG)
+target_include_directories(MidiPedalTests PRIVATE Source/Midi)
+target_link_libraries(MidiPedalTests PRIVATE juce::juce_core juce::juce_audio_basics)
+add_test(NAME MidiPedalTests COMMAND MidiPedalTests)
