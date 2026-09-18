@@ -1,4 +1,5 @@
 #include "../Source/Midi/PedalGestureRecognizer.h"
+#include "../Source/Midi/PedalScheme.h"
 
 #include <cassert>
 #include <vector>
@@ -92,6 +93,26 @@ int main()
         recognizer.poll (1400);     // window elapses again: second Tap
         assert (fired.size() == 2);
         assert (fired[1] == PedalGesture::Tap);
+    }
+
+    // --- PerTrackScheme: button N always targets track N ---
+    {
+        PerTrackScheme scheme;
+
+        assert (scheme.trackForDisambiguation (0) == 0);
+        assert (scheme.trackForDisambiguation (3) == 3);
+
+        auto tap = scheme.resolve (2, PedalGesture::Tap);
+        assert (tap.gesture == PedalGesture::Tap);
+        assert (tap.trackIndex == 2);
+
+        auto hold = scheme.resolve (1, PedalGesture::Hold);
+        assert (hold.gesture == PedalGesture::Hold);
+        assert (hold.trackIndex == 1);
+
+        auto doubleTap = scheme.resolve (3, PedalGesture::DoubleTap);
+        assert (doubleTap.gesture == PedalGesture::DoubleTap);
+        assert (doubleTap.trackIndex == 3);
     }
 
     return 0;
