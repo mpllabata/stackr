@@ -90,6 +90,32 @@ public:
 
 private:
     //==========================================================================
+    // RT-safe: mixes one playback pass over the current block, handling loop
+    // wrap-around. Playing and Overdubbing share this exact chunking logic;
+    // overdub is the only behavioral difference (it also writes into loopBuf).
+    // Updates currentPlayPos and publishes trackState.playbackPos.
+    // Precondition: 0 <= currentPlayPos < loopLengthSamples (violating this
+    // could spin the wrap loop).
+    void mixLoopSection (const float* input, float* const* outputChannelData,
+                        int numOutputChannels, int numSamples,
+                        float inputGain, bool overdub,
+                        float* loopWrite, const float* loopData);
+
+    // RT-safe: adds input*monitorGain onto every output channel. Identical
+    // across all four LoopState cases in processBlock, so it's called once
+    // after the switch instead of duplicated per case.
+    static void mixMonitorInput (const float* input, float* const* outputChannelData,
+                                int numOutputChannels, int numSamples, float monitorGain);
+
+    // Message-thread only. Captures loopBuf's current loopLengthSamples-length
+    // prefix into layerSnapshots[0] (the base recording) and publishes layerCount.
+    void captureBaseLayerSnapshot();
+
+    // Message-thread only. Captures loopBuf's current loopLengthSamples-length
+    // prefix into layerSnapshots[1] (the overdub layer, appended if absent) and
+    // publishes layerCount.
+    void captureOverdubLayerSnapshot();
+
     TrackState& trackState;
 
     // Pre-allocated buffers (allocated in prepare(), never in processBlock)

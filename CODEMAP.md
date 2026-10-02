@@ -54,6 +54,18 @@ open "build/MiggyLoops_artefacts/Debug/Miggy Loops.app"
   works; signing is a generator-agnostic POST_BUILD step.) A real compile error is a `clang`
   diagnostic with file:line — distinguish it from the build-service crash.
 
+**Unit tests.** `Tests/LoopEngineTests.cpp` is a standalone `assert()`-based executable exercising
+`LoopEngine` directly (no JUCE app/GUI needed), wired via CMake's `enable_testing()`/`add_test()`:
+
+```bash
+cmake --build build --config Debug --target LoopEngineTests -- -jobs 1
+./build/Debug/LoopEngineTests
+```
+
+- ⚠️ The `LoopEngineTests` target forces `-UNDEBUG` (see `CMakeLists.txt`) so its assertions stay
+  live even in Release/RelWithDebInfo/MinSizeRel builds, which otherwise define `NDEBUG` and would
+  compile every `assert()` out silently.
+
 ---
 
 ## 3. Architecture at a glance (ACTUAL, as built)

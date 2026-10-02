@@ -26,6 +26,17 @@ namespace
         audioState.latencyMeasureStatus.store (static_cast<int> (status),
                                                std::memory_order_relaxed);
     }
+
+    // Round-trip latency in milliseconds: input latency + one buffer + output
+    // latency, converted via the device's sample rate. Caller is responsible
+    // for guarding against sampleRate <= 0 if that's a real possibility at
+    // the call site (changeListenerCallback does; audioDeviceAboutToStart
+    // trusts the device to report a valid rate, matching prior behavior).
+    double computeRoundTripLatencyMs (int inputLatencySamples, int bufferSize,
+                                      int outputLatencySamples, double sampleRate) noexcept
+    {
+        return ((inputLatencySamples + bufferSize + outputLatencySamples) / sampleRate) * 1000.0;
+    }
 }
 
 //==============================================================================
@@ -263,8 +274,9 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
 
     // Round-trip latency: input latency + one buffer + output latency, in ms
-    const double rttMs = ((inLatency + bufferSize + outLatency) / sampleRate) * 1000.0;
-    audioState.roundTripLatencyMs.store (rttMs, std::memory_order_relaxed);
+    audioState.roundTripLatencyMs.store (
+        computeRoundTripLatencyMs (inLatency, bufferSize, outLatency, sampleRate),
+        std::memory_order_relaxed);
 
     audioState.deviceConnected.store (true, std::memory_order_relaxed);
     audioState.latencyMeasureRequested.store (false, std::memory_order_relaxed);
@@ -341,8 +353,9 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
         audioState.currentSampleRate.store  (sampleRate, std::memory_order_relaxed);
         audioState.currentBufferSize.store  (bufferSize, std::memory_order_relaxed);
 
-        const double rttMs = ((inLatency + bufferSize + outLatency) / sampleRate) * 1000.0;
-        audioState.roundTripLatencyMs.store (rttMs, std::memory_order_relaxed);
+        audioState.roundTripLatencyMs.store (
+            computeRoundTripLatencyMs (inLatency, bufferSize, outLatency, sampleRate),
+            std::memory_order_relaxed);
     }
 
     audioState.deviceConnected.store (true, std::memory_order_relaxed);

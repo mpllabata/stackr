@@ -133,134 +133,22 @@ void LoopEngine::processBlock (const float* input,
                 trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                             std::memory_order_release);
             }
-
-            // Monitor: ADD input through to all output channels (multi-track safe)
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
             break;
         }
 
         //----------------------------------------------------------------------
         case LoopState::Playing:
         {
-            if (loopLengthSamples > 0)
-            {
-                // Handle wrap-around within the block
-                int remaining = numSamples;
-                int outOffset = 0;
-
-                while (remaining > 0)
-                {
-                    const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
-                    const int     chunk = static_cast<int> (
-                        std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
-
-                    // Mix loop into each output channel
-                    for (int ch = 0; ch < numOutputChannels; ++ch)
-                    {
-                        if (outputChannelData[ch] != nullptr)
-                        {
-                            juce::FloatVectorOperations::add (
-                                outputChannelData[ch] + outOffset,
-                                loopData + currentPlayPos,
-                                chunk);
-                        }
-                    }
-
-                    currentPlayPos += chunk;
-                    outOffset      += chunk;
-                    remaining      -= chunk;
-
-                    if (currentPlayPos >= loopLengthSamples)
-                        currentPlayPos = 0;
-                }
-
-                trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
-            }
-
-            // Monitor: add input * monitorGain onto output
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
+            mixLoopSection (input, outputChannelData, numOutputChannels, numSamples,
+                           inputGain, /*overdub*/false, loopWrite, loopData);
             break;
         }
 
         //----------------------------------------------------------------------
         case LoopState::Overdubbing:
         {
-            if (loopLengthSamples > 0)
-            {
-                // Handle wrap-around within the block
-                int remaining = numSamples;
-                int outOffset = 0;
-
-                while (remaining > 0)
-                {
-                    const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
-                    const int     chunk = static_cast<int> (
-                        std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
-
-                    // Mix input * inputGain additively INTO loopBuf
-                    if (input != nullptr)
-                    {
-                        for (int i = 0; i < chunk; ++i)
-                        {
-                            loopWrite[currentPlayPos + i] += input[outOffset + i] * inputGain;
-                        }
-                    }
-
-                    // Output = loop contents (now includes overdub)
-                    for (int ch = 0; ch < numOutputChannels; ++ch)
-                    {
-                        if (outputChannelData[ch] != nullptr)
-                        {
-                            juce::FloatVectorOperations::add (
-                                outputChannelData[ch] + outOffset,
-                                loopData + currentPlayPos,
-                                chunk);
-                        }
-                    }
-
-                    currentPlayPos += chunk;
-                    outOffset      += chunk;
-                    remaining      -= chunk;
-
-                    if (currentPlayPos >= loopLengthSamples)
-                        currentPlayPos = 0;
-                }
-
-                trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
-            }
-
-            // Monitor: add input * monitorGain onto output
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
+            mixLoopSection (input, outputChannelData, numOutputChannels, numSamples,
+                           inputGain, /*overdub*/true, loopWrite, loopData);
             break;
         }
 
@@ -270,23 +158,79 @@ void LoopEngine::processBlock (const float* input,
         default:
         {
             // Output is already cleared by AudioEngine before calling processBlock.
-            // Monitor: ADD input through to all output channels (multi-track safe)
-            if (input != nullptr)
-            {
-                for (int ch = 0; ch < numOutputChannels; ++ch)
-                {
-                    if (outputChannelData[ch] != nullptr)
-                    {
-                        juce::FloatVectorOperations::addWithMultiply (
-                            outputChannelData[ch], input, monitorGain, numSamples);
-                    }
-                }
-            }
             break;
         }
     }
 
+    mixMonitorInput (input, outputChannelData, numOutputChannels, numSamples, monitorGain);
+
     // Peak metering moved to AudioEngine (done once, not per-track)
+}
+
+//==============================================================================
+// REAL-TIME SAFE: zero alloc, zero locks. Shared wrap-around chunking logic
+// for Playing and Overdubbing -- see LoopEngine.h for the contract.
+void LoopEngine::mixLoopSection (const float* input, float* const* outputChannelData,
+                                 int numOutputChannels, int numSamples,
+                                 float inputGain, bool overdub,
+                                 float* loopWrite, const float* loopData)
+{
+    if (loopLengthSamples <= 0)
+        return;
+
+    int remaining = numSamples;
+    int outOffset = 0;
+
+    while (remaining > 0)
+    {
+        const int64_t samplesUntilWrap = loopLengthSamples - currentPlayPos;
+        const int     chunk = static_cast<int> (
+            std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
+
+        if (overdub && input != nullptr)
+        {
+            juce::FloatVectorOperations::addWithMultiply (
+                loopWrite + currentPlayPos, input + outOffset, inputGain, chunk);
+        }
+
+        for (int ch = 0; ch < numOutputChannels; ++ch)
+        {
+            if (outputChannelData[ch] != nullptr)
+            {
+                juce::FloatVectorOperations::add (
+                    outputChannelData[ch] + outOffset,
+                    loopData + currentPlayPos,
+                    chunk);
+            }
+        }
+
+        currentPlayPos += chunk;
+        outOffset      += chunk;
+        remaining      -= chunk;
+
+        if (currentPlayPos >= loopLengthSamples)
+            currentPlayPos = 0;
+    }
+
+    trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+}
+
+//==============================================================================
+// REAL-TIME SAFE: zero alloc, zero locks.
+void LoopEngine::mixMonitorInput (const float* input, float* const* outputChannelData,
+                                  int numOutputChannels, int numSamples, float monitorGain)
+{
+    if (input == nullptr)
+        return;
+
+    for (int ch = 0; ch < numOutputChannels; ++ch)
+    {
+        if (outputChannelData[ch] != nullptr)
+        {
+            juce::FloatVectorOperations::addWithMultiply (
+                outputChannelData[ch], input, monitorGain, numSamples);
+        }
+    }
 }
 
 //==============================================================================
@@ -299,30 +243,8 @@ LoopState LoopEngine::getState() const
 
 void LoopEngine::startRecording()
 {
-    const auto previousUsedSamples = std::max (usedSamples,
-                                               std::max (loopLengthSamples, recordedSamples));
-
-    // Clear only the previously used loop region; recording overwrites from sample 0.
-    {
-        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
-        clearBufferPrefix (loopBuf, previousUsedSamples);
-    }
-
-    // Reset maxLoopSamples to default 5-minute limit
-    maxLoopSamples = static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES);
-
-    recordedSamples = 0;
-    usedSamples = 0;
-    layerSnapshots.clear();
-
-    trackState.undoAvailable.store (false, std::memory_order_relaxed);
-    trackState.redoAvailable.store (false, std::memory_order_relaxed);
-    trackState.layerCount.store    (0,     std::memory_order_relaxed);
-    trackState.recordPos.store     (0,     std::memory_order_relaxed);
-
-    // Release store ensures preceding relaxed stores are visible before state change
-    trackState.loopState.store (static_cast<int> (LoopState::Recording),
-                                std::memory_order_release);
+    // Default 5-minute limit; startRecordingWithLength does everything else.
+    startRecordingWithLength (static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES));
 }
 
 void LoopEngine::startRecordingWithLength (int64_t targetLength)
@@ -372,16 +294,7 @@ void LoopEngine::stopRecordingAndPlay()
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    // Capture base layer snapshot (message thread only -- safe to allocate here)
-    if (loopLengthSamples > 0)
-    {
-        layerSnapshots.resize (1);
-        layerSnapshots[0].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
-        layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
-    }
-
-    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
-                                 std::memory_order_relaxed);
+    captureBaseLayerSnapshot();
 }
 
 void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier)
@@ -415,12 +328,35 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    // Capture base layer snapshot
+    captureBaseLayerSnapshot();
+}
+
+//==============================================================================
+// Message-thread only -- safe to allocate here.
+void LoopEngine::captureBaseLayerSnapshot()
+{
     if (loopLengthSamples > 0)
     {
         layerSnapshots.resize (1);
         layerSnapshots[0].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
         layerSnapshots[0].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
+                                 std::memory_order_relaxed);
+}
+
+//==============================================================================
+// Message-thread only -- safe to allocate here.
+void LoopEngine::captureOverdubLayerSnapshot()
+{
+    if (loopLengthSamples > 0)
+    {
+        if (static_cast<int> (layerSnapshots.size()) < 2)
+            layerSnapshots.push_back (juce::AudioBuffer<float>());
+
+        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
+        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
     trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
@@ -447,18 +383,7 @@ void LoopEngine::stopOverdub()
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    // Capture overdub layer snapshot (message thread only -- safe to allocate here)
-    if (loopLengthSamples > 0)
-    {
-        if (static_cast<int> (layerSnapshots.size()) < 2)
-            layerSnapshots.push_back (juce::AudioBuffer<float>());
-
-        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
-        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
-    }
-
-    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
-                                 std::memory_order_relaxed);
+    captureOverdubLayerSnapshot();
 }
 
 void LoopEngine::stop()
@@ -545,21 +470,11 @@ void LoopEngine::redoOverdub()
         loopBuf.copyFrom (0, 0, redoBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
-    // Restore overdub layer snapshot from loopBuf (which now equals redoBuf)
-    if (loopLengthSamples > 0)
-    {
-        if (static_cast<int> (layerSnapshots.size()) < 2)
-            layerSnapshots.push_back (juce::AudioBuffer<float>());
-
-        layerSnapshots[1].setSize (1, static_cast<int> (loopLengthSamples), false, true, false);
-        // redoBuf == loopBuf at this point; snapshot from loopBuf
-        layerSnapshots[1].copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
-    }
+    // redoBuf == loopBuf at this point; snapshot from loopBuf
+    captureOverdubLayerSnapshot();
 
     trackState.undoAvailable.store (true,  std::memory_order_relaxed);
     trackState.redoAvailable.store (false, std::memory_order_relaxed);
-    trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
-                                 std::memory_order_relaxed);
 
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
