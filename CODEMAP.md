@@ -128,6 +128,7 @@ polls them at 60fps. There is **no triple buffer** — plain atomics only.
 | `LoopEngine.h/.cpp` | Per-track loop **state machine** + RT `processBlock` (record/play/overdub) + undo/redo + waveform layer snapshots. | `processBlock` = RT; transitions = msg | Buffers pre-allocated in `prepare()` for `MAX_LOOP_MINUTES = 5`. `SpinLock` guards buffer swaps; RT uses `ScopedTryLockType` (never blocks). `layerSnapshots` is **message-thread-only**. `processBlock(input, out, nCh, n, inputGain, playbackGain, monitorGain)`: `inputGain` scales what is recorded/overdubbed into the loop; `playbackGain` (per-track volume, 0-2.0) scales only loop playback output. Playing/Overdubbing share the private RT helper `mixLoopSection` (wrap-around chunking, `playbackGain`, overdub write); `mixMonitorInput` adds the monitor once after the state switch. De-click (audio thread, `DECLICK_MS = 5`): `applySeamFades()` fades the loop head/tail on the first block after Recording→Playing (tracked via `lastProcessedState`); `mixOverdubInput()` ramps `overdubEnvelope` on overdub punch-in/out. |
 | `TrackState.h` | Per-track atomic comms struct (vol/mute/solo in; state/pos/loopLen/flags out; pending-pos handoff). | shared | One per track. `loopState` uses acquire/release; everything else relaxed. |
 | `AudioState.h` | Device/monitoring-level atomics (peak, gains, estimated latency, loopback latency measurement request/status/result, sample rate, `sampleRateChanged`, buffer size, device connected, glitch flag). | shared | All relaxed. `sampleRateChanged` is set by device callbacks and consumed by `MainComponent::timerCallback` via `exchange(false)` before clearing tracks on the message thread. |
+| `InputPluginChain.h/.cpp` | Hosts an ordered chain of AU/VST3 plugins (`AudioPluginFormatManager` + `AudioProcessorGraph`) ahead of the 4 `LoopEngine`s — see `.planning/TONE-CHAIN-ARCHITECTURE.md`. `AudioEngine` owns one instance; disabled by default (`toneChainEnabled`, off until real-guitar-verified — Phase 8, 08-02). | `processBlock` = RT; scan/addPlugin/removePlugin/loadPreset = msg | **Deliberate exception to §5**: hosted third-party plugin code runs inside `processBlock` — Miggy Loops does not control its RT behavior. Topology changes (`addPlugin`/`removePlugin`/`loadPreset`) are message-thread-only and go through `AudioProcessorGraph`'s own synchronous (same-thread) rebuild; the audio thread only ever calls `graph.processBlock()` against the current render sequence, never mutates topology. Preset switches mute via a single-writer/single-reader atomic gain target the audio thread smooths every block (`targetGain` → `currentGain`), avoiding any new lock. Scanning is currently **in-process** (known gap — out-of-process scanning, so a crashing plugin can't take the app down during discovery, is not yet implemented). |
 
 **LoopEngine state machine:** `Empty → Recording → Playing ⇄ Overdubbing`, `Playing/Overdubbing → Stopped → (resume) Playing`, `any → Empty (clear)`.
 Quantized multi-track recording: first track defines `masterLoopLength`; later tracks snap to
@@ -205,6 +206,12 @@ keep it that way.
 4. **`layerSnapshots` (LoopEngine) is message-thread-only.** Never touch it from `processBlock`.
 5. **`currentPlayPos` is owned by the audio thread** (plain int64). Message→audio position
    changes go through `pendingPlayPos` + `hasPendingPlayPos`, adopted at the top of `processBlock`.
+6. **`InputPluginChain` is a named, deliberate exception to rule 1** (Phase 8, disabled by
+   default): hosted third-party AU/VST3 plugin code runs inside its `processBlock`, and Miggy
+   Loops does not control what that code does — this is accepted, not a bug to fix. Everything
+   else about it still obeys the contract: topology changes are message-thread-only, the audio
+   thread never mutates the graph, and preset switches use a single-writer/single-reader atomic
+   gain ramp instead of a lock. See `.planning/TONE-CHAIN-ARCHITECTURE.md` §5.
 
 ---
 

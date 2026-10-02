@@ -38,6 +38,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Midi/PedalGestureRecognizer.cpp
     Source/Midi/PedalMidiParser.cpp
     Source/Midi/MidiPedalController.cpp
+    Source/Audio/InputPluginChain.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp

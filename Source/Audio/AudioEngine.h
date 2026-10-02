@@ -5,6 +5,7 @@
 #include "AudioState.h"
 #include "TrackState.h"
 #include "LoopEngine.h"
+#include "InputPluginChain.h"
 
 #include <atomic>
 
@@ -78,6 +79,16 @@ public:
     static constexpr int getNumTracks() { return NUM_TRACKS; }
 
     //==========================================================================
+    /**
+        Tone Chain (see .planning/TONE-CHAIN-ARCHITECTURE.md). Off by default --
+        Plan 08-01 lands the backend wired in but disabled until real-guitar
+        verification (08-02) passes. Message-thread only.
+    */
+    InputPluginChain& getInputPluginChain() { return *inputPluginChain; }
+    void setToneChainEnabled (bool enabled) { toneChainEnabled.store (enabled, std::memory_order_relaxed); }
+    bool isToneChainEnabled() const { return toneChainEnabled.load (std::memory_order_relaxed); }
+
+    //==========================================================================
     // juce::AudioIODeviceCallback -- real-time thread, lock-free, zero-alloc
 
     void audioDeviceIOCallbackWithContext (const float* const* inputChannelData,
@@ -124,6 +135,13 @@ private:
     juce::AudioBuffer<float> scratchOutput;
     float* scratchPtrs[2] = { nullptr, nullptr };
     std::atomic<double> lastPreparedSampleRate { 0.0 };
+
+    // Tone Chain: pre-allocated buffers so processing it introduces no RT allocation.
+    std::unique_ptr<InputPluginChain> inputPluginChain;
+    std::atomic<bool> toneChainEnabled { false };
+    juce::AudioBuffer<float> toneChainOutput; // 2ch, chain's wet stereo output
+    float* toneChainOutputPtrs[2] = { nullptr, nullptr };
+    juce::AudioBuffer<float> toneChainMono;   // 1ch, L+R summed to feed the (mono) loop engines
 
     // RT-owned loopback measurement state. Cross-thread request/result lives in AudioState.
     bool latencyMeasureActive = false;

@@ -77,6 +77,8 @@ AudioEngine::AudioEngine()
     // Create 4 LoopEngine instances, each bound to its own TrackState
     for (int t = 0; t < NUM_TRACKS; ++t)
         loopEngines[t] = std::make_unique<LoopEngine> (trackStates[t]);
+
+    inputPluginChain = std::make_unique<InputPluginChain>();
 }
 
 AudioEngine::~AudioEngine()
@@ -191,6 +193,23 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     // Get input pointer (mono input channel 0)
     const float* input = (numInputChannels > 0) ? inputChannelData[0] : nullptr;
 
+    // Tone Chain (see .planning/TONE-CHAIN-ARCHITECTURE.md): when enabled, every loop
+    // track records/monitors the chain's wet output instead of the raw guitar signal.
+    // Off by default -- disabled path below is byte-for-byte the pre-existing behavior.
+    const float* loopInput = input;
+
+    if (toneChainEnabled.load (std::memory_order_relaxed))
+    {
+        inputPluginChain->processBlock (input, toneChainOutputPtrs, numSamples);
+
+        auto* mono = toneChainMono.getWritePointer (0);
+        juce::FloatVectorOperations::copy (mono, toneChainOutputPtrs[0], numSamples);
+        juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
+        juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
+
+        loopInput = mono;
+    }
+
     // Clear all output channels -- engines add to output (do not overwrite)
     for (int ch = 0; ch < numOutputChannels; ++ch)
     {
@@ -234,20 +253,20 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         if (contributes && !monitorDone)
             monitorDone = true;
 
-        loopEngines[t]->processBlock (input, outBufs, numOutputChannels,
+        loopEngines[t]->processBlock (loopInput, outBufs, numOutputChannels,
                                       numSamples, inputGainValue, vol, thisMonitorGain);
     }
 
     // If NO track contributed (all muted, no solo), add input monitoring manually
     // so the player always hears themselves.
-    if (input != nullptr && !monitorDone)
+    if (loopInput != nullptr && !monitorDone)
     {
         for (int ch = 0; ch < numOutputChannels; ++ch)
         {
             if (outputChannelData[ch] != nullptr)
             {
                 juce::FloatVectorOperations::addWithMultiply (
-                    outputChannelData[ch], input, inputGainValue * monitorGainValue, numSamples);
+                    outputChannelData[ch], loopInput, inputGainValue * monitorGainValue, numSamples);
             }
         }
     }
@@ -318,6 +337,14 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     // Prepare all 4 LoopEngine instances
     for (int t = 0; t < NUM_TRACKS; ++t)
         loopEngines[t]->prepare (sampleRate, bufferSize);
+
+    // Tone Chain buffers (allocated regardless of toneChainEnabled -- cheap, and
+    // avoids ever allocating on the audio thread if it's switched on at runtime).
+    toneChainOutput.setSize (2, bufferSize);
+    toneChainOutputPtrs[0] = toneChainOutput.getWritePointer (0);
+    toneChainOutputPtrs[1] = toneChainOutput.getWritePointer (1);
+    toneChainMono.setSize (1, bufferSize);
+    inputPluginChain->prepare (sampleRate, bufferSize);
 
     lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);
 }
