@@ -27,6 +27,9 @@ public:
     GainKnob (const juce::String& labelText, std::atomic<float>* target);
     ~GainKnob() override = default;
 
+    /** Restores the saved value under key (if any) and saves every later change. */
+    void persistTo (juce::PropertiesFile* settings, const juce::String& key);
+
     //==========================================================================
     void resized() override;
     void paint (juce::Graphics& g) override;
@@ -34,6 +37,8 @@ public:
 private:
     //==========================================================================
     std::atomic<float>* atomicTarget { nullptr };
+    juce::PropertiesFile* persistSettings { nullptr };
+    juce::String persistKey;
 
     juce::Label  label;
     juce::Slider slider;

@@ -2,6 +2,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "../Audio/AudioState.h"
+#include "Theme.h"
 
 #include <cmath>
 
@@ -17,9 +18,9 @@ public:
     //==========================================================================
     LatencyDisplay()
     {
-        label.setColour (juce::Label::textColourId, juce::Colour (0xffb0bec5));
-        label.setFont (juce::FontOptions (14.0f));
-        label.setJustificationType (juce::Justification::centredLeft);
+        label.setColour (juce::Label::textColourId, miggy::theme::fgPrimary);
+        label.setFont (miggy::theme::numericFont (12.0f));
+        label.setJustificationType (juce::Justification::centred);
         label.setText ("Latency: -- ms", juce::dontSendNotification);
         addAndMakeVisible (label);
     }
@@ -73,10 +74,17 @@ public:
     //==========================================================================
     void resized() override
     {
-        label.setBounds (getLocalBounds());
+        label.setBounds (getLocalBounds().reduced (6, 2));
     }
 
-    void paint (juce::Graphics& /*g*/) override {}
+    void paint (juce::Graphics& g) override
+    {
+        auto bounds = getLocalBounds().toFloat();
+        g.setColour (miggy::theme::bgApp);
+        g.fillRoundedRectangle (bounds, miggy::theme::radius4);
+        g.setColour (miggy::theme::lineHairline);
+        g.drawRoundedRectangle (bounds.reduced (0.5f), miggy::theme::radius4, 1.0f);
+    }
 
 private:
     //==========================================================================

@@ -3,14 +3,16 @@
 //==============================================================================
 MainComponent::MainComponent()
 {
+    setLookAndFeel (&lookAndFeel);
+
     // Initialise the audio engine -- restores saved device state, starts callback
     audioEngine.initialise();
 
     // ------------------------------------------------------------------
     // Title label
-    titleLabel.setText ("Miggy Loops", juce::dontSendNotification);
-    titleLabel.setColour (juce::Label::textColourId, juce::Colours::white);
-    titleLabel.setFont (juce::FontOptions (36.0f, juce::Font::bold));
+    titleLabel.setText ("STACKR", juce::dontSendNotification);
+    titleLabel.setColour (juce::Label::textColourId, miggy::theme::fgPrimary);
+    titleLabel.setFont (miggy::theme::displayFont (15.0f, true));
     titleLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (titleLabel);
 
@@ -29,6 +31,8 @@ MainComponent::MainComponent()
                                                    &audioEngine.getAudioState().inputGain);
     monitorVolumeKnob = std::make_unique<GainKnob> ("Monitor",
                                                      &audioEngine.getAudioState().monitorGain);
+    inputGainKnob->persistTo (audioEngine.getUserSettings(), "inputGain");
+    monitorVolumeKnob->persistTo (audioEngine.getUserSettings(), "monitorGain");
     addAndMakeVisible (*inputGainKnob);
     addAndMakeVisible (*monitorVolumeKnob);
 
@@ -47,18 +51,18 @@ MainComponent::MainComponent()
     // "No device" message label
     noDeviceLabel.setText ("Connect an audio interface to get started",
                            juce::dontSendNotification);
-    noDeviceLabel.setColour (juce::Label::textColourId, juce::Colour (0xffff8f00));  // amber
-    noDeviceLabel.setFont (juce::FontOptions (18.0f, juce::Font::bold));
+    noDeviceLabel.setColour (juce::Label::textColourId, miggy::theme::stateRec);
+    noDeviceLabel.setFont (miggy::theme::labelFont (16.0f, true));
     noDeviceLabel.setJustificationType (juce::Justification::centred);
     noDeviceLabel.setVisible (false);
     addAndMakeVisible (noDeviceLabel);
 
     sampleRateNoticeLabel.setText ("", juce::dontSendNotification);
     sampleRateNoticeLabel.setColour (juce::Label::backgroundColourId,
-                                     juce::Colour (0xdd2b2d42));
+                                     miggy::theme::bgLaneElevated);
     sampleRateNoticeLabel.setColour (juce::Label::textColourId,
-                                     juce::Colour (0xffffc857));
-    sampleRateNoticeLabel.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+                                     miggy::theme::stateOverdub);
+    sampleRateNoticeLabel.setFont (miggy::theme::labelFont (13.0f, true));
     sampleRateNoticeLabel.setJustificationType (juce::Justification::centred);
     sampleRateNoticeLabel.setVisible (false);
     addAndMakeVisible (sampleRateNoticeLabel);
@@ -102,6 +106,11 @@ MainComponent::MainComponent()
         addAndMakeVisible (*trackRows[t]);
     }
 
+    // Track rows are opaque and always-visible, so bring these two overlay
+    // labels back in front of them (otherwise they're permanently hidden).
+    noDeviceLabel.toFront (false);
+    sampleRateNoticeLabel.toFront (false);
+
     // ------------------------------------------------------------------
     // Main control button -- R key events routed via addKeyListener
     mainButton = std::make_unique<MainButton>();
@@ -117,20 +126,7 @@ MainComponent::MainComponent()
     addKeyListener (this);
 
     // ------------------------------------------------------------------
-    // Control buttons: style and wire callbacks
-    auto styleButton = [] (juce::TextButton& btn)
-    {
-        btn.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2a3e));
-        btn.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
-        btn.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
-    };
-
-    styleButton (clearButton);
-    styleButton (undoButton);
-    styleButton (redoButton);
-    styleButton (stopButton);
-    styleButton (measureLatencyButton);
-
+    // Control buttons: wire callbacks (styling comes from MiggyLookAndFeel)
     addAndMakeVisible (clearButton);
     addAndMakeVisible (undoButton);
     addAndMakeVisible (redoButton);
@@ -171,6 +167,13 @@ MainComponent::MainComponent()
     stopButton.setEnabled (false);
 
     // ------------------------------------------------------------------
+    // MIDI pedal control (4-button footswitch -> per-track actions; see
+    // docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
+    midiPedalController = std::make_unique<MidiPedalController> (
+        audioEngine.getDeviceManager(), pedalScheme, *this);
+    midiPedalController->start();
+
+    // ------------------------------------------------------------------
     // Initialize active track and visibility
     setActiveTrack (0);
     updateTrackVisibility();
@@ -188,22 +191,28 @@ MainComponent::~MainComponent()
     stopTimer();
     removeKeyListener (mainButton.get());
     removeKeyListener (this);
+    setLookAndFeel (nullptr);
     audioEngine.shutdown();
 }
 
 //==============================================================================
 void MainComponent::handleMainButtonTap()
 {
-    auto& le = audioEngine.getLoopEngine (activeTrack);
+    handleMainButtonTap (activeTrack);
+}
+
+void MainComponent::handleMainButtonTap (int trackIndex)
+{
+    auto& le = audioEngine.getLoopEngine (trackIndex);
     auto state = le.getState();
 
     if (state == LoopState::Empty)
     {
         // Always free-length recording -- quantization happens on stop
         le.startRecording();
-        trackRows[activeTrack]->startThumbnailRecording (
+        trackRows[trackIndex]->startThumbnailRecording (
             audioEngine.getAudioState().currentSampleRate.load());
-        lastThumbnailFeedPos[activeTrack] = 0;
+        lastThumbnailFeedPos[trackIndex] = 0;
     }
     else if (state == LoopState::Recording)
     {
@@ -218,7 +227,7 @@ void MainComponent::handleMainButtonTap()
             // Subsequent tracks snap to nearest multiple of master length (1x-8x)
             le.stopRecordingQuantized (masterLoopLength, 8);
         }
-        rebuildLayerThumbnails (activeTrack);
+        rebuildLayerThumbnails (trackIndex);
         updateTrackVisibility();
     }
     else if (state == LoopState::Playing)
@@ -228,7 +237,7 @@ void MainComponent::handleMainButtonTap()
     else if (state == LoopState::Overdubbing)
     {
         le.stopOverdub();
-        rebuildLayerThumbnails (activeTrack);
+        rebuildLayerThumbnails (trackIndex);
     }
     else if (state == LoopState::Stopped)
     {
@@ -270,7 +279,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         if (kc == juce::KeyPress::leftKey)
             vol = std::max (0.0f, vol - step);
         else
-            vol = std::min (1.5f, vol + step);
+            vol = std::min (2.0f, vol + step);
         ts.volume.store (vol, std::memory_order_relaxed);
         trackRows[activeTrack]->setVolume (vol);
         return true;
@@ -352,10 +361,15 @@ void MainComponent::setActiveTrack (int index)
 //==============================================================================
 void MainComponent::clearActiveTrack()
 {
-    auto& le = audioEngine.getLoopEngine (activeTrack);
+    clearTrack (activeTrack);
+}
+
+void MainComponent::clearTrack (int trackIndex)
+{
+    auto& le = audioEngine.getLoopEngine (trackIndex);
     le.clear();
-    trackRows[activeTrack]->flashClear();
-    lastThumbnailFeedPos[activeTrack] = 0;
+    trackRows[trackIndex]->flashClear();
+    lastThumbnailFeedPos[trackIndex] = 0;
 
     // Check if we should reset masterLoopLength
     bool anyTrackHasContent = false;
@@ -366,6 +380,46 @@ void MainComponent::clearActiveTrack()
         masterLoopLength = 0;
 
     updateTrackVisibility();
+}
+
+//==============================================================================
+static_assert (PedalConfig::NUM_BUTTONS <= AudioEngine::NUM_TRACKS,
+               "Each pedal button must map to a valid track index");
+
+bool MainComponent::pedalShouldDisambiguateTap (int trackIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return false;
+
+    auto state = audioEngine.getLoopEngine (trackIndex).getState();
+    return state == LoopState::Playing || state == LoopState::Overdubbing;
+}
+
+void MainComponent::onPedalTap (int trackIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return;
+
+    setActiveTrack (trackIndex);
+    handleMainButtonTap (trackIndex);
+}
+
+void MainComponent::onPedalHold (int trackIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return;
+
+    setActiveTrack (trackIndex);
+    clearTrack (trackIndex);
+}
+
+void MainComponent::onPedalDoubleTap (int trackIndex)
+{
+    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+        return;
+
+    setActiveTrack (trackIndex);
+    audioEngine.getLoopEngine (trackIndex).stop();
 }
 
 //==============================================================================
@@ -443,7 +497,7 @@ void MainComponent::timerCallback()
     noDeviceLabel .setVisible (!displayConnected);
     inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
-    measureLatencyButton.setVisible (displayConnected);
+    measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);
     measureLatencyButton.setEnabled (
         displayConnected
         && latencyMeasureStatus != static_cast<int> (LatencyMeasureStatus::Measuring));
@@ -497,109 +551,86 @@ void MainComponent::timerCallback()
 //==============================================================================
 void MainComponent::paint (juce::Graphics& g)
 {
-    // Dark navy background
-    g.fillAll (juce::Colour (0xff1a1a2e));
+    g.fillAll (miggy::theme::bgApp);
 }
 
 //==============================================================================
 void MainComponent::resized()
 {
-    const int w      = getWidth();
-    const int h      = getHeight();
-    const int margin = 12;
+    // NOTE: FlexBox items wrap Components, not other FlexBox objects -- each
+    // section below is its own FlexBox, laid out into a rectangle sliced off
+    // the whole window via removeFromTop/removeFromBottom, rather than nested
+    // inside a single outer FlexBox. This is the safe, unambiguous JUCE
+    // pattern for composing multiple flex regions in one resized().
+    auto bounds = getLocalBounds();
+    const bool iconOnly = bounds.getWidth() < 650; // fluid threshold, spec section 7
+    isNarrowWidth = iconOnly;
 
-    // ------------------------------------------------------------------
-    // Row heights
-    const int titleH   = 44;
-    const int deviceH  = 56;
-    const int bufferH  = 44;
-    const int controlH = 72;   // meter + knobs + main button + control buttons
-    const int glitchSz = 16;
-    const int trackH   = 90;   // height of each visible track row
-    const int btnSz    = 60;   // MainButton circle size
+    // ---- Top strip: wordmark + device/buffer readout + glitch LED ----
+    auto topStripBounds = bounds.removeFromTop (52).reduced (8, 4);
 
-    int y = margin;
+    juce::FlexBox topStrip;
+    topStrip.flexDirection = juce::FlexBox::Direction::row;
+    topStrip.alignItems = juce::FlexBox::AlignItems::center;
 
-    // ------------------------------------------------------------------
-    // Title (left-aligned) + glitch indicator (right)
-    titleLabel.setBounds (margin, y, w - margin * 2 - glitchSz - 8, titleH);
-    glitchIndicator.setBounds (w - margin - glitchSz, y + (titleH - glitchSz) / 2,
-                               glitchSz, glitchSz);
-    y += titleH + margin / 2;
+    topStrip.items.add (juce::FlexItem (titleLabel).withWidth (iconOnly ? 90.0f : 140.0f).withHeight (24.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+    topStrip.items.add (juce::FlexItem (deviceSelector).withFlex (1.0f, 1.0f, 200.0f).withHeight (44.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
+    topStrip.items.add (juce::FlexItem (bufferSizeSelector).withWidth (72.0f).withHeight (44.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
+    topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
-    // ------------------------------------------------------------------
-    // Device selectors -- full width
-    deviceSelector.setBounds (margin, y, w - margin * 2, deviceH);
-    y += deviceH + margin / 2;
+    measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);
+    topStrip.items.add (juce::FlexItem (measureLatencyButton).withWidth (iconOnly ? 0.0f : 64.0f).withHeight (22.0f));
 
-    // ------------------------------------------------------------------
-    // Buffer size selector (left third) + latency display (right)
-    const int bufferW  = (w - margin * 2) / 3;
-    const int measureW = 88;
-    const int latencyW = w - margin * 2 - bufferW - measureW - 16;
-    bufferSizeSelector.setBounds (margin, y, bufferW, bufferH);
-    latencyDisplay.setBounds (margin + bufferW + 8, y + (bufferH - 20) / 2, latencyW, 20);
-    measureLatencyButton.setBounds (w - margin - measureW,
-                                    y + (bufferH - 28) / 2,
-                                    measureW,
-                                    28);
-    y += bufferH + margin / 2;
+    topStrip.performLayout (topStripBounds.toFloat());
 
-    // ------------------------------------------------------------------
-    // Track rows stacked vertically (visible tracks only)
-    // MainButton is positioned to the left of the active track row
-    const int mainBtnX = margin;
-    const int trackX   = margin + btnSz + margin;
-    const int trackW   = w - trackX - margin;
+    // ---- Transport row: REC + input/monitor knobs + control buttons + latency ----
+    // Height budget: 80px so the 72px-tall GainKnobs (18px label + 18px textbox
+    // + ~28px rotary, per GainKnob::resized()) fit after the 8px vertical
+    // reduction below.
+    auto transportBounds = bounds.removeFromBottom (80).reduced (8, 4);
 
-    int trackAreaY = y;  // remember where tracks start for "no device" label
-    int activeTrackY = y;  // will be updated as we lay out visible tracks
+    juce::FlexBox transport;
+    transport.flexDirection = juce::FlexBox::Direction::row;
+    transport.alignItems = juce::FlexBox::AlignItems::center;
 
+    const float btnSize = (float) juce::jlimit (44, 60, getHeight() / 12);
+    transport.items.add (juce::FlexItem (*mainButton).withWidth (btnSize).withHeight (btnSize)
+                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+    transport.items.add (juce::FlexItem (inputMeter).withWidth (18.0f).withHeight (44.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
+    transport.items.add (juce::FlexItem (*inputGainKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (72.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 6, 0, 0)));
+    transport.items.add (juce::FlexItem (*monitorVolumeKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (72.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+    transport.items.add (juce::FlexItem (undoButton).withWidth (48.0f).withHeight (24.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
+    transport.items.add (juce::FlexItem (redoButton).withWidth (48.0f).withHeight (24.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
+    transport.items.add (juce::FlexItem (clearButton).withWidth (48.0f).withHeight (24.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
+    transport.items.add (juce::FlexItem (stopButton).withWidth (48.0f).withHeight (24.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+    transport.items.add (juce::FlexItem().withFlex (1.0f));
+    transport.items.add (juce::FlexItem (latencyDisplay).withWidth (iconOnly ? 90.0f : 140.0f).withHeight (28.0f));
+
+    transport.performLayout (transportBounds.toFloat());
+
+    // ---- 4 track lanes fill whatever's left (always visible, fluid height) ----
+    auto laneArea = bounds.reduced (8, 4);
+
+    juce::FlexBox lanes;
+    lanes.flexDirection = juce::FlexBox::Direction::column;
     for (int t = 0; t < NUM_TRACKS; ++t)
-    {
-        if (t == activeTrack)
-            activeTrackY = y;
+        lanes.items.add (juce::FlexItem (*trackRows[t]).withFlex (1.0f).withMinHeight (56.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 0, 6, 0)));
 
-        trackRows[t]->setBounds (trackX, y, trackW, trackH);
-        y += trackH + margin / 2;
-    }
+    lanes.performLayout (laneArea.toFloat());
 
-    // Position MainButton inline with active track row (vertically centered)
-    mainButton->setBounds (mainBtnX,
-                           activeTrackY + (trackH - btnSz) / 2,
-                           btnSz, btnSz);
-
-    // "No device" label -- centred in track area
-    noDeviceLabel.setBounds (trackX, trackAreaY, trackW, 40);
-    sampleRateNoticeLabel.setBounds (trackX, trackAreaY + 44, trackW, 30);
-
-    // ------------------------------------------------------------------
-    // Control bar at the bottom: [Meter] [InputGain] [Monitor] [UNDO] [REDO] [CLEAR] [STOP]
-    y = h - controlH - margin;
-
-    const int meterW    = 24;
-    const int knobW     = 72;
-    const int knobH     = controlH;
-    const int smallBtnW = 60;
-    const int smallBtnH = 28;
-
-    int cx = margin;
-
-    inputMeter.setBounds (cx, y, meterW, controlH);
-    cx += meterW + 8;
-
-    inputGainKnob->setBounds (cx, y, knobW, knobH);
-    cx += knobW + 8;
-
-    monitorVolumeKnob->setBounds (cx, y, knobW, knobH);
-    cx += knobW + 12;
-
-    // Small control buttons in two rows
-    int btnY1 = y + (controlH - smallBtnH * 2 - 4) / 2;
-    int btnY2 = btnY1 + smallBtnH + 4;
-
-    undoButton .setBounds (cx,                  btnY1, smallBtnW, smallBtnH);
-    redoButton .setBounds (cx + smallBtnW + 4,  btnY1, smallBtnW, smallBtnH);
-    clearButton.setBounds (cx,                  btnY2, smallBtnW, smallBtnH);
-    stopButton .setBounds (cx + smallBtnW + 4,  btnY2, smallBtnW, smallBtnH);
+    // "No device" / sample-rate notice overlay the lane area
+    noDeviceLabel.setBounds (laneArea.reduced (8).removeFromTop (laneArea.getHeight() / 2));
+    sampleRateNoticeLabel.setBounds (noDeviceLabel.getBounds().translated (0, 44).withHeight (30));
 }

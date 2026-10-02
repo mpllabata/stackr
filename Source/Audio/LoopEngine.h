@@ -54,7 +54,7 @@ public:
     // REAL-TIME SAFE: zero alloc, zero locks (except SpinLock try-acquire during undo)
     void processBlock (const float* input, float* const* outputChannelData,
                        int numOutputChannels, int numSamples,
-                       float inputGain, float monitorGain);
+                       float inputGain, float playbackGain, float monitorGain);
 
     //==========================================================================
     // --- State transitions (ALL called from message thread) ---
@@ -98,8 +98,8 @@ private:
     // could spin the wrap loop).
     void mixLoopSection (const float* input, float* const* outputChannelData,
                         int numOutputChannels, int numSamples,
-                        float inputGain, bool overdub,
-                        float* loopWrite, const float* loopData);
+                        float inputGain, float playbackGain, bool overdub,
+                        bool canWriteLoop, float* loopWrite, const float* loopData);
 
     // RT-safe: adds input*monitorGain onto every output channel. Identical
     // across all four LoopState cases in processBlock, so it's called once
@@ -146,7 +146,17 @@ private:
 
     StopBehavior stopBehavior = StopBehavior::ResetToStart;
 
+    // Click suppression (audio thread only): short fades at the loop seam when a
+    // recording closes, and a ramped overdub gain so punch-in/out never steps.
+    void applySeamFades();
+    void mixOverdubInput (float* dest, const float* src, int numSamples,
+                          float inputGain, float targetEnvelope);
+    LoopState lastProcessedState = LoopState::Empty;
+    int       declickSamples     = 240;
+    float     overdubEnvelope    = 0.0f;
+
     static constexpr double MAX_LOOP_MINUTES = 5.0;
+    static constexpr double DECLICK_MS       = 5.0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LoopEngine)
 };

@@ -1,4 +1,5 @@
 #include "GainKnob.h"
+#include "Theme.h"
 
 //==============================================================================
 GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
@@ -6,8 +7,8 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
 {
     // Label
     label.setText (labelText, juce::dontSendNotification);
-    label.setColour (juce::Label::textColourId, juce::Colour (0xffb0bec5));
-    label.setFont (juce::FontOptions (13.0f));
+    label.setColour (juce::Label::textColourId, miggy::theme::fgTertiary);
+    label.setFont (miggy::theme::labelFont(10.0f));
     label.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (label);
 
@@ -20,22 +21,32 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
     // Skew toward centre-feeling (linear is fine for Phase 1; skew in Phase 6)
     slider.setSkewFactorFromMidPoint (1.0);
 
-    // Dark rotary colours
-    slider.setColour (juce::Slider::rotarySliderFillColourId,    juce::Colour (0xff00e5ff));  // cyan fill
-    slider.setColour (juce::Slider::rotarySliderOutlineColourId, juce::Colour (0xff263238));  // dark track
-    slider.setColour (juce::Slider::thumbColourId,               juce::Colour (0xff00e5ff));  // cyan thumb
-    slider.setColour (juce::Slider::textBoxTextColourId,         juce::Colours::white);
-    slider.setColour (juce::Slider::textBoxBackgroundColourId,   juce::Colour (0xff0d0d1a));
-    slider.setColour (juce::Slider::textBoxOutlineColourId,      juce::Colour (0xff37374a));
+    // Textbox styling (rotary fill/outline are rendered by MiggyLookAndFeel, not via colour IDs)
+    slider.setColour (juce::Slider::textBoxTextColourId,       miggy::theme::fgPrimary);
+    slider.setColour (juce::Slider::textBoxBackgroundColourId, miggy::theme::bgApp);
+    slider.setColour (juce::Slider::textBoxOutlineColourId,    miggy::theme::lineHairline);
 
     slider.onValueChange = [this]
     {
         if (atomicTarget != nullptr)
             atomicTarget->store (static_cast<float> (slider.getValue()),
                                  std::memory_order_relaxed);
+
+        if (persistSettings != nullptr)
+            persistSettings->setValue (persistKey, slider.getValue());
     };
 
     addAndMakeVisible (slider);
+}
+
+//==============================================================================
+void GainKnob::persistTo (juce::PropertiesFile* settings, const juce::String& key)
+{
+    if (settings != nullptr && settings->containsKey (key))
+        slider.setValue (settings->getDoubleValue (key, slider.getValue()), juce::sendNotificationSync);
+
+    persistSettings = settings;
+    persistKey = key;
 }
 
 //==============================================================================

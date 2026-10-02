@@ -2,27 +2,26 @@
 
 //==============================================================================
 TrackRowComponent::TrackRowComponent (int idx)
-    : trackIndex (idx)
+    : trackIndex (idx), reelPlayhead (idx + 1)
 {
     // ------------------------------------------------------------------
-    // Track label: "1", "2", "3", "4"
-    trackLabel.setText (juce::String (trackIndex + 1), juce::dontSendNotification);
-    trackLabel.setColour (juce::Label::textColourId, juce::Colours::white);
-    trackLabel.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    trackLabel.setJustificationType (juce::Justification::centred);
-    addAndMakeVisible (trackLabel);
+    // Reel playhead: shows track number, state colour, and sweep progress
+    addAndMakeVisible (reelPlayhead);
 
     // ------------------------------------------------------------------
     // Waveform / loop track visualization
     addAndMakeVisible (loopTrack);
 
     // ------------------------------------------------------------------
-    // Volume slider: horizontal, range 0.0 - 1.5, step 0.01, default 1.0
-    volumeSlider.setSliderStyle (juce::Slider::LinearHorizontal);
-    volumeSlider.setRange (0.0, 1.5, 0.01);
+    // Volume fader: vertical, range 0.0 - 2.0 (+6 dB), step 0.01, default 1.0.
+    // Skewed so unity (loop plays back at the level it was recorded) sits at
+    // 75% of the travel, leaving headroom above it. Double-click resets to unity.
+    volumeSlider.setSliderStyle (juce::Slider::LinearVertical);
+    volumeSlider.setRange (0.0, 2.0, 0.01);
+    volumeSlider.setSkewFactor (std::log (0.75) / std::log (0.5));
+    volumeSlider.setDoubleClickReturnValue (true, 1.0);
     volumeSlider.setValue (1.0, juce::dontSendNotification);
     volumeSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
-    volumeSlider.setColour (juce::Slider::thumbColourId, juce::Colours::white);
     volumeSlider.onValueChange = [this]()
     {
         if (onVolumeChanged)
@@ -51,8 +50,7 @@ TrackRowComponent::TrackRowComponent (int idx)
     // ------------------------------------------------------------------
     // Multiplier button: cycles 1x -> 2x -> 4x -> 1x
     multiplierButton.setClickingTogglesState (false);
-    multiplierButton.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff2a2a3e));
-    multiplierButton.setColour (juce::TextButton::textColourOffId, juce::Colours::white);
+    multiplierButton.setColour (juce::TextButton::textColourOffId, miggy::theme::fgSecondary);
     multiplierButton.onClick = [this]()
     {
         if (currentMultiplier == 1)
@@ -78,76 +76,77 @@ void TrackRowComponent::paint (juce::Graphics& g)
 {
     auto bounds = getLocalBounds();
 
-    // Background fill
-    juce::Colour bgColour = isActive ? juce::Colour (0xff22223a)
-                                     : juce::Colour (0xff1a1a2e);
-    g.fillAll (bgColour);
+    g.setColour (miggy::theme::bgLane.interpolatedWith (miggy::theme::bgLaneElevated, selectAlpha));
+    g.fillAll();
 
-    // Border
-    if (isActive)
-    {
-        // Bright cyan/blue glow border (2px) for active track
-        g.setColour (juce::Colour (0xff00d4ff));
-        g.drawRect (bounds, 2);
-    }
-    else
-    {
-        // Subtle dark border (1px) for inactive tracks
-        g.setColour (juce::Colour (0xff444466));
-        g.drawRect (bounds, 1);
-    }
+    g.setColour (miggy::theme::lineHairline.interpolatedWith (miggy::theme::lineActiveGlow, selectAlpha));
+    g.drawRect (bounds, selectAlpha > 0.5f ? 2 : 1);
 }
 
 //==============================================================================
 void TrackRowComponent::resized()
 {
-    auto bounds = getLocalBounds().reduced (2);  // inset by border width
+    auto bounds = getLocalBounds().reduced (2);
+    const int h = bounds.getHeight();
 
-    const int labelW      = 30;
-    const int muteW       = 30;
-    const int soloW       = 30;
-    const int volumeW     = 100;
-    const int multiplierW = multiplierButton.isVisible() ? 44 : 0;
-    const int margin      = 4;
+    // Fluid sizing: reel/fader/toggle sizes scale with lane height (itself
+    // fluid via MainComponent's FlexBox), clamped so they never shrink below
+    // a stage-readability floor or grow past what looks proportionate.
+    const int reelSize   = juce::jlimit (26, 44, h - 8);
+    const int toggleSize = juce::jlimit (18, 26, h / 3);
+    const int faderW     = juce::jlimit (14, 22, h / 4);
+    const bool iconOnly  = bounds.getWidth() < 420; // fluid threshold, spec section 7
 
-    int x = bounds.getX();
-    int y = bounds.getY();
-    int h = bounds.getHeight();
+    juce::FlexBox fb;
+    fb.flexDirection = juce::FlexBox::Direction::row;
+    fb.alignItems = juce::FlexBox::AlignItems::center;
+    fb.justifyContent = juce::FlexBox::JustifyContent::flexStart;
 
-    // Track label (left)
-    trackLabel.setBounds (x, y, labelW, h);
-    x += labelW + margin;
+    fb.items.add (juce::FlexItem (reelPlayhead).withWidth ((float) reelSize).withHeight ((float) reelSize)
+                      .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
-    // Waveform / loop track (takes majority of width)
-    int rightSideW = muteW + margin + soloW + margin + volumeW + margin + multiplierW
-                     + (multiplierW > 0 ? margin : 0);
-    int loopW = bounds.getWidth() - labelW - margin - rightSideW;
-    if (loopW < 40) loopW = 40;
-    loopTrack.setBounds (x, y, loopW, h);
-    x += loopW + margin;
+    fb.items.add (juce::FlexItem (loopTrack).withFlex (1.0f).withHeight ((float) h)
+                      .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
-    // Volume slider
-    volumeSlider.setBounds (x, y, volumeW, h);
-    x += volumeW + margin;
+    fb.items.add (juce::FlexItem (volumeSlider).withWidth ((float) faderW).withHeight ((float) h)
+                      .withMargin (juce::FlexItem::Margin (0, 6, 0, 0)));
 
-    // Mute button
-    muteButton.setBounds (x, y + (h - 30) / 2, muteW, 30);
-    x += muteW + margin;
+    fb.items.add (juce::FlexItem (muteButton).withWidth ((float) toggleSize).withHeight ((float) toggleSize)
+                      .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
+    fb.items.add (juce::FlexItem (soloButton).withWidth ((float) toggleSize).withHeight ((float) toggleSize));
 
-    // Solo button
-    soloButton.setBounds (x, y + (h - 30) / 2, soloW, 30);
-    x += soloW + margin;
+    if (multiplierButton.isVisible())
+    {
+        const int multW = iconOnly ? 28 : 40;
+        fb.items.add (juce::FlexItem (multiplierButton).withWidth ((float) multW).withHeight ((float) toggleSize)
+                          .withMargin (juce::FlexItem::Margin (0, 0, 0, 4)));
+    }
 
-    // Multiplier button (only when visible)
-    if (multiplierButton.isVisible() && multiplierW > 0)
-        multiplierButton.setBounds (x, y + (h - 24) / 2, multiplierW, 24);
+    fb.performLayout (bounds.toFloat());
 }
 
 //==============================================================================
 void TrackRowComponent::setActive (bool active)
 {
+    if (active == isActive)
+        return;
+
     isActive = active;
-    repaint();
+    const float start = selectAlpha;
+    const float target = active ? 1.0f : 0.0f;
+
+    selectGlideAnimator = juce::ValueAnimatorBuilder{}
+        .withEasing (juce::Easings::createEaseOut())
+        .withDurationMs (120.0)
+        .withValueChangedCallback ([this, start, target] (float t)
+        {
+            selectAlpha = start + (target - start) * t;
+            repaint();
+        })
+        .build();
+
+    selectAnimatorUpdater.addAnimator (selectGlideAnimator);
+    selectGlideAnimator.start();
 }
 
 void TrackRowComponent::setMuted (bool muted)
@@ -182,6 +181,7 @@ void TrackRowComponent::updateLoopState (LoopState state, float progress,
                                          double nowMs)
 {
     loopTrack.updateState (state, progress, undoAvail, redoAvail, nowMs);
+    reelPlayhead.setState (state, progress);
 }
 
 void TrackRowComponent::startThumbnailRecording (double sampleRate)

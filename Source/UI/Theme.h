@@ -1,0 +1,103 @@
+#pragma once
+#include "../Audio/LoopEngine.h"
+#include <juce_graphics/juce_graphics.h>
+
+namespace miggy::theme
+{
+
+//==============================================================================
+// Colour tokens -- "Tape Deck" design system. Single source of truth.
+// No hard-coded colours in components after this.
+//==============================================================================
+
+// Surfaces
+static const juce::Colour bgApp          = juce::Colour (0xFF14100D);  ///< Window background
+static const juce::Colour bgLane         = juce::Colour (0xFF1C1712);  ///< Track lane surface
+static const juce::Colour bgLaneElevated = juce::Colour (0xFF241D16);  ///< Active/selected lane
+
+// Lines / separators
+static const juce::Colour lineHairline = juce::Colour (0xFF2A2119);  ///< Lane borders, dividers
+static const juce::Colour lineBorder   = juce::Colour (0xFF2A2119);  ///< Panel / window borders
+static const juce::Colour lineActiveGlow = juce::Colour (0xFF332920); ///< Active lane inset border
+
+// Neutral chrome (text / icons)
+static const juce::Colour fgPrimary       = juce::Colour (0xFFE8DDC9);  ///< Wordmark, key labels
+static const juce::Colour fgSecondary     = juce::Colour (0xFF9A8F7A);  ///< Secondary labels
+static const juce::Colour fgTertiary      = juce::Colour (0xFF6B5F4E);  ///< Meta (units, hints)
+static const juce::Colour fgDisabled      = juce::Colour (0xFF4A4038);  ///< Empty-track number, inactive
+static const juce::Colour fgKnobIndicator = juce::Colour (0xFFCFC3AC);  ///< Fader/knob pointers
+
+// State colours
+static const juce::Colour stateRec      = juce::Colour (0xFFD4674A);  ///< Recording (rust/oxide)
+static const juce::Colour statePlay     = juce::Colour (0xFFE0A349);  ///< Playing (warm amber)
+static const juce::Colour stateOverdub  = juce::Colour (0xFFC98A34);  ///< Overdubbing (deeper amber)
+static const juce::Colour stateArmed    = juce::Colour (0xFFE0C23F);  ///< Armed (brass yellow)
+static const juce::Colour stateStopped  = juce::Colour (0xFF6B5F4E);  ///< Stopped (muted warm grey)
+static const juce::Colour stateEmpty    = juce::Colour (0xFF4A4038);  ///< Empty (dim oxide-brown)
+
+//==============================================================================
+// Spacing & corner radii
+//==============================================================================
+
+static constexpr int space4  = 4;
+static constexpr int space8  = 8;
+static constexpr int space12 = 12;
+static constexpr int space16 = 16;
+static constexpr int space22 = 22;
+
+static constexpr int radius4  = 4;   ///< Chips / meter corners
+static constexpr int radius8  = 8;   ///< Lane corners
+static constexpr int radius12 = 12;  ///< Panel / window corners
+
+//==============================================================================
+// Helpers
+//==============================================================================
+
+/** Map a loop state to its canonical colour token. */
+inline juce::Colour stateColour (LoopState state)
+{
+    switch (state)
+    {
+        case LoopState::Empty:       return stateEmpty;
+        case LoopState::Recording:   return stateRec;
+        case LoopState::Playing:     return statePlay;
+        case LoopState::Overdubbing: return stateOverdub;
+        case LoopState::Stopped:     return stateStopped;
+    }
+    return stateEmpty; // default fallback
+}
+
+/** Display face: macOS system serif ("New York") -- wordmark, track numbers,
+    section labels. Zero font-embedding/licensing overhead (system font). */
+inline juce::Font displayFont (float pt, bool bold = false)
+{
+    return juce::Font (juce::FontOptions()
+                           .withName ("New York")
+                           .withPointHeight (pt)
+                           .withStyle (bold ? "Bold" : "Regular"));
+}
+
+/** Secondary/body face: native system grotesk (SF Pro), for dense/secondary text. */
+inline juce::Font labelFont (float pt, bool bold = false)
+{
+    return juce::Font (juce::FontOptions()
+                           .withPointHeight (pt)
+                           .withStyle (bold ? "Bold" : "Regular"));
+}
+
+/** Tabular/monospaced numerals for live values (latency/tape-counter readout).
+    Digits must not jitter when values change. */
+inline juce::Font numericFont (float pt)
+{
+    return juce::Font (juce::FontOptions()
+                           .withName (juce::Font::getDefaultMonospacedFontName())
+                           .withPointHeight (pt));
+}
+
+/** Interpolate between two colours (used by state-crossfade animation). */
+inline juce::Colour interpolate (juce::Colour c1, juce::Colour c2, float alpha)
+{
+    return c1.interpolatedWith (c2, alpha);
+}
+
+} // namespace miggy::theme

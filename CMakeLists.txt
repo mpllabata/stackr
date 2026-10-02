@@ -9,14 +9,14 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")
 add_subdirectory(external/JUCE)
 
 juce_add_gui_app(MiggyLoops
-    PRODUCT_NAME                "Miggy Loops"
+    PRODUCT_NAME                "Stackr"
     BUNDLE_ID                   "com.miggyloops.app"
     COMPANY_NAME                "Miggy"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT  "Miggy Loops needs audio input access to record from your guitar interface."
+    MICROPHONE_PERMISSION_TEXT  "Stackr needs audio input access to record from your guitar interface."
     HARDENED_RUNTIME_ENABLED    TRUE
     HARDENED_RUNTIME_OPTIONS    "com.apple.security.device.audio-input;com.apple.security.cs.disable-library-validation;com.apple.security.cs.allow-unsigned-executable-memory"
-    NEEDS_MIDI_INPUT            FALSE
+    NEEDS_MIDI_INPUT            TRUE
     NEEDS_MIDI_OUTPUT           FALSE
 )
 
@@ -34,16 +34,22 @@ target_sources(MiggyLoops PRIVATE
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/LoopEngine.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+    Source/Midi/PedalMidiParser.cpp
+    Source/Midi/MidiPedalController.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
     Source/UI/InputMeterComponent.cpp
     Source/UI/LoopTrackComponent.cpp
     Source/UI/MainButton.cpp
+    Source/UI/MiggyLookAndFeel.cpp
+    Source/UI/ReelPlayhead.cpp
     Source/UI/TrackRowComponent.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
+    juce::juce_animation
     juce::juce_audio_basics
     juce::juce_audio_devices
     juce::juce_audio_formats
@@ -84,3 +90,13 @@ target_compile_options(LoopEngineTests PRIVATE -UNDEBUG)
 target_include_directories(LoopEngineTests PRIVATE Source/Audio)
 target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
+
+add_executable(MidiPedalTests
+    Tests/MidiPedalTests.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+    Source/Midi/PedalMidiParser.cpp
+)
+target_compile_options(MidiPedalTests PRIVATE -UNDEBUG)
+target_include_directories(MidiPedalTests PRIVATE Source/Midi)
+target_link_libraries(MidiPedalTests PRIVATE juce::juce_core juce::juce_audio_basics)
+add_test(NAME MidiPedalTests COMMAND MidiPedalTests)

@@ -1,4 +1,5 @@
 #include "LoopTrackComponent.h"
+#include "Theme.h"
 
 //==============================================================================
 LoopTrackComponent::LoopTrackComponent()
@@ -127,19 +128,14 @@ float LoopTrackComponent::getLayerOpacity (int layerIndex) const
 //==============================================================================
 juce::Colour LoopTrackComponent::getStateColour() const
 {
-    switch (currentState)
-    {
-        case LoopState::Recording:   return juce::Colour (0xffff3333);
-        case LoopState::Playing:     return juce::Colour (0xff33cc33);
-        case LoopState::Overdubbing: return juce::Colour (0xffffaa00);
-        case LoopState::Stopped:     return juce::Colour (0xff666666);
-        case LoopState::Empty:
-        default:                     return juce::Colour (0xff333333);
-    }
+    return miggy::theme::stateColour (currentState);
 }
 
 juce::Colour LoopTrackComponent::getStateBorderColour() const
 {
+    // Same colour as getStateColour() -- no alpha/darkness variation in the
+    // existing logic, so preserve that shape exactly (re-sourced from Theme
+    // via getStateColour(), not a separate literal).
     return getStateColour();
 }
 
@@ -149,7 +145,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
     auto bounds = getLocalBounds();
 
     // 1. Background
-    g.setColour (juce::Colour (0xff1a1a2e));
+    g.setColour (miggy::theme::bgLane);
     g.fillRect (bounds);
 
     // 2. State color border (2px)
@@ -169,7 +165,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
         for (int i = 0; i < (int) layerThumbnails.size(); ++i)
         {
             float opacity = getLayerOpacity (i);
-            g.setColour (juce::Colours::white.withAlpha (opacity));
+            g.setColour (miggy::theme::stateColour (currentState).withAlpha (opacity));
 
             double duration = thumbnailSampleRate > 0.0
                 ? static_cast<double> (thumbnailLoopLength) / thumbnailSampleRate
@@ -190,7 +186,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
         const int barH = 8;
         juce::Rectangle<int> barArea (bounds.getX(), bounds.getBottom() - barH,
                                       bounds.getWidth(), barH);
-        g.setColour (juce::Colour (0xff333333));
+        g.setColour (miggy::theme::lineHairline);
         g.fillRect (barArea);
 
         if (progressFraction > 0.0f)
@@ -204,14 +200,14 @@ void LoopTrackComponent::paint (juce::Graphics& g)
     // 5. Recording pulse overlay
     if (currentState == LoopState::Recording)
     {
-        g.setColour (juce::Colour (0xffff0000).withAlpha (pulseAlpha));
+        g.setColour (getStateColour().withAlpha (pulseAlpha));
         g.fillRect (bounds);
     }
 
     // 6. Clear flash
     if (isFlashing)
     {
-        g.setColour (juce::Colours::white.withAlpha (0.6f));
+        g.setColour (miggy::theme::fgPrimary.withAlpha (0.6f));
         g.fillRect (bounds);
     }
 
@@ -231,7 +227,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
         if (stateText.isNotEmpty())
         {
             g.setColour (getStateColour());
-            g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+            g.setFont (miggy::theme::labelFont (12.0f, true));
             g.drawText (stateText,
                         bounds.getRight() - 90, bounds.getY() + 4,
                         86, 16,
@@ -243,8 +239,8 @@ void LoopTrackComponent::paint (juce::Graphics& g)
     // 8. Layer count badge (top-left, shown when 2 layers present)
     if ((int) layerThumbnails.size() >= 2)
     {
-        g.setColour (juce::Colours::white.withAlpha (LAYER_OPACITY_OVERDUB));
-        g.setFont (juce::FontOptions (12.0f, juce::Font::bold));
+        g.setColour (miggy::theme::fgPrimary.withAlpha (LAYER_OPACITY_OVERDUB));
+        g.setFont (miggy::theme::labelFont (12.0f, true));
         g.drawText ("x2",
                     bounds.getX() + 6, bounds.getY() + 4,
                     30, 16,

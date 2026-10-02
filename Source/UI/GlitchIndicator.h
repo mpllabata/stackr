@@ -1,6 +1,7 @@
 #pragma once
 
 #include <juce_gui_basics/juce_gui_basics.h>
+#include "Theme.h"
 
 //==============================================================================
 /**
@@ -43,18 +44,16 @@ public:
 
         if (flashing)
         {
-            // Bright red with glow effect
-            g.setColour (juce::Colour (0xffff5252).withAlpha (0.3f));
+            g.setColour (miggy::theme::stateRec.withAlpha (0.3f));
             g.fillEllipse (bounds.expanded (3.0f));
-            g.setColour (juce::Colour (0xffff5252));
+            g.setColour (miggy::theme::stateRec);
             g.fillEllipse (bounds);
         }
         else
         {
-            // Dim dark circle (inactive state)
-            g.setColour (juce::Colour (0xff263238));
+            g.setColour (miggy::theme::bgLane);
             g.fillEllipse (bounds);
-            g.setColour (juce::Colour (0xff37474f));
+            g.setColour (miggy::theme::lineHairline);
             g.drawEllipse (bounds.reduced (0.5f), 1.0f);
         }
     }

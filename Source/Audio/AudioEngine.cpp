@@ -49,6 +49,7 @@ AudioEngine::AudioEngine()
     options.folderName       = "MiggyLoops";
     options.filenameSuffix   = ".settings";
     options.osxLibrarySubFolder = "Application Support";
+    options.millisecondsBeforeSaving = 500; // GainKnob values persist via setValue()
     appProperties.setStorageParameters (options);
 
     // Create 4 LoopEngine instances, each bound to its own TrackState
@@ -221,7 +222,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
             monitorDone = true;
 
         loopEngines[t]->processBlock (input, outBufs, numOutputChannels,
-                                      numSamples, inputGainValue * vol, thisMonitorGain);
+                                      numSamples, inputGainValue, vol, thisMonitorGain);
     }
 
     // If NO track contributed (all muted, no solo), add input monitoring manually

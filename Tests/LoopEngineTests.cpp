@@ -33,6 +33,17 @@ struct StereoOutput
     std::vector<float> left, right;
     float* ptrs[2];
 };
+
+// Overdub input is ramped in over DECLICK_MS (5 ms = 240 samples @ 48k) on
+// punch-in. Tests that check exact overdub sums first settle the ramp by
+// running one declick period of silence through the engine (240 is a multiple
+// of the 4-sample test loops, so the play position returns to 0).
+void settleOverdubRamp (LoopEngine& engine)
+{
+    std::vector<float> silence (240, 0.0f);
+    StereoOutput scratch (240);
+    engine.processBlock (silence.data(), scratch.ptrs, 2, 240, 1.0f, 1.0f, 0.0f);
+}
 }
 
 int main()
@@ -46,7 +57,7 @@ int main()
 
         std::vector<float> input = { 0.1f, 0.2f, 0.3f, 0.4f };
         StereoOutput out (4);
-        engine.processBlock (input.data(), out.ptrs, 2, 4, /*inputGain*/1.0f, /*monitorGain*/0.0f);
+        engine.processBlock (input.data(), out.ptrs, 2, 4, /*inputGain*/1.0f, /*playbackGain*/1.0f, /*monitorGain*/0.0f);
 
         // Recording writes into loopBuf but does not touch output (monitorGain 0).
         for (int i = 0; i < 4; ++i)
@@ -60,7 +71,7 @@ int main()
         assert (engine.getLoopLengthSamples() == 4);
 
         StereoOutput playOut (4);
-        engine.processBlock (nullptr, playOut.ptrs, 2, 4, 1.0f, 0.0f);
+        engine.processBlock (nullptr, playOut.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
         for (int i = 0; i < 4; ++i)
         {
             assert (nearlyEqual (playOut.left[(size_t) i], input[(size_t) i]));
@@ -77,12 +88,12 @@ int main()
 
         std::vector<float> input = { 1.0f, 2.0f, 3.0f, 4.0f };
         StereoOutput recOut (4);
-        engine.processBlock (input.data(), recOut.ptrs, 2, 4, 1.0f, 0.0f);
+        engine.processBlock (input.data(), recOut.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
         engine.stopRecordingAndPlay();
 
         // Ask for 6 samples from a 4-sample loop: expect [1,2,3,4,1,2], playbackPos ends at 2.
         StereoOutput out (6);
-        engine.processBlock (nullptr, out.ptrs, 2, 6, 1.0f, 0.0f);
+        engine.processBlock (nullptr, out.ptrs, 2, 6, 1.0f, /*playbackGain*/1.0f, 0.0f);
         const float expected[6] = { 1.0f, 2.0f, 3.0f, 4.0f, 1.0f, 2.0f };
         for (int i = 0; i < 6; ++i)
             assert (nearlyEqual (out.left[(size_t) i], expected[(size_t) i]));
@@ -98,15 +109,16 @@ int main()
 
         std::vector<float> base = { 1.0f, 1.0f, 1.0f, 1.0f };
         StereoOutput recOut (4);
-        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, 0.0f);
+        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
         engine.stopRecordingAndPlay();
 
         engine.startOverdub();
+        settleOverdubRamp (engine);
         assert (engine.getState() == LoopState::Overdubbing);
 
         std::vector<float> overdub = { 0.5f, -0.5f, 1.0f, 2.0f };
         StereoOutput out (4);
-        engine.processBlock (overdub.data(), out.ptrs, 2, 4, /*inputGain*/0.5f, 0.0f);
+        engine.processBlock (overdub.data(), out.ptrs, 2, 4, /*inputGain*/0.5f, /*playbackGain*/1.0f, 0.0f);
 
         const float expected[4] = { 1.25f, 0.75f, 1.5f, 2.0f }; // base[i] + overdub[i]*0.5
         for (int i = 0; i < 4; ++i)
@@ -127,15 +139,16 @@ int main()
 
         std::vector<float> base = { 10.0f, 20.0f, 30.0f, 40.0f };
         StereoOutput recOut (4);
-        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, 0.0f);
+        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
         engine.stopRecordingAndPlay();
         engine.startOverdub();
+        settleOverdubRamp (engine);
 
         // 5 input samples over a 4-sample loop: chunk1 = indices 0..3, chunk2 wraps
         // to index 0 for the 5th sample -- index 0 gets input[0] AND input[4].
         std::vector<float> overdub = { 1.0f, 2.0f, 3.0f, 4.0f, 100.0f };
         StereoOutput out (5);
-        engine.processBlock (overdub.data(), out.ptrs, 2, 5, /*inputGain*/1.0f, 0.0f);
+        engine.processBlock (overdub.data(), out.ptrs, 2, 5, /*inputGain*/1.0f, /*playbackGain*/1.0f, 0.0f);
 
         assert (nearlyEqual (engine.getLoopBuffer().getSample (0, 0), 10.0f + 1.0f + 100.0f));
         assert (nearlyEqual (engine.getLoopBuffer().getSample (0, 1), 20.0f + 2.0f));
@@ -168,7 +181,7 @@ int main()
 
             StereoOutput out (2);
             out.fill (0.1f); // non-zero, to prove monitor mix ADDS rather than overwrites
-            engine.processBlock (input.data(), out.ptrs, 2, 2, /*inputGain*/1.0f, /*monitorGain*/2.0f);
+            engine.processBlock (input.data(), out.ptrs, 2, 2, /*inputGain*/1.0f, /*playbackGain*/1.0f, /*monitorGain*/2.0f);
             return out.left[0];
         };
 
@@ -182,7 +195,7 @@ int main()
             e.startRecording();
             std::vector<float> zero (4, 0.0f);
             StereoOutput dummy (4);
-            e.processBlock (zero.data(), dummy.ptrs, 2, 4, 1.0f, 0.0f);
+            e.processBlock (zero.data(), dummy.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
             e.stopRecordingAndPlay();
         }), monitorOnlyExpected)); // Playing -- loop content is silent (recorded zeros)
 
@@ -196,9 +209,10 @@ int main()
             e.startRecording();
             std::vector<float> zero (4, 0.0f);
             StereoOutput dummy (4);
-            e.processBlock (zero.data(), dummy.ptrs, 2, 4, 1.0f, 0.0f);
+            e.processBlock (zero.data(), dummy.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
             e.stopRecordingAndPlay();
             e.startOverdub();
+            settleOverdubRamp (e);
         }), overdubExpected)); // Overdubbing
     }
 
@@ -212,16 +226,17 @@ int main()
 
         std::vector<float> base = { 5.0f, 6.0f, 7.0f, 8.0f };
         StereoOutput recOut (4);
-        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, 0.0f);
+        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
         engine.stopRecordingAndPlay();
 
         assert (engine.getLayerSnapshots().size() == 1);
         assert (nearlyEqual (engine.getLayerSnapshots()[0].getSample (0, 0), 5.0f));
 
         engine.startOverdub();
+        settleOverdubRamp (engine);
         std::vector<float> overdub = { 1.0f, 1.0f, 1.0f, 1.0f };
         StereoOutput odOut (4);
-        engine.processBlock (overdub.data(), odOut.ptrs, 2, 4, 1.0f, 0.0f);
+        engine.processBlock (overdub.data(), odOut.ptrs, 2, 4, 1.0f, /*playbackGain*/1.0f, 0.0f);
         engine.stopOverdub();
 
         assert (engine.getLayerSnapshots().size() == 2);
@@ -235,6 +250,124 @@ int main()
         engine.redoOverdub();
         assert (engine.getLayerSnapshots().size() == 2);
         assert (nearlyEqual (engine.getLayerSnapshots()[1].getSample (0, 0), 6.0f));
+    }
+
+    // ---- Playback gain scales playback output only -- never what is recorded
+    // or overdubbed into the loop. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+
+        const int N = 1000;
+        std::vector<float> base ((size_t) N, 0.5f);
+        StereoOutput recOut (N);
+        // playbackGain 0 while recording: must not affect the recorded content.
+        engine.processBlock (base.data(), recOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+        for (int i : { 300, 500, 700 })
+            assert (nearlyEqual (engine.getLoopBuffer().getSample (0, i), 0.5f));
+
+        StereoOutput out (N);
+        engine.processBlock (nullptr, out.ptrs, 2, N, 1.0f, /*playbackGain*/0.5f, 0.0f);
+        assert (nearlyEqual (out.left[500], 0.25f));
+        assert (nearlyEqual (out.right[500], 0.25f));
+        // Loop content itself is untouched by playback gain.
+        assert (nearlyEqual (engine.getLoopBuffer().getSample (0, 500), 0.5f));
+
+        StereoOutput zeroOut (N);
+        engine.processBlock (nullptr, zeroOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.0f, 0.0f);
+        assert (nearlyEqual (zeroOut.left[500], 0.0f));
+
+        // Overdub: input is written at inputGain (not playbackGain); output is scaled.
+        engine.startOverdub();
+        settleOverdubRamp (engine); // 240 samples; position advances, wrap-safe below
+        std::vector<float> od ((size_t) N, 0.0f);
+        StereoOutput odOut (N);
+        engine.processBlock (od.data(), odOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.5f, 0.0f);
+        assert (nearlyEqual (odOut.left[500], 0.25f));
+    }
+
+    // ---- Seam fades: closing a recording fades the loop head/tail so the
+    // wrap point has no discontinuity. A ramp that jumps 1.0 at the seam is
+    // the worst case without fades. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+
+        const int N = 2000;
+        std::vector<float> ramp ((size_t) N);
+        for (int i = 0; i < N; ++i)
+            ramp[(size_t) i] = -0.5f + static_cast<float> (i) / static_cast<float> (N - 1);
+
+        StereoOutput recOut (N);
+        engine.processBlock (ramp.data(), recOut.ptrs, 2, N, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+
+        // Fades are applied on the first playback block.
+        const int total = 3 * N;
+        std::vector<float> played;
+        for (int block = 0; block < total / 100; ++block)
+        {
+            StereoOutput out (100);
+            engine.processBlock (nullptr, out.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+            played.insert (played.end(), out.left.begin(), out.left.end());
+        }
+
+        const auto& buf = engine.getLoopBuffer();
+        assert (nearlyEqual (buf.getSample (0, 0), 0.0f));
+        assert (nearlyEqual (buf.getSample (0, N - 1), 0.0f));
+        // Middle (outside the 5 ms = 240 sample fade zones) is untouched.
+        assert (nearlyEqual (buf.getSample (0, 1000), ramp[1000]));
+
+        float maxJump = 0.0f;
+        for (size_t i = 1; i < played.size(); ++i)
+            maxJump = std::max (maxJump, std::fabs (played[i] - played[i - 1]));
+        assert (maxJump < 0.02f); // would be ~1.0 at each wrap without fades
+    }
+
+    // ---- Overdub punch ramps: input ramps in over ~5 ms on punch-in and out
+    // on punch-out instead of stepping. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+
+        const int N = 1000;
+        std::vector<float> silence ((size_t) N, 0.0f);
+        StereoOutput recOut (N);
+        engine.processBlock (silence.data(), recOut.ptrs, 2, N, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+
+        // One Playing block so the recording-close bookkeeping is done, pos back at 0.
+        StereoOutput playOut (N);
+        engine.processBlock (nullptr, playOut.ptrs, 2, N, 1.0f, 1.0f, 0.0f);
+
+        engine.startOverdub();
+        std::vector<float> ones ((size_t) N, 1.0f);
+        StereoOutput odOut (N);
+        engine.processBlock (ones.data(), odOut.ptrs, 2, N, 1.0f, 1.0f, 0.0f);
+
+        const auto& buf = engine.getLoopBuffer();
+        assert (buf.getSample (0, 0) > 0.0f && buf.getSample (0, 0) < 0.01f);   // starts near 0, no step
+        assert (nearlyEqual (buf.getSample (0, 119), 0.5f, 1e-4f));            // linear ramp
+        assert (nearlyEqual (buf.getSample (0, 239), 1.0f, 1e-4f));            // full level after 5 ms
+        assert (nearlyEqual (buf.getSample (0, 500), 1.0f, 1e-4f));
+
+        // Punch-out: stop overdub, keep feeding input. The envelope ramps 1 -> 0
+        // over the same samples the punch-in ramped up, so the sum is exactly 1.0
+        // for the ramp region and nothing more is added afterwards.
+        engine.stopOverdub();
+        assert (engine.getState() == LoopState::Playing);
+        StereoOutput outOut (N);
+        engine.processBlock (ones.data(), outOut.ptrs, 2, N, 1.0f, 1.0f, 0.0f);
+        assert (nearlyEqual (buf.getSample (0, 0), 1.0f, 1e-4f));
+        assert (nearlyEqual (buf.getSample (0, 100), 1.0f, 1e-4f));
+        assert (nearlyEqual (buf.getSample (0, 500), 1.0f, 1e-4f)); // no further input after the ramp
     }
 
     std::printf ("LoopEngineTests: all checks passed\n");
