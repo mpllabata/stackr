@@ -55,6 +55,7 @@ public:
         Expose the AudioDeviceManager so the UI can embed JUCE device selectors.
     */
     juce::AudioDeviceManager& getDeviceManager() { return deviceManager; }
+    juce::PropertiesFile* getUserSettings() { return appProperties.getUserSettings(); }
 
     /**
         Expose the atomic state struct for UI polling (e.g. from a Timer).

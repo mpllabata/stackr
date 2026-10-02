@@ -126,7 +126,7 @@ private:
     /** Brief status notice for safety resets. */
     juce::Label sampleRateNoticeLabel;
 
-    /** Title label: "Miggy Loops". */
+    /** Title label: "Stackr". */
     juce::Label titleLabel;
 
     //==========================================================================

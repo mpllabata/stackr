@@ -10,7 +10,7 @@ MainComponent::MainComponent()
 
     // ------------------------------------------------------------------
     // Title label
-    titleLabel.setText ("MIGGY LOOPS", juce::dontSendNotification);
+    titleLabel.setText ("STACKR", juce::dontSendNotification);
     titleLabel.setColour (juce::Label::textColourId, miggy::theme::fgPrimary);
     titleLabel.setFont (miggy::theme::displayFont (15.0f, true));
     titleLabel.setJustificationType (juce::Justification::centredLeft);
@@ -31,6 +31,8 @@ MainComponent::MainComponent()
                                                    &audioEngine.getAudioState().inputGain);
     monitorVolumeKnob = std::make_unique<GainKnob> ("Monitor",
                                                      &audioEngine.getAudioState().monitorGain);
+    inputGainKnob->persistTo (audioEngine.getUserSettings(), "inputGain");
+    monitorVolumeKnob->persistTo (audioEngine.getUserSettings(), "monitorGain");
     addAndMakeVisible (*inputGainKnob);
     addAndMakeVisible (*monitorVolumeKnob);
 
@@ -277,7 +279,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         if (kc == juce::KeyPress::leftKey)
             vol = std::max (0.0f, vol - step);
         else
-            vol = std::min (1.5f, vol + step);
+            vol = std::min (2.0f, vol + step);
         ts.volume.store (vol, std::memory_order_relaxed);
         trackRows[activeTrack]->setVolume (vol);
         return true;

@@ -9,11 +9,11 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0")
 add_subdirectory(external/JUCE)
 
 juce_add_gui_app(MiggyLoops
-    PRODUCT_NAME                "Miggy Loops"
+    PRODUCT_NAME                "Stackr"
     BUNDLE_ID                   "com.miggyloops.app"
     COMPANY_NAME                "Miggy"
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT  "Miggy Loops needs audio input access to record from your guitar interface."
+    MICROPHONE_PERMISSION_TEXT  "Stackr needs audio input access to record from your guitar interface."
     HARDENED_RUNTIME_ENABLED    TRUE
     HARDENED_RUNTIME_OPTIONS    "com.apple.security.device.audio-input;com.apple.security.cs.disable-library-validation;com.apple.security.cs.allow-unsigned-executable-memory"
     NEEDS_MIDI_INPUT            TRUE

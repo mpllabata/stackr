@@ -13,9 +13,13 @@ TrackRowComponent::TrackRowComponent (int idx)
     addAndMakeVisible (loopTrack);
 
     // ------------------------------------------------------------------
-    // Volume fader: vertical, range 0.0 - 1.5, step 0.01, default 1.0
+    // Volume fader: vertical, range 0.0 - 2.0 (+6 dB), step 0.01, default 1.0.
+    // Skewed so unity (loop plays back at the level it was recorded) sits at
+    // 75% of the travel, leaving headroom above it. Double-click resets to unity.
     volumeSlider.setSliderStyle (juce::Slider::LinearVertical);
-    volumeSlider.setRange (0.0, 1.5, 0.01);
+    volumeSlider.setRange (0.0, 2.0, 0.01);
+    volumeSlider.setSkewFactor (std::log (0.75) / std::log (0.5));
+    volumeSlider.setDoubleClickReturnValue (true, 1.0);
     volumeSlider.setValue (1.0, juce::dontSendNotification);
     volumeSlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
     volumeSlider.onValueChange = [this]()

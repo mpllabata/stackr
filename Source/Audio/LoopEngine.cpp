@@ -49,6 +49,10 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
     usedSamples       = 0;
     currentPlayPos    = 0;
 
+    declickSamples     = juce::jmax (1, juce::roundToInt (sampleRate * DECLICK_MS / 1000.0));
+    overdubEnvelope    = 0.0f;
+    lastProcessedState = LoopState::Empty;
+
     // Reset all loop-related atomics
     trackState.loopState.store   (static_cast<int> (LoopState::Empty), std::memory_order_relaxed);
     trackState.playbackPos.store (0, std::memory_order_relaxed);
@@ -74,6 +78,7 @@ void LoopEngine::processBlock (const float* input,
                                int           numOutputChannels,
                                int           numSamples,
                                float         inputGain,
+                               float         playbackGain,
                                float         monitorGain)
 {
     // Acquire current state with acquire semantics so all preceding message-thread
@@ -94,6 +99,15 @@ void LoopEngine::processBlock (const float* input,
     // the lock-protected section and play whatever is in loopBuf currently.
     juce::SpinLock::ScopedTryLockType tryLock (bufferSwapLock);
 
+    // A recording just closed into a loop: fade its head and tail so the
+    // wrap-around seam never jumps. Retried next block if undo/redo holds the lock.
+    const bool recordingJustClosed = lastProcessedState == LoopState::Recording
+                                     && (state == LoopState::Playing || state == LoopState::Overdubbing);
+    if (recordingJustClosed && tryLock.isLocked())
+        applySeamFades();
+    if (! recordingJustClosed || tryLock.isLocked())
+        lastProcessedState = state;
+
     // Get pointer to the live loop buffer's channel data (mono, channel 0)
     const float* loopData  = loopBuf.getReadPointer (0);
     float*       loopWrite = loopBuf.getWritePointer (0);
@@ -103,6 +117,7 @@ void LoopEngine::processBlock (const float* input,
         //----------------------------------------------------------------------
         case LoopState::Recording:
         {
+            overdubEnvelope = 0.0f;
             const int64_t remaining  = maxLoopSamples - recordedSamples;
             const int     writeCount = static_cast<int> (
                 std::min (static_cast<int64_t> (numSamples), remaining));
@@ -164,14 +179,20 @@ void LoopEngine::processBlock (const float* input,
                     const int     chunk = static_cast<int> (
                         std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
 
-                    // Mix loop into each output channel
+                    // Overdub just ended: let its input ramp out over a few ms instead of stepping
+                    if (overdubEnvelope > 0.0f && tryLock.isLocked())
+                        mixOverdubInput (loopWrite + currentPlayPos, input != nullptr ? input + outOffset : nullptr,
+                                         chunk, inputGain, 0.0f);
+
+                    // Mix loop * playbackGain (per-track volume) into each output channel
                     for (int ch = 0; ch < numOutputChannels; ++ch)
                     {
                         if (outputChannelData[ch] != nullptr)
                         {
-                            juce::FloatVectorOperations::add (
+                            juce::FloatVectorOperations::addWithMultiply (
                                 outputChannelData[ch] + outOffset,
                                 loopData + currentPlayPos,
+                                playbackGain,
                                 chunk);
                         }
                     }
@@ -217,23 +238,19 @@ void LoopEngine::processBlock (const float* input,
                     const int     chunk = static_cast<int> (
                         std::min (static_cast<int64_t> (remaining), samplesUntilWrap));
 
-                    // Mix input * inputGain additively INTO loopBuf
-                    if (input != nullptr)
-                    {
-                        for (int i = 0; i < chunk; ++i)
-                        {
-                            loopWrite[currentPlayPos + i] += input[outOffset + i] * inputGain;
-                        }
-                    }
+                    // Mix input * inputGain additively INTO loopBuf (ramped in on punch-in)
+                    mixOverdubInput (loopWrite + currentPlayPos, input != nullptr ? input + outOffset : nullptr,
+                                     chunk, inputGain, 1.0f);
 
-                    // Output = loop contents (now includes overdub)
+                    // Output = loop contents (now includes overdub) * playbackGain
                     for (int ch = 0; ch < numOutputChannels; ++ch)
                     {
                         if (outputChannelData[ch] != nullptr)
                         {
-                            juce::FloatVectorOperations::add (
+                            juce::FloatVectorOperations::addWithMultiply (
                                 outputChannelData[ch] + outOffset,
                                 loopData + currentPlayPos,
+                                playbackGain,
                                 chunk);
                         }
                     }
@@ -269,6 +286,7 @@ void LoopEngine::processBlock (const float* input,
         case LoopState::Stopped:
         default:
         {
+            overdubEnvelope = 0.0f;
             // Output is already cleared by AudioEngine before calling processBlock.
             // Monitor: ADD input through to all output channels (multi-track safe)
             if (input != nullptr)
@@ -287,6 +305,54 @@ void LoopEngine::processBlock (const float* input,
     }
 
     // Peak metering moved to AudioEngine (done once, not per-track)
+}
+
+//==============================================================================
+// REAL-TIME SAFE. Called once, on the first block after Recording -> Playing.
+void LoopEngine::applySeamFades()
+{
+    // Fade the tail of what was actually recorded (a quantized loop may be
+    // padded with silence after it, or truncated before it).
+    const int64_t audibleEnd = std::min (recordedSamples, loopLengthSamples);
+    const int fade = static_cast<int> (std::min<int64_t> (declickSamples, audibleEnd / 4));
+    if (fade < 2)
+        return;
+
+    float* data = loopBuf.getWritePointer (0);
+    for (int i = 0; i < fade; ++i)
+    {
+        const float g = static_cast<float> (i) / static_cast<float> (fade);
+        data[i] *= g;
+        data[audibleEnd - 1 - i] *= g;
+    }
+}
+
+// REAL-TIME SAFE. Adds src * inputGain into dest while moving overdubEnvelope
+// linearly towards targetEnvelope (0 or 1) over declickSamples.
+void LoopEngine::mixOverdubInput (float* dest, const float* src, int numSamples,
+                                  float inputGain, float targetEnvelope)
+{
+    if (src == nullptr)
+    {
+        overdubEnvelope = targetEnvelope;
+        return;
+    }
+
+    if (overdubEnvelope == targetEnvelope)
+    {
+        if (targetEnvelope > 0.0f)
+            juce::FloatVectorOperations::addWithMultiply (dest, src, inputGain * targetEnvelope, numSamples);
+        return;
+    }
+
+    const float step = 1.0f / static_cast<float> (declickSamples);
+    for (int i = 0; i < numSamples; ++i)
+    {
+        overdubEnvelope = targetEnvelope > overdubEnvelope
+                              ? std::min (targetEnvelope, overdubEnvelope + step)
+                              : std::max (targetEnvelope, overdubEnvelope - step);
+        dest[i] += src[i] * inputGain * overdubEnvelope;
+    }
 }
 
 //==============================================================================

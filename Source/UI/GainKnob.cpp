@@ -31,9 +31,22 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
         if (atomicTarget != nullptr)
             atomicTarget->store (static_cast<float> (slider.getValue()),
                                  std::memory_order_relaxed);
+
+        if (persistSettings != nullptr)
+            persistSettings->setValue (persistKey, slider.getValue());
     };
 
     addAndMakeVisible (slider);
+}
+
+//==============================================================================
+void GainKnob::persistTo (juce::PropertiesFile* settings, const juce::String& key)
+{
+    if (settings != nullptr && settings->containsKey (key))
+        slider.setValue (settings->getDoubleValue (key, slider.getValue()), juce::sendNotificationSync);
+
+    persistSettings = settings;
+    persistKey = key;
 }
 
 //==============================================================================
