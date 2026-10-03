@@ -10,6 +10,7 @@ add_subdirectory(external/JUCE)
 
 juce_add_gui_app(MiggyLoops
     PRODUCT_NAME                "Stackr"
+    ICON_BIG                    "${CMAKE_CURRENT_SOURCE_DIR}/Assets/icon.png"
     BUNDLE_ID                   "com.miggyloops.app"
     COMPANY_NAME                "Miggy"
     MICROPHONE_PERMISSION_ENABLED TRUE

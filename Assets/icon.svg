@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="surface" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0"   stop-color="#17171A"/>
+      <stop offset="0.55" stop-color="#101012"/>
+      <stop offset="1"   stop-color="#0A0A0C"/>
+    </linearGradient>
+
+    <linearGradient id="playArc" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0"   stop-color="#3FCF6A"/>
+      <stop offset="1"   stop-color="#2FA857"/>
+    </linearGradient>
+
+    <filter id="glow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="18" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- macOS-style rounded square, inset from the canvas edge -->
+  <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#surface)"/>
+  <rect x="100.5" y="100.5" width="823" height="823" rx="184.5" ry="184.5"
+        fill="none" stroke="#26262B" stroke-width="3"/>
+
+  <!-- Track 4 (outermost, empty) -->
+  <circle cx="512" cy="512" r="308" fill="none" stroke="#1D1D20" stroke-width="14"/>
+
+  <!-- Track 3: short amber overdub arc -->
+  <circle cx="512" cy="512" r="308" fill="none" stroke="#F2A33C" stroke-width="14"
+          stroke-linecap="round" stroke-dasharray="300 1636"
+          transform="rotate(-90 512 512)" opacity="0.9"/>
+
+  <!-- Track 2 baseline -->
+  <circle cx="512" cy="512" r="242" fill="none" stroke="#242428" stroke-width="20"/>
+
+  <!-- Track 1 baseline -->
+  <circle cx="512" cy="512" r="164" fill="none" stroke="#242428" stroke-width="16"/>
+
+  <!-- Main loop: green playhead sweep -->
+  <path d="M 512 270 A 242 242 0 1 1 302 633"
+        fill="none" stroke="url(#playArc)" stroke-width="20" stroke-linecap="round"
+        filter="url(#glow)"/>
+
+  <!-- Playhead head -->
+  <circle cx="302" cy="633" r="26" fill="#3FCF6A" filter="url(#glow)"/>
+  <circle cx="302" cy="633" r="10" fill="#EAFBEF"/>
+
+  <!-- Inner record dot -->
+  <circle cx="512" cy="512" r="62" fill="#E5544B"/>
+  <circle cx="512" cy="512" r="62" fill="none" stroke="#F4F4F2" stroke-width="6" opacity="0.18"/>
+</svg>
