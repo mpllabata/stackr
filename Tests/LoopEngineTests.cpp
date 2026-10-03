@@ -370,6 +370,36 @@ int main()
         assert (nearlyEqual (buf.getSample (0, 500), 1.0f, 1e-4f)); // no further input after the ramp
     }
 
+    // ---- Quantized length: late stops snap down, real overshoots round up. ----
+    {
+        const int64_t m = 1000;
+        assert (LoopEngine::quantizedMultiplier (1, m, 8) == 1);       // very short -> 1x
+        assert (LoopEngine::quantizedMultiplier (999, m, 8) == 1);     // just early -> 1x
+        assert (LoopEngine::quantizedMultiplier (2000, m, 8) == 2);    // exact
+        assert (LoopEngine::quantizedMultiplier (2050, m, 8) == 2);    // 5% late -> snaps down (was 3x)
+        assert (LoopEngine::quantizedMultiplier (2249, m, 8) == 2);    // just under 25% late
+        assert (LoopEngine::quantizedMultiplier (2250, m, 8) == 3);    // 25% late -> rounds up
+        assert (LoopEngine::quantizedMultiplier (1100, m, 8) == 1);    // 10% past 1x -> 1x
+        assert (LoopEngine::quantizedMultiplier (20000, m, 8) == 8);   // clamped to max
+        assert (LoopEngine::quantizedMultiplier (500, 0, 8) == 1);     // no master -> 1x
+    }
+
+    // ---- stopRecordingQuantized: late stop trims to the lower multiple. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+
+        std::vector<float> input (210, 0.5f);   // 2.1x a 100-sample master
+        StereoOutput out (210);
+        engine.processBlock (input.data(), out.ptrs, 2, 210, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingQuantized (100, 8);
+
+        assert (engine.getState() == LoopState::Playing);
+        assert (engine.getLoopLengthSamples() == 200);
+    }
+
     std::printf ("LoopEngineTests: all checks passed\n");
     return 0;
 }

@@ -1,4 +1,5 @@
 #include "LoopEngine.h"
+#include <algorithm>
 
 namespace
 {
@@ -370,12 +371,7 @@ void LoopEngine::stopRecordingAndPlay()
 
 void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier)
 {
-    // Snap recordedSamples to nearest multiple of masterLength (round up, min 1x)
-    int64_t multiplier = (recordedSamples + masterLength - 1) / masterLength; // ceil division
-    if (multiplier < 1) multiplier = 1;
-    if (multiplier > maxMultiplier) multiplier = maxMultiplier;
-
-    loopLengthSamples = masterLength * multiplier;
+    loopLengthSamples = masterLength * quantizedMultiplier (recordedSamples, masterLength, maxMultiplier);
 
     // Clamp to what we actually have buffer space for
     if (loopLengthSamples > static_cast<int64_t> (loopBuf.getNumSamples()))
@@ -400,6 +396,22 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
                                 std::memory_order_release);
 
     captureBaseLayerSnapshot();
+}
+
+int64_t LoopEngine::quantizedMultiplier (int64_t recordedSamples, int64_t masterLength, int maxMultiplier) noexcept
+{
+    if (masterLength <= 0)
+        return 1;
+
+    const int64_t whole     = recordedSamples / masterLength;
+    const int64_t overshoot = recordedSamples % masterLength;
+
+    // A late stop just past a multiple snaps back down; otherwise round up.
+    int64_t multiplier = whole;
+    if (whole == 0 || static_cast<double> (overshoot) >= SNAP_DOWN_FRACTION * static_cast<double> (masterLength))
+        ++multiplier;
+
+    return std::clamp<int64_t> (multiplier, 1, maxMultiplier);
 }
 
 //==============================================================================

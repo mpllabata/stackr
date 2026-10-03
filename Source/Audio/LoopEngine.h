@@ -61,7 +61,14 @@ public:
     void startRecording();          // EMPTY/STOPPED -> RECORDING
     void startRecordingWithLength (int64_t targetLength); // EMPTY/STOPPED -> RECORDING, with fixed loop length
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
-    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = 8); // RECORDING -> PLAYING, snap to nearest multiple of masterLength
+    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = 8); // RECORDING -> PLAYING, snap to a multiple of masterLength
+
+    /** Multiple of masterLength a recording of recordedSamples snaps to. A stop
+        pressed a little late (overshoot < SNAP_DOWN_FRACTION of masterLength past
+        a multiple) snaps back down; anything later rounds up. Clamped to
+        [1, maxMultiplier]. Pure; exposed for tests. */
+    static int64_t quantizedMultiplier (int64_t recordedSamples, int64_t masterLength, int maxMultiplier) noexcept;
+    static constexpr double SNAP_DOWN_FRACTION = 0.25;
     void startOverdub();            // PLAYING -> OVERDUBBING (snapshots undo buffer + layer)
     void stopOverdub();             // OVERDUBBING -> PLAYING
     void stop();                    // PLAYING/OVERDUBBING -> STOPPED

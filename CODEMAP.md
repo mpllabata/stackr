@@ -131,7 +131,8 @@ polls them at 60fps. There is **no triple buffer** — plain atomics only.
 
 **LoopEngine state machine:** `Empty → Recording → Playing ⇄ Overdubbing`, `Playing/Overdubbing → Stopped → (resume) Playing`, `any → Empty (clear)`.
 Quantized multi-track recording: first track defines `masterLoopLength`; later tracks snap to
-nearest multiple (1×–8×) via `stopRecordingQuantized`.
+a multiple (1×–8×) via `stopRecordingQuantized` → `quantizedMultiplier`: a stop less than 25%
+of the master past a multiple snaps down (late press), otherwise rounds up.
 
 ### MIDI layer — `Source/Midi/`
 
