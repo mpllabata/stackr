@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "MidiPedalController.h"
 #include "PedalMidiParser.h"
 
@@ -33,20 +34,56 @@ MidiPedalController::~MidiPedalController()
 {
     masterReference.clear();
     stopTimer();
+    midiListConnection.reset();
     for (auto& identifier : enabledDeviceIdentifiers)
         deviceManager.removeMidiInputDeviceCallback (identifier, this);
 }
 
 void MidiPedalController::start()
 {
-    for (auto& device : juce::MidiInput::getAvailableDevices())
+    syncMidiDevices();
+
+    // Hot-plug: the pedal can re-enumerate (new identifier / reappear). The
+    // callback fires on the message thread; the weak reference guards against
+    // a late callback after destruction.
+    midiListConnection = juce::MidiDeviceListConnection::make ([weak = juce::WeakReference<MidiPedalController> (this)]
     {
+        if (auto* self = weak.get())
+            self->syncMidiDevices();
+    });
+
+    startTimerHz (30);
+}
+
+void MidiPedalController::syncMidiDevices()
+{
+    const auto available = juce::MidiInput::getAvailableDevices();
+
+    // Drop callbacks for devices that vanished (so a re-enumerated device is re-added cleanly).
+    for (auto it = enabledDeviceIdentifiers.begin(); it != enabledDeviceIdentifiers.end();)
+    {
+        const bool stillThere = std::any_of (available.begin(), available.end(),
+                                             [&] (const juce::MidiDeviceInfo& d) { return d.identifier == *it; });
+        if (! stillThere)
+        {
+            deviceManager.removeMidiInputDeviceCallback (*it, this);
+            it = enabledDeviceIdentifiers.erase (it);
+        }
+        else
+            ++it;
+    }
+
+    // Enable + listen to new devices; never add a callback twice.
+    for (auto& device : available)
+    {
+        if (std::find (enabledDeviceIdentifiers.begin(), enabledDeviceIdentifiers.end(), device.identifier)
+                != enabledDeviceIdentifiers.end())
+            continue;
+
         deviceManager.setMidiInputDeviceEnabled (device.identifier, true);
         deviceManager.addMidiInputDeviceCallback (device.identifier, this);
         enabledDeviceIdentifiers.push_back (device.identifier);
     }
-
-    startTimerHz (30);
 }
 
 void MidiPedalController::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)

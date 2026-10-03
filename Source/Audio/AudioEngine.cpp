@@ -27,6 +27,28 @@ namespace
                                                std::memory_order_relaxed);
     }
 
+    // True if the device name looks like Apple built-in audio (speakers/mic)
+    // rather than a dedicated interface. Name-based: CoreAudio has no portable
+    // "is built-in" flag. Covers Apple Silicon names ("MacBook Pro Speakers").
+    // The high-latency warning (LatencyDisplay) backstops unrecognised names.
+    bool isLikelyBuiltInDevice (const juce::String& name)
+    {
+        if (name.isEmpty())
+            return false;
+
+        static const char* const markers[] = {
+            "built-in", "built in",
+            "macbook", "imac", "mac mini", "mac studio", "mac pro",
+            "studio display"
+        };
+
+        for (auto* marker : markers)
+            if (name.containsIgnoreCase (marker))
+                return true;
+
+        return false;
+    }
+
     // Round-trip latency in milliseconds: input latency + one buffer + output
     // latency, converted via the device's sample rate. Caller is responsible
     // for guarding against sampleRate <= 0 if that's a real possibility at
@@ -127,19 +149,10 @@ void AudioEngine::initialise()
     }
     else
     {
-        // If we ended up on Built-in, treat as "not an audio interface" --
-        // the user needs to connect their interface to start recording.
-        const juce::String deviceName = currentDevice->getName();
-        if (deviceName.containsIgnoreCase ("Built-in") ||
-            deviceName.containsIgnoreCase ("Built In"))
-        {
-            audioState.deviceConnected.store (false, std::memory_order_relaxed);
-        }
-        else
-        {
-            audioState.deviceConnected.store (true, std::memory_order_relaxed);
-        }
+        updateDeviceConnectedFlag();
     }
+
+    preferredWasAvailable = isPreferredDeviceAvailable();
 
     // Register as the audio I/O callback
     deviceManager.addAudioCallback (this);
@@ -279,7 +292,10 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
         computeRoundTripLatencyMs (inLatency, bufferSize, outLatency, sampleRate),
         std::memory_order_relaxed);
 
-    audioState.deviceConnected.store (true, std::memory_order_relaxed);
+    // deviceConnected is NOT touched here: the built-in check does juce::String
+    // work, which does not belong on the device/audio thread. It is evaluated on
+    // the message thread (initialise() / changeListenerCallback(), which JUCE
+    // fires after every device open).
     audioState.latencyMeasureRequested.store (false, std::memory_order_relaxed);
     audioState.measuredLatencySamples.store (-1, std::memory_order_relaxed);
     storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Idle);
@@ -338,6 +354,7 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
     if (currentDevice == nullptr)
     {
         audioState.deviceConnected.store (false, std::memory_order_relaxed);
+        handleDeviceListChange();
         return;
     }
 
@@ -359,7 +376,90 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
             std::memory_order_relaxed);
     }
 
-    audioState.deviceConnected.store (true, std::memory_order_relaxed);
+    updateDeviceConnectedFlag();
+    handleDeviceListChange();
+
+    // Persist user picks immediately (non-built-in only; see saveDeviceState).
+    saveDeviceState();
+}
+
+//==============================================================================
+bool AudioEngine::currentDeviceIsBuiltIn() const
+{
+    auto* currentDevice = deviceManager.getCurrentAudioDevice();
+    if (currentDevice == nullptr)
+        return false;
+
+    const auto setup = deviceManager.getAudioDeviceSetup();
+    return isLikelyBuiltInDevice (currentDevice->getName())
+        || isLikelyBuiltInDevice (setup.inputDeviceName)
+        || isLikelyBuiltInDevice (setup.outputDeviceName);
+}
+
+void AudioEngine::updateDeviceConnectedFlag()
+{
+    const bool connected = deviceManager.getCurrentAudioDevice() != nullptr
+                        && ! currentDeviceIsBuiltIn();
+    audioState.deviceConnected.store (connected, std::memory_order_relaxed);
+}
+
+// Reads the saved preferred (non-built-in) interface names from settings.
+// Message thread only.
+bool AudioEngine::isPreferredDeviceAvailable() const
+{
+    auto* settings = const_cast<juce::ApplicationProperties&> (appProperties).getUserSettings();
+    if (settings == nullptr)
+        return false;
+
+    auto xml = settings->getXmlValue ("audioDeviceState");
+    if (xml == nullptr)
+        return false;
+
+    const auto outName = xml->getStringAttribute ("audioOutputDeviceName");
+    const auto inName  = xml->getStringAttribute ("audioInputDeviceName");
+
+    if (isLikelyBuiltInDevice (outName) || isLikelyBuiltInDevice (inName))
+        return false;
+    if (outName.isEmpty() && inName.isEmpty())
+        return false;
+
+    auto* type = deviceManager.getCurrentDeviceTypeObject();
+    if (type == nullptr)
+        return false;
+
+    return (outName.isEmpty() || type->getDeviceNames (false).contains (outName))
+        && (inName.isEmpty()  || type->getDeviceNames (true).contains (inName));
+}
+
+// Hot-plug recovery. Re-opens the saved interface only on an absent -> present
+// transition while we are on built-in/no device. A user who deliberately picks
+// built-in while the interface is already present sees no transition, so is
+// not overridden. Re-entrancy: setting up the device broadcasts another change
+// message (asynchronously), by which time we are on the interface and/or the
+// transition flag is already consumed, so it cannot loop.
+void AudioEngine::handleDeviceListChange()
+{
+    const bool available = isPreferredDeviceAvailable();
+    const bool justAppeared = available && ! preferredWasAvailable;
+    preferredWasAvailable = available;
+
+    if (! justAppeared || reopeningPreferred)
+        return;
+
+    if (deviceManager.getCurrentAudioDevice() != nullptr && ! currentDeviceIsBuiltIn())
+        return;
+
+    auto* settings = appProperties.getUserSettings();
+    if (settings == nullptr)
+        return;
+
+    auto savedXml = settings->getXmlValue ("audioDeviceState");
+    if (savedXml == nullptr)
+        return;
+
+    const juce::ScopedValueSetter<bool> guard (reopeningPreferred, true);
+    deviceManager.initialise (1, 2, savedXml.get(), true);
+    updateDeviceConnectedFlag();
 }
 
 //==============================================================================
@@ -435,6 +535,11 @@ void AudioEngine::handleLatencyMeasurement (const float* input,
 //==============================================================================
 void AudioEngine::saveDeviceState()
 {
+    // Never overwrite the saved interface with a built-in fallback (e.g. app
+    // launched while the USB interface was unplugged). Also skips "no device".
+    if (deviceManager.getCurrentAudioDevice() == nullptr || currentDeviceIsBuiltIn())
+        return;
+
     if (auto* settings = appProperties.getUserSettings())
     {
         if (auto xml = deviceManager.createStateXml())

@@ -23,9 +23,10 @@
     message thread, same as mouse/keyboard input. See CODEMAP.md 5.
 
     Device handling: enables and listens to every MIDI input device
-    available at start() time, via the shared AudioDeviceManager (the same
-    one AudioEngine uses for audio I/O). Devices plugged in after start()
-    require an app restart to be picked up (no hot-plug in v1). Every
+    available, via the shared AudioDeviceManager (the same one AudioEngine
+    uses for audio I/O). Hot-plug is handled: a MidiDeviceListConnection
+    (message thread) re-syncs on every device-list change, adding new devices
+    and dropping vanished ones without duplicating callbacks. Every
     enabled device is filtered only by channel/CC (see PedalConfig), not by
     device identity -- this assumes the pedal is the only MIDI gear
     connected. CC 32-35 collide with standardized Bank Select LSB and
@@ -73,6 +74,7 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
     void timerCallback() override;
     void handleButtonEvent (int buttonIndex, bool isDown);
+    void syncMidiDevices();
 
     juce::AudioDeviceManager& deviceManager;
     PedalScheme& scheme;
@@ -80,6 +82,7 @@ private:
 
     std::array<std::unique_ptr<PedalGestureRecognizer>, PedalConfig::NUM_BUTTONS> recognizers;
     std::vector<juce::String> enabledDeviceIdentifiers;
+    juce::MidiDeviceListConnection midiListConnection;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (MidiPedalController)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MidiPedalController)

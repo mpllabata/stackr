@@ -107,6 +107,10 @@ private:
                                    int numOutputChannels,
                                    int numSamples);
     void saveDeviceState();
+    bool currentDeviceIsBuiltIn() const;
+    void updateDeviceConnectedFlag();
+    bool isPreferredDeviceAvailable() const;
+    void handleDeviceListChange();
 
     //==========================================================================
     juce::AudioDeviceManager deviceManager;
@@ -130,6 +134,10 @@ private:
 
     // Application properties for device state persistence
     juce::ApplicationProperties appProperties;
+
+    // Message-thread only: hot-plug recovery of the saved interface.
+    bool preferredWasAvailable = false;
+    bool reopeningPreferred = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (AudioEngine)
 };
