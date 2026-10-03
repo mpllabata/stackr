@@ -42,7 +42,7 @@ MidiPedalController::~MidiPedalController()
 
 void MidiPedalController::start()
 {
-    syncMidiDevices();
+    syncMidiDevices (true);
 
     // Hot-plug: the pedal can re-enumerate (new identifier / reappear). The
     // callback fires on the message thread; the weak reference guards against
@@ -50,7 +50,7 @@ void MidiPedalController::start()
     midiListConnection = juce::MidiDeviceListConnection::make ([weak = juce::WeakReference<MidiPedalController> (this)]
     {
         if (auto* self = weak.get())
-            self->syncMidiDevices();
+            self->syncMidiDevices (true);
     });
 
     // Any AudioDeviceManager change (e.g. AudioEngine re-opening the saved
@@ -62,12 +62,17 @@ void MidiPedalController::start()
 
 void MidiPedalController::changeListenerCallback (juce::ChangeBroadcaster*)
 {
-    syncMidiDevices();
+    // Don't retry inputs that failed to open: a failed enable itself sends a
+    // change message, which would otherwise loop back here forever.
+    syncMidiDevices (false);
 }
 
-void MidiPedalController::syncMidiDevices()
+void MidiPedalController::syncMidiDevices (bool retryFailedOpens)
 {
     const auto available = juce::MidiInput::getAvailableDevices();
+
+    if (retryFailedOpens)
+        failedOpenIdentifiers.clear();
 
     // Drop callbacks for devices that vanished (so a re-enumerated device is re-added cleanly).
     for (auto it = enabledDeviceIdentifiers.begin(); it != enabledDeviceIdentifiers.end();)
@@ -88,19 +93,38 @@ void MidiPedalController::syncMidiDevices()
             ++it;
     }
 
-    // Enable + listen to new devices; never add a callback twice. Known devices
-    // are re-enabled if something else closed them (AudioEngine's hot-plug
-    // re-open goes through initialiseFromXML, which clears enabled MIDI inputs).
+    // Enable + listen to every available device; never add a callback twice.
+    // Known devices are re-enabled if something else closed them (AudioEngine's
+    // hot-plug re-open goes through initialiseFromXML, which clears enabled MIDI
+    // inputs). Only call setMidiInputDeviceEnabled when the input is actually
+    // closed: it sends a change message whenever it is asked to change state,
+    // even if the open fails. Inputs that fail to open are skipped until the
+    // MIDI device list changes, so a busy device can't cause a change-message loop.
     for (auto& device : available)
     {
-        deviceManager.setMidiInputDeviceEnabled (device.identifier, true); // no-op if already enabled
+        const auto& id = device.identifier;
+        const bool previouslyFailed = std::find (failedOpenIdentifiers.begin(), failedOpenIdentifiers.end(), id)
+                                          != failedOpenIdentifiers.end();
 
-        if (std::find (enabledDeviceIdentifiers.begin(), enabledDeviceIdentifiers.end(), device.identifier)
+        if (! deviceManager.isMidiInputDeviceEnabled (id) && ! previouslyFailed)
+        {
+            deviceManager.setMidiInputDeviceEnabled (id, true);
+
+            if (! deviceManager.isMidiInputDeviceEnabled (id))
+                failedOpenIdentifiers.push_back (id);
+        }
+
+        // JUCE only registers callbacks for open inputs, so a closed device is
+        // not recorded here; a later sync adds the callback once it opens.
+        if (! deviceManager.isMidiInputDeviceEnabled (id))
+            continue;
+
+        if (std::find (enabledDeviceIdentifiers.begin(), enabledDeviceIdentifiers.end(), id)
                 != enabledDeviceIdentifiers.end())
             continue;
 
-        deviceManager.addMidiInputDeviceCallback (device.identifier, this);
-        enabledDeviceIdentifiers.push_back (device.identifier);
+        deviceManager.addMidiInputDeviceCallback (id, this);
+        enabledDeviceIdentifiers.push_back (id);
     }
 }
 

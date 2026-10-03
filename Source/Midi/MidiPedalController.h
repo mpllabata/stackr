@@ -76,7 +76,7 @@ private:
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void handleButtonEvent (int buttonIndex, bool isDown);
-    void syncMidiDevices();
+    void syncMidiDevices (bool retryFailedOpens);
 
     juce::AudioDeviceManager& deviceManager;
     PedalScheme& scheme;
@@ -84,6 +84,7 @@ private:
 
     std::array<std::unique_ptr<PedalGestureRecognizer>, PedalConfig::NUM_BUTTONS> recognizers;
     std::vector<juce::String> enabledDeviceIdentifiers;
+    std::vector<juce::String> failedOpenIdentifiers;   // skipped until the MIDI device list changes
     juce::MidiDeviceListConnection midiListConnection;
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (MidiPedalController)
