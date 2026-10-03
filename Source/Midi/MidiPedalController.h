@@ -35,6 +35,7 @@
     change).
 */
 class MidiPedalController : private juce::MidiInputCallback,
+                            private juce::ChangeListener,
                             private juce::Timer
 {
 public:
@@ -73,6 +74,7 @@ public:
 private:
     void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
     void timerCallback() override;
+    void changeListenerCallback (juce::ChangeBroadcaster*) override;
     void handleButtonEvent (int buttonIndex, bool isDown);
     void syncMidiDevices();
 

@@ -170,5 +170,22 @@ int main()
         assert (fired[1] == PedalGesture::Tap);
     }
 
+    // --- reset() drops a held press: no Hold fires, next press is fresh ---
+    {
+        std::vector<PedalGesture> fired;
+        PedalGestureRecognizer recognizer (600, 250, []() { return false; });
+        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
+
+        recognizer.onPress (0);
+        recognizer.reset();
+        recognizer.poll (1000);
+        assert (fired.empty());
+
+        recognizer.onPress (2000);
+        recognizer.onRelease (2050);
+        assert (fired.size() == 1);
+        assert (fired[0] == PedalGesture::Tap);
+    }
+
     return 0;
 }

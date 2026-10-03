@@ -9,6 +9,13 @@ PedalGestureRecognizer::PedalGestureRecognizer (int64_t holdThresholdMsIn,
 {
 }
 
+void PedalGestureRecognizer::reset()
+{
+    phase = Phase::Idle;
+    holdFired = false;
+    suppressNextRelease = false;
+}
+
 void PedalGestureRecognizer::dispatch (PedalGesture gesture)
 {
     if (onGesture)

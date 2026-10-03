@@ -62,6 +62,10 @@ public:
     */
     void poll (int64_t nowMs);
 
+    /** Drop any in-flight press / pending tap without dispatching anything
+        (e.g. the pedal vanished mid-hold, so no release will ever arrive). */
+    void reset();
+
 private:
     enum class Phase { Idle, Down, AwaitingSecondPress };
 

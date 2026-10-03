@@ -34,6 +34,7 @@ MidiPedalController::~MidiPedalController()
 {
     masterReference.clear();
     stopTimer();
+    deviceManager.removeChangeListener (this);
     midiListConnection.reset();
     for (auto& identifier : enabledDeviceIdentifiers)
         deviceManager.removeMidiInputDeviceCallback (identifier, this);
@@ -52,7 +53,16 @@ void MidiPedalController::start()
             self->syncMidiDevices();
     });
 
+    // Any AudioDeviceManager change (e.g. AudioEngine re-opening the saved
+    // interface, which drops MIDI inputs) re-syncs; idempotent, converges.
+    deviceManager.addChangeListener (this);
+
     startTimerHz (30);
+}
+
+void MidiPedalController::changeListenerCallback (juce::ChangeBroadcaster*)
+{
+    syncMidiDevices();
 }
 
 void MidiPedalController::syncMidiDevices()
@@ -67,20 +77,28 @@ void MidiPedalController::syncMidiDevices()
         if (! stillThere)
         {
             deviceManager.removeMidiInputDeviceCallback (*it, this);
+            // JUCE keeps a stale MidiInput in enabledMidiInputs; disable it so
+            // a re-appearing identifier is genuinely re-opened.
+            deviceManager.setMidiInputDeviceEnabled (*it, false);
+            for (auto& recognizer : recognizers)
+                recognizer->reset();   // no release will arrive from a dead device
             it = enabledDeviceIdentifiers.erase (it);
         }
         else
             ++it;
     }
 
-    // Enable + listen to new devices; never add a callback twice.
+    // Enable + listen to new devices; never add a callback twice. Known devices
+    // are re-enabled if something else closed them (AudioEngine's hot-plug
+    // re-open goes through initialiseFromXML, which clears enabled MIDI inputs).
     for (auto& device : available)
     {
+        deviceManager.setMidiInputDeviceEnabled (device.identifier, true); // no-op if already enabled
+
         if (std::find (enabledDeviceIdentifiers.begin(), enabledDeviceIdentifiers.end(), device.identifier)
                 != enabledDeviceIdentifiers.end())
             continue;
 
-        deviceManager.setMidiInputDeviceEnabled (device.identifier, true);
         deviceManager.addMidiInputDeviceCallback (device.identifier, this);
         enabledDeviceIdentifiers.push_back (device.identifier);
     }
