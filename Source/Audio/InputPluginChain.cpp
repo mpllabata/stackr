@@ -1,11 +1,15 @@
 #include "InputPluginChain.h"
 
+#include <algorithm>
+#include <iterator>
+
 namespace
 {
     // Mute-swap-unmute ramp time (TONE-CHAIN-ARCHITECTURE.md §5): long enough to be
     // inaudible as a click, short enough that a preset switch doesn't feel laggy.
-    constexpr int   muteRampWaitMs = 20;
-    constexpr float gainSmoothingPerSample = 0.0015f; // ~ a few ms time constant at 48kHz
+    constexpr double muteRampSeconds = 0.010;
+    constexpr int    muteWaitTimeoutMs = 200;  // hard upper bound on the message-thread wait
+    constexpr int    audioIdleGraceMs  = 40;   // no blocks processed this long => audio isn't running
 }
 
 //==============================================================================
@@ -18,62 +22,124 @@ InputPluginChain::InputPluginChain()
     audioOutNodeId = graph.addNode (std::make_unique<IOProcessor> (IOProcessor::audioOutputNode))->nodeID;
 }
 
-InputPluginChain::~InputPluginChain() = default;
+InputPluginChain::~InputPluginChain()
+{
+    ++loadGeneration; // abandon any in-flight async load
+    masterReference.clear();
+}
 
 //==============================================================================
 void InputPluginChain::prepare (double sampleRate, int blockSize)
 {
-    currentSampleRate = sampleRate;
-    currentBlockSize  = blockSize;
+    // Message thread, with the audio stream stopped (called from audioDeviceAboutToStart).
+    prepared.store (false, std::memory_order_release);
 
-    graph.setPlayConfigDetails (2, 2, sampleRate, blockSize);
-    graph.prepareToPlay (sampleRate, blockSize);
+    currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
+    currentBlockSize  = juce::jmax (1, blockSize);
 
-    // Fresh graph starts silent -- no click on the very first block.
+    scratchBuffer.setSize (2, currentBlockSize, false, false, true);
+    scratchPtrs[0] = scratchBuffer.getWritePointer (0);
+    scratchPtrs[1] = scratchBuffer.getWritePointer (1);
+
+    graph.setPlayConfigDetails (2, 2, currentSampleRate, currentBlockSize);
+    graph.prepareToPlay (currentSampleRate, currentBlockSize); // re-prepares every hosted node
+
+    rampStepPerSample = (float) (1.0 / juce::jmax (1.0, muteRampSeconds * currentSampleRate));
+
+    // Start un-muted and settled -- no ramp-in on the first block.
     currentGain = 1.0f;
     targetGain.store (1.0f, std::memory_order_relaxed);
-
-    scratchBuffer.setSize (2, blockSize, false, false, true);
+    publishedGain.store (1.0f, std::memory_order_relaxed);
 
     connectChainInOrder();
+    prepared.store (true, std::memory_order_release);
 }
 
 //==============================================================================
 void InputPluginChain::processBlock (const float* inputMono, float* const* outputStereo, int numSamples) noexcept
 {
-    jassert (numSamples <= scratchBuffer.getNumSamples());
+    juce::ScopedNoDenormals noDenormals;
+
+    if (numSamples <= 0 || outputStereo == nullptr)
+        return;
+
+    const int maxBlock = scratchBuffer.getNumSamples();
+
+    if (! prepared.load (std::memory_order_acquire) || maxBlock <= 0)
+    {
+        for (int ch = 0; ch < 2; ++ch)
+            if (outputStereo[ch] != nullptr)
+                juce::FloatVectorOperations::clear (outputStereo[ch], numSamples);
+        return;
+    }
+
+    // Never hand the graph more samples than it was prepared for.
+    for (int done = 0; done < numSamples; done += maxBlock)
+    {
+        const int n = juce::jmin (maxBlock, numSamples - done);
+        processChunk (inputMono != nullptr ? inputMono + done : nullptr,
+                      outputStereo[0] != nullptr ? outputStereo[0] + done : nullptr,
+                      outputStereo[1] != nullptr ? outputStereo[1] + done : nullptr,
+                      n);
+    }
+}
+
+void InputPluginChain::processChunk (const float* inputMono, float* outL, float* outR, int n) noexcept
+{
+    auto* l = scratchPtrs[0];
+    auto* r = scratchPtrs[1];
 
     // Duplicate mono guitar input to both channels feeding the graph.
-    auto* l = scratchBuffer.getWritePointer (0);
-    auto* r = scratchBuffer.getWritePointer (1);
-
     if (inputMono != nullptr)
     {
-        juce::FloatVectorOperations::copy (l, inputMono, numSamples);
-        juce::FloatVectorOperations::copy (r, inputMono, numSamples);
+        juce::FloatVectorOperations::copy (l, inputMono, n);
+        juce::FloatVectorOperations::copy (r, inputMono, n);
     }
     else
     {
-        juce::FloatVectorOperations::clear (l, numSamples);
-        juce::FloatVectorOperations::clear (r, numSamples);
+        juce::FloatVectorOperations::clear (l, n);
+        juce::FloatVectorOperations::clear (r, n);
     }
 
     // Hosted third-party plugin code runs inside this call -- deliberate,
     // accepted exception to the app's normal RT guarantee (see class doc).
-    graph.processBlock (scratchBuffer, scratchMidi);
-
-    // Mute-swap-unmute: smooth towards whatever the message thread last requested.
-    const float target = targetGain.load (std::memory_order_relaxed);
-
-    for (int i = 0; i < numSamples; ++i)
+    // The view aliases our pre-allocated scratch memory (no allocation) and has
+    // exactly n samples, so the graph never processes more than the host gave us.
     {
-        currentGain += (target - currentGain) * gainSmoothingPerSample;
-        l[i] *= currentGain;
-        r[i] *= currentGain;
+        juce::AudioBuffer<float> view (scratchPtrs, 2, n);
+        graph.processBlock (view, scratchMidi);
     }
 
-    if (outputStereo[0] != nullptr) juce::FloatVectorOperations::copy (outputStereo[0], l, numSamples);
-    if (outputStereo[1] != nullptr) juce::FloatVectorOperations::copy (outputStereo[1], r, numSamples);
+    // Mute-swap-unmute: linear ramp towards whatever the message thread last requested.
+    const float target = targetGain.load (std::memory_order_relaxed);
+
+    if (currentGain != target)
+    {
+        float g = currentGain;
+        const float step = rampStepPerSample;
+
+        for (int i = 0; i < n; ++i)
+        {
+            if (g < target)      g = juce::jmin (target, g + step);
+            else if (g > target) g = juce::jmax (target, g - step);
+
+            l[i] *= g;
+            r[i] *= g;
+        }
+
+        currentGain = g;
+    }
+    else if (target != 1.0f)
+    {
+        juce::FloatVectorOperations::multiply (l, target, n);
+        juce::FloatVectorOperations::multiply (r, target, n);
+    }
+
+    publishedGain.store (currentGain, std::memory_order_relaxed);
+    blocksProcessed.fetch_add (1, std::memory_order_relaxed);
+
+    if (outL != nullptr) juce::FloatVectorOperations::copy (outL, l, n);
+    if (outR != nullptr) juce::FloatVectorOperations::copy (outR, r, n);
 }
 
 //==============================================================================
@@ -99,6 +165,23 @@ void InputPluginChain::scanForPlugins()
 }
 
 //==============================================================================
+InputPluginChain::NodeID InputPluginChain::adoptInstance (std::unique_ptr<juce::AudioPluginInstance> instance,
+                                                          const PluginSlotState& slot)
+{
+    instance->enableAllBuses();
+
+    if (slot.state.getSize() > 0)
+        instance->setStateInformation (slot.state.getData(), (int) slot.state.getSize());
+
+    // No rebuild yet: the caller batches edits and calls connectChainInOrder() once.
+    auto node = graph.addNode (std::move (instance), std::nullopt, juce::AudioProcessorGraph::UpdateKind::none);
+    if (node == nullptr)
+        return {};
+
+    orderedPluginNodes.push_back (node->nodeID);
+    return node->nodeID;
+}
+
 InputPluginChain::NodeID InputPluginChain::addPlugin (const juce::PluginDescription& description)
 {
     juce::String errorMessage;
@@ -110,9 +193,14 @@ InputPluginChain::NodeID InputPluginChain::addPlugin (const juce::PluginDescript
         return {};
     }
 
-    instance->enableAllBuses();
+    auto id = adoptInstance (std::move (instance), {});
+    connectChainInOrder();
+    return id;
+}
 
-    auto node = graph.addNode (std::move (instance));
+InputPluginChain::NodeID InputPluginChain::addProcessorForTesting (std::unique_ptr<juce::AudioProcessor> processor)
+{
+    auto node = graph.addNode (std::move (processor), std::nullopt, juce::AudioProcessorGraph::UpdateKind::none);
     if (node == nullptr)
         return {};
 
@@ -123,7 +211,7 @@ InputPluginChain::NodeID InputPluginChain::addPlugin (const juce::PluginDescript
 
 void InputPluginChain::removePlugin (NodeID nodeId)
 {
-    graph.removeNode (nodeId);
+    graph.removeNode (nodeId, juce::AudioProcessorGraph::UpdateKind::none);
     orderedPluginNodes.erase (std::remove (orderedPluginNodes.begin(), orderedPluginNodes.end(), nodeId),
                               orderedPluginNodes.end());
     connectChainInOrder();
@@ -154,7 +242,7 @@ void InputPluginChain::moveDown (NodeID nodeId)
 
 juce::AudioProcessor* InputPluginChain::getProcessorForNode (NodeID nodeId) const
 {
-    if (auto* node = graph.getNodeForId (nodeId))
+    if (auto node = graph.getNodeForId (nodeId))
         return node->getProcessor();
     return nullptr;
 }
@@ -163,32 +251,36 @@ juce::AudioProcessor* InputPluginChain::getProcessorForNode (NodeID nodeId) cons
 void InputPluginChain::removeAllPluginNodes()
 {
     for (auto nodeId : orderedPluginNodes)
-        graph.removeNode (nodeId);
+        graph.removeNode (nodeId, juce::AudioProcessorGraph::UpdateKind::none);
     orderedPluginNodes.clear();
 }
 
 void InputPluginChain::connectChainInOrder()
 {
-    graph.removeIllegalConnections();
+    // Message thread only. All edits below use UpdateKind::none and a single rebuild()
+    // at the end, so the audio thread only ever sees the old or the final topology --
+    // never a half-wired one (each individual edit would otherwise publish a render
+    // sequence of its own).
+    using UK = juce::AudioProcessorGraph::UpdateKind;
 
-    // Disconnect everything downstream of the I/O nodes and plugin nodes so we can
-    // re-wire cleanly in the new order -- simplest correct approach for a short chain;
-    // this is message-thread-only bookkeeping, never called from processBlock.
     for (const auto& connection : graph.getConnections())
-        graph.removeConnection (connection);
+        graph.removeConnection (connection, UK::none);
 
     NodeID previous = audioInNodeId;
 
     for (auto nodeId : orderedPluginNodes)
     {
         for (int ch = 0; ch < 2; ++ch)
-            graph.addConnection ({ { previous, ch }, { nodeId, ch } });
+            graph.addConnection ({ { previous, ch }, { nodeId, ch } }, UK::none);
 
         previous = nodeId;
     }
 
     for (int ch = 0; ch < 2; ++ch)
-        graph.addConnection ({ { previous, ch }, { audioOutNodeId, ch } });
+        graph.addConnection ({ { previous, ch }, { audioOutNodeId, ch } }, UK::none);
+
+    graph.removeIllegalConnections (UK::none);
+    graph.rebuild();
 }
 
 //==============================================================================
@@ -211,16 +303,37 @@ InputPluginChain::Preset InputPluginChain::savePreset (const juce::String& name)
     return preset;
 }
 
-void InputPluginChain::rampTo (float target, int waitMs)
+bool InputPluginChain::rampAndWait (float target, int timeoutMs)
 {
     targetGain.store (target, std::memory_order_relaxed);
-    juce::Thread::sleep (waitMs);
+
+    const auto start = juce::Time::getMillisecondCounter();
+    const auto blocksAtStart = blocksProcessed.load (std::memory_order_relaxed);
+
+    for (;;)
+    {
+        if (publishedGain.load (std::memory_order_relaxed) == target)
+            return true;
+
+        const auto elapsed = (int) (juce::Time::getMillisecondCounter() - start);
+
+        if (elapsed >= timeoutMs)
+            return false;
+
+        // Audio isn't running (no callback has fired): nothing to wait for.
+        if (elapsed >= audioIdleGraceMs && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
+            return false;
+
+        juce::Thread::sleep (2);
+    }
 }
 
 void InputPluginChain::loadPreset (const Preset& preset)
 {
+    ++loadGeneration; // supersede any async load in flight
+
     // Mute before touching the graph's topology.
-    rampTo (0.0f, muteRampWaitMs);
+    rampAndWait (0.0f, muteWaitTimeoutMs);
 
     removeAllPluginNodes();
 
@@ -238,15 +351,158 @@ void InputPluginChain::loadPreset (const Preset& preset)
             continue;
         }
 
-        instance->enableAllBuses();
-        instance->setStateInformation (slot.state.getData(), (int) slot.state.getSize());
-
-        if (auto node = graph.addNode (std::move (instance)))
-            orderedPluginNodes.push_back (node->nodeID);
+        adoptInstance (std::move (instance), slot);
     }
 
     connectChainInOrder();
 
-    // Unmute now that the new chain is fully wired.
-    rampTo (1.0f, muteRampWaitMs);
+    // Unmute now that the new chain is fully wired; the audio thread ramps up on its own.
+    targetGain.store (1.0f, std::memory_order_relaxed);
+}
+
+//==============================================================================
+struct InputPluginChain::AsyncLoad
+{
+    Preset preset;
+    size_t index = 0;
+    int loaded = 0, skipped = 0;
+    unsigned generation = 0;
+    std::function<void (int, int)> done;
+    juce::WeakReference<InputPluginChain> self;
+};
+
+void InputPluginChain::loadPresetAsync (const Preset& preset, std::function<void (int, int)> done)
+{
+    auto load = std::make_shared<AsyncLoad>();
+    load->preset = preset;
+    load->generation = ++loadGeneration;
+    load->done = std::move (done);
+    load->self = this;
+
+    rampAndWait (0.0f, muteWaitTimeoutMs);
+    removeAllPluginNodes();
+    startAsyncSlot (load);
+}
+
+void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
+{
+    if (load->index >= load->preset.slots.size())
+    {
+        connectChainInOrder();
+        targetGain.store (1.0f, std::memory_order_relaxed);
+
+        if (load->done)
+            load->done (load->loaded, load->skipped);
+        return;
+    }
+
+    const auto slot = load->preset.slots[load->index];
+
+    formatManager.createPluginInstanceAsync (slot.description, currentSampleRate, currentBlockSize,
+        [load, slot] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
+        {
+            auto* chain = load->self.get();
+
+            if (chain == nullptr || chain->loadGeneration.load() != load->generation)
+                return; // chain destroyed or superseded by a newer load
+
+            if (instance == nullptr)
+            {
+                juce::Logger::writeToLog ("InputPluginChain: skipping missing plugin '" + slot.description.name
+                                          + "': " + error);
+                ++load->skipped;
+            }
+            else if (chain->adoptInstance (std::move (instance), slot).uid != 0)
+                ++load->loaded;
+            else
+                ++load->skipped;
+
+            ++load->index;
+            chain->startAsyncSlot (load);
+        });
+}
+
+//==============================================================================
+namespace
+{
+    const juce::Identifier idChain ("TONECHAIN"), idSlot ("SLOT"),
+                           propName ("name"), propVersion ("version"), propDesc ("desc"), propState ("state");
+}
+
+juce::ValueTree InputPluginChain::presetToValueTree (const Preset& preset)
+{
+    juce::ValueTree tree (idChain);
+    tree.setProperty (propVersion, 1, nullptr);
+    tree.setProperty (propName, preset.name, nullptr);
+
+    for (const auto& slot : preset.slots)
+    {
+        juce::ValueTree child (idSlot);
+
+        if (auto xml = slot.description.createXml())
+            child.setProperty (propDesc, xml->toString (juce::XmlElement::TextFormat().singleLine()), nullptr);
+
+        child.setProperty (propState, slot.state.toBase64Encoding(), nullptr);
+        tree.appendChild (child, nullptr);
+    }
+
+    return tree;
+}
+
+InputPluginChain::Preset InputPluginChain::presetFromValueTree (const juce::ValueTree& tree)
+{
+    Preset preset;
+
+    if (! tree.isValid() || tree.getType() != idChain)
+        return preset;
+
+    preset.name = tree[propName].toString();
+
+    for (const auto& child : tree)
+    {
+        if (child.getType() != idSlot)
+            continue;
+
+        PluginSlotState slot;
+        auto xml = juce::parseXML (child[propDesc].toString());
+
+        if (xml == nullptr || ! slot.description.loadFromXml (*xml))
+            continue; // unreadable description: drop the slot
+
+        slot.state.fromBase64Encoding (child[propState].toString());
+        preset.slots.push_back (std::move (slot));
+    }
+
+    return preset;
+}
+
+juce::MemoryBlock InputPluginChain::presetToMemoryBlock (const Preset& preset)
+{
+    juce::MemoryBlock block;
+    juce::MemoryOutputStream stream (block, false);
+    presetToValueTree (preset).writeToStream (stream);
+    return block;
+}
+
+InputPluginChain::Preset InputPluginChain::presetFromMemoryBlock (const void* data, size_t size)
+{
+    if (data == nullptr || size == 0)
+        return {};
+
+    return presetFromValueTree (juce::ValueTree::readFromData (data, size));
+}
+
+juce::MemoryBlock InputPluginChain::saveState (const juce::String& name) const
+{
+    return presetToMemoryBlock (savePreset (name));
+}
+
+void InputPluginChain::restoreState (const void* data, size_t size)
+{
+    loadPreset (presetFromMemoryBlock (data, size));
+}
+
+void InputPluginChain::restoreStateAsync (const void* data, size_t size, std::function<void (int, int)> done)
+{
+    loadPresetAsync (presetFromMemoryBlock (data, size), std::move (done));
 }

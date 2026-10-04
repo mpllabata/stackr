@@ -1,9 +1,9 @@
 #pragma once
 
 #include <juce_audio_processors/juce_audio_processors.h>
-#include <juce_audio_utils/juce_audio_utils.h>
 
 #include <atomic>
+#include <functional>
 #include <vector>
 
 //==============================================================================
@@ -20,14 +20,23 @@
         third-party plugin does inside its own processBlock.
       - Every other method (scanning, addPlugin/removePlugin, loadPreset) is
         message-thread only. Chain topology is never touched from the audio
-        thread. juce::AudioProcessorGraph::rebuild() is synchronous when called
-        from the thread that owns it (the message thread here), so a preset
-        load's topology swap completes before this call returns.
+        thread. JUCE 8's AudioProcessorGraph builds a new render sequence on the
+        calling (message) thread and hands it to the audio thread through a
+        lock-free exchange; the old sequence keeps ref-counted Node::Ptr's to
+        its processors, so removing a node can never free a processor the audio
+        thread is still running. While the graph's settings and the requested
+        sequence disagree it outputs silence rather than racing. We additionally
+        batch edits (UpdateKind::none + one rebuild()) so the audio thread never
+        sees a half-wired intermediate topology.
       - Preset switches are made inaudible via a short mute-swap-unmute: the
-        audio thread continuously smooths towards an atomic target gain
-        (relaxed load, single writer/single reader per direction), so the
-        message thread only ever needs to flip the target and wait out the
-        ramp -- no additional lock is introduced.
+        audio thread linearly ramps towards an atomic target gain (single writer
+        on the message thread, single reader on the audio thread) and publishes
+        the gain it reached; the message thread waits (bounded, never forever,
+        and not at all if audio isn't running) for the mute to land.
+      - Plugin instantiation: AUv3 plugins must be created asynchronously (or off
+        the message thread). Use loadPresetAsync()/restoreStateAsync() for
+        persisted state; the synchronous addPlugin()/loadPreset() are fine for
+        VST3/AUv2 and tests.
 
     Known simplification (first pass, see .planning/phases/08-tone-chain/08-01-PLAN.md):
     scanning is currently IN-PROCESS (juce::PluginDirectoryScanner). The design
@@ -47,9 +56,12 @@ public:
     void prepare (double sampleRate, int blockSize);
 
     /**
-        Real-time audio thread. `inputMono` may be nullptr (no input device).
-        `outputStereo` must have 2 valid channel pointers, each `numSamples` long.
-        Writes the processed (wet) signal -- does not add to existing content.
+        Real-time audio thread. `inputMono` may be nullptr (no input device ->
+        silence in). `outputStereo` must point at 2 channel pointers (a null
+        channel is skipped), each `numSamples` long. Writes the processed (wet)
+        signal -- does not add to existing content. numSamples larger than the
+        prepared block size is processed in chunks; before prepare() it writes
+        silence. With zero plugins the chain is a pass-through (mono -> L = R).
     */
     void processBlock (const float* inputMono, float* const* outputStereo, int numSamples) noexcept;
 
@@ -103,11 +115,50 @@ public:
     */
     void loadPreset (const Preset& preset);
 
+    /**
+        Same as loadPreset() but instantiates plugins with createPluginInstanceAsync
+        (required for AUv3), one slot at a time, without blocking the message thread
+        between slots. `done` (optional) is called on the message thread with the
+        number of slots loaded/skipped. A newer load request supersedes an in-flight
+        one (the older one's `done` is not called).
+    */
+    void loadPresetAsync (const Preset& preset, std::function<void (int loaded, int skipped)> done = {});
+
+    //==========================================================================
+    // Persistence -- serialise the whole chain (plugin descriptions + state blobs)
+    // so the app can remember the sound across launches. All message-thread only.
+
+    static juce::ValueTree presetToValueTree (const Preset& preset);
+    /** Tolerant: wrong/invalid tree -> empty preset; slots with unparsable descriptions are dropped. */
+    static Preset presetFromValueTree (const juce::ValueTree& tree);
+
+    static juce::MemoryBlock presetToMemoryBlock (const Preset& preset);
+    static Preset presetFromMemoryBlock (const void* data, size_t size);
+
+    juce::MemoryBlock saveState (const juce::String& name = "Current") const;
+    /** Missing/uninstalled plugins are skipped; corrupt data yields an empty chain, never a crash. */
+    void restoreState (const void* data, size_t size);
+    void restoreStateAsync (const void* data, size_t size,
+                            std::function<void (int loaded, int skipped)> done = {});
+
+    //==========================================================================
+    // Test hooks (message thread). Insert an in-process processor at the end of the chain.
+    NodeID addProcessorForTesting (std::unique_ptr<juce::AudioProcessor> processor);
+    /** Gain the audio thread has actually reached (published each chunk). */
+    float getPublishedGain() const noexcept { return publishedGain.load (std::memory_order_relaxed); }
+    void  setTargetGainForTesting (float g) noexcept { targetGain.store (g, std::memory_order_relaxed); }
+
 private:
     //==========================================================================
     void connectChainInOrder();       // message thread only
     void removeAllPluginNodes();      // message thread only
-    void rampTo (float target, int waitMs);
+    /** Sets the target and waits (bounded) until the audio thread reports having reached it.
+        Returns false on timeout or if the audio thread isn't running (never blocks forever). */
+    bool rampAndWait (float target, int timeoutMs);
+    void processChunk (const float* inputMono, float* outL, float* outR, int n) noexcept;
+    NodeID adoptInstance (std::unique_ptr<juce::AudioPluginInstance> instance, const PluginSlotState& slot);
+    struct AsyncLoad;
+    void startAsyncSlot (std::shared_ptr<AsyncLoad> load);
 
     //==========================================================================
     juce::AudioPluginFormatManager formatManager;
@@ -121,14 +172,21 @@ private:
     double currentSampleRate = 44100.0;
     int currentBlockSize = 512;
 
-    // RT-safe mute ramp. Audio thread owns `currentGain` and smooths it towards
-    // `targetGain` every block; the message thread only ever writes `targetGain`.
+    // RT-safe mute ramp. Audio thread owns `currentGain` and moves it linearly towards
+    // `targetGain` (message thread is the only writer) and publishes it in `publishedGain`.
     std::atomic<float> targetGain { 1.0f };
+    std::atomic<float> publishedGain { 1.0f };
+    std::atomic<unsigned> blocksProcessed { 0 };
+    std::atomic<bool> prepared { false };
     float currentGain = 1.0f;
+    float rampStepPerSample = 0.01f; // set in prepare()
+    std::atomic<unsigned> loadGeneration { 0 };
 
     // Pre-allocated scratch buffer for the graph's own processing (RT: no alloc in processBlock).
     juce::AudioBuffer<float> scratchBuffer;
+    float* scratchPtrs[2] = { nullptr, nullptr };
     juce::MidiBuffer scratchMidi; // always empty; the graph API requires a MidiBuffer argument
 
+    JUCE_DECLARE_WEAK_REFERENCEABLE (InputPluginChain)
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (InputPluginChain)
 };

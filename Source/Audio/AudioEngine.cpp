@@ -198,7 +198,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     // Off by default -- disabled path below is byte-for-byte the pre-existing behavior.
     const float* loopInput = input;
 
-    if (toneChainEnabled.load (std::memory_order_relaxed))
+    // numSamples > prepared size (device misbehaving) falls back to the raw input.
+    if (toneChainEnabled.load (std::memory_order_relaxed)
+        && numSamples <= toneChainMono.getNumSamples()
+        && numSamples <= toneChainOutput.getNumSamples())
     {
         inputPluginChain->processBlock (input, toneChainOutputPtrs, numSamples);
 

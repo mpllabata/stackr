@@ -102,3 +102,25 @@ target_compile_options(MidiPedalTests PRIVATE -UNDEBUG)
 target_include_directories(MidiPedalTests PRIVATE Source/Midi)
 target_link_libraries(MidiPedalTests PRIVATE juce::juce_core juce::juce_audio_basics)
 add_test(NAME MidiPedalTests COMMAND MidiPedalTests)
+
+add_executable(InputPluginChainTests
+    Tests/InputPluginChainTests.cpp
+    Source/Audio/InputPluginChain.cpp
+)
+target_compile_definitions(InputPluginChainTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(InputPluginChainTests PRIVATE -UNDEBUG)
+target_include_directories(InputPluginChainTests PRIVATE Source/Audio)
+target_link_libraries(InputPluginChainTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_processors juce::juce_core juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(InputPluginChainTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME InputPluginChainTests COMMAND InputPluginChainTests)
