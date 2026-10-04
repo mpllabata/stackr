@@ -80,6 +80,19 @@ public:
     NodeID addPlugin (const juce::PluginDescription& description);
     void   removePlugin (NodeID nodeId);
 
+    /** Reads the plugin types a single plugin file/bundle exposes (no directory scan). Message thread.
+        Returns an empty array if no registered format recognises the file. */
+    juce::OwnedArray<juce::PluginDescription> findPluginTypesInFile (const juce::File& file);
+
+    /** Appends a plugin using createPluginInstanceAsync (required for AUv3; never blocks the message
+        thread). `done` runs on the message thread: valid NodeID on success, else invalid + error text.
+        Not called if the chain is destroyed first. */
+    void addPluginAsync (const juce::PluginDescription& description,
+                         std::function<void (NodeID, const juce::String& error)> done);
+
+    /** Latency the chain adds (plugins' reported latency through the graph), in samples. Message thread. */
+    int getLatencySamples() const noexcept { return graph.getLatencySamples(); }
+
     /** 1-based reorder within the visible chain (excludes the fixed I/O nodes). */
     void moveUp (NodeID nodeId);
     void moveDown (NodeID nodeId);
@@ -181,6 +194,9 @@ private:
     float currentGain = 1.0f;
     float rampStepPerSample = 0.01f; // set in prepare()
     std::atomic<unsigned> loadGeneration { 0 };
+    // True from loadPresetAsync() until the chain is fully wired. prepare() keeps the output muted
+    // while this is set so a device (re)start mid-load never unmutes a half-built chain.
+    std::atomic<bool> loadInFlight { false };
 
     // Pre-allocated scratch buffer for the graph's own processing (RT: no alloc in processBlock).
     juce::AudioBuffer<float> scratchBuffer;

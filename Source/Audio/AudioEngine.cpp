@@ -293,7 +293,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
 }
 
 //==============================================================================
-// Called on the audio thread just before streaming begins
+// Called just before streaming begins. On CoreAudio this runs on the MESSAGE thread (JUCE
+// opens/restarts devices there), NOT the audio thread. InputPluginChain::prepare() (and the
+// hosted plugins' prepareToPlay) relies on that: it is message-thread-only and may allocate.
 void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
 {
     if (device == nullptr)

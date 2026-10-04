@@ -14,6 +14,7 @@
 #include "UI/GlitchIndicator.h"
 #include "UI/TrackRowComponent.h"
 #include "UI/MainButton.h"
+#include "UI/ToneStrip.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
 #include "Midi/MidiPedalController.h"
@@ -116,6 +117,9 @@ private:
 
     /** Developer loopback latency measurement trigger. */
     juce::TextButton measureLatencyButton { "MEASURE" };
+
+    /** Tone chain strip (Guitar Rig 7 host). Heap-allocated: needs audioEngine constructed first. */
+    std::unique_ptr<ToneStrip> toneStrip;
 
     /** Glitch flash indicator (LED-style, upper area). */
     GlitchIndicator glitchIndicator;

@@ -47,6 +47,10 @@ MainComponent::MainComponent()
     // Glitch indicator
     addAndMakeVisible (glitchIndicator);
 
+    // Tone strip (restores the saved Guitar Rig 7 chain asynchronously)
+    toneStrip = std::make_unique<ToneStrip> (audioEngine);
+    addAndMakeVisible (*toneStrip);
+
     // ------------------------------------------------------------------
     // "No device" message label
     noDeviceLabel.setText ("Connect an audio interface to get started",
@@ -183,7 +187,7 @@ MainComponent::MainComponent()
     startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
-    setSize (800, 820);
+    setSize (800, 820 + ToneStrip::preferredHeight);
 }
 
 MainComponent::~MainComponent()
@@ -192,6 +196,7 @@ MainComponent::~MainComponent()
     removeKeyListener (mainButton.get());
     removeKeyListener (this);
     setLookAndFeel (nullptr);
+    toneStrip->shutdown(); // closes plugin editor + saves chain before the engine goes away
     audioEngine.shutdown();
 }
 
@@ -482,7 +487,7 @@ void MainComponent::timerCallback()
         audioState.measuredLatencySamples.load (std::memory_order_relaxed);
     const int latencyMeasureStatus =
         audioState.latencyMeasureStatus.load (std::memory_order_relaxed);
-    latencyDisplay.setLatency (displayLatencyMs,
+    latencyDisplay.setLatency (displayLatencyMs + toneStrip->getChainLatencyMs(),
                                measuredLatencySamples,
                                latencyMeasureStatus,
                                displaySampleRate);
@@ -586,6 +591,9 @@ void MainComponent::resized()
     topStrip.items.add (juce::FlexItem (measureLatencyButton).withWidth (iconOnly ? 0.0f : 64.0f).withHeight (22.0f));
 
     topStrip.performLayout (topStripBounds.toFloat());
+
+    // ---- Tone strip: Guitar Rig 7 host, between setup strip and track 1 ----
+    toneStrip->setBounds (bounds.removeFromTop (ToneStrip::preferredHeight).reduced (8, 2));
 
     // ---- Transport row: REC + input/monitor knobs + control buttons + latency ----
     // Height budget: 80px so the 72px-tall GainKnobs (18px label + 18px textbox

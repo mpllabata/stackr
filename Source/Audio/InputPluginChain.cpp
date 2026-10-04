@@ -46,10 +46,13 @@ void InputPluginChain::prepare (double sampleRate, int blockSize)
 
     rampStepPerSample = (float) (1.0 / juce::jmax (1.0, muteRampSeconds * currentSampleRate));
 
-    // Start un-muted and settled -- no ramp-in on the first block.
-    currentGain = 1.0f;
-    targetGain.store (1.0f, std::memory_order_relaxed);
-    publishedGain.store (1.0f, std::memory_order_relaxed);
+    // Start settled (no ramp on the first block). Normally un-muted; but if an async load is in
+    // flight the chain is mid-rebuild, so stay muted -- the load's completion sets the target to 1
+    // and the audio thread then ramps up instead of jumping.
+    const float startGain = loadInFlight.load (std::memory_order_acquire) ? 0.0f : 1.0f;
+    currentGain = startGain;
+    targetGain.store (startGain, std::memory_order_relaxed);
+    publishedGain.store (startGain, std::memory_order_relaxed);
 
     connectChainInOrder();
     prepared.store (true, std::memory_order_release);
@@ -180,6 +183,47 @@ InputPluginChain::NodeID InputPluginChain::adoptInstance (std::unique_ptr<juce::
 
     orderedPluginNodes.push_back (node->nodeID);
     return node->nodeID;
+}
+
+juce::OwnedArray<juce::PluginDescription> InputPluginChain::findPluginTypesInFile (const juce::File& file)
+{
+    juce::OwnedArray<juce::PluginDescription> found;
+
+    if (! file.exists())
+        return found;
+
+    for (auto* format : formatManager.getFormats())
+        if (format->fileMightContainThisPluginType (file.getFullPathName()))
+            format->findAllTypesForFile (found, file.getFullPathName());
+
+    return found;
+}
+
+void InputPluginChain::addPluginAsync (const juce::PluginDescription& description,
+                                       std::function<void (NodeID, const juce::String&)> done)
+{
+    juce::WeakReference<InputPluginChain> weakSelf (this);
+
+    formatManager.createPluginInstanceAsync (description, currentSampleRate, currentBlockSize,
+        [weakSelf, onDone = std::move (done)] (std::unique_ptr<juce::AudioPluginInstance> instance,
+                                             const juce::String& error)
+        {
+            auto* chain = weakSelf.get();
+            if (chain == nullptr)
+                return;
+
+            if (instance == nullptr)
+            {
+                if (onDone) onDone ({}, error.isEmpty() ? juce::String ("Plugin failed to load") : error);
+                return;
+            }
+
+            auto id = chain->adoptInstance (std::move (instance), {});
+            chain->connectChainInOrder();
+
+            if (onDone)
+                onDone (id, id.uid != 0 ? juce::String() : juce::String ("Plugin could not be added to the chain"));
+        });
 }
 
 InputPluginChain::NodeID InputPluginChain::addPlugin (const juce::PluginDescription& description)
@@ -331,6 +375,7 @@ bool InputPluginChain::rampAndWait (float target, int timeoutMs)
 void InputPluginChain::loadPreset (const Preset& preset)
 {
     ++loadGeneration; // supersede any async load in flight
+    loadInFlight.store (false, std::memory_order_release);
 
     // Mute before touching the graph's topology.
     rampAndWait (0.0f, muteWaitTimeoutMs);
@@ -379,6 +424,7 @@ void InputPluginChain::loadPresetAsync (const Preset& preset, std::function<void
     load->done = std::move (done);
     load->self = this;
 
+    loadInFlight.store (true, std::memory_order_release);
     rampAndWait (0.0f, muteWaitTimeoutMs);
     removeAllPluginNodes();
     startAsyncSlot (load);
@@ -389,6 +435,7 @@ void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
     if (load->index >= load->preset.slots.size())
     {
         connectChainInOrder();
+        loadInFlight.store (false, std::memory_order_release);
         targetGain.store (1.0f, std::memory_order_relaxed);
 
         if (load->done)

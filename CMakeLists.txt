@@ -48,6 +48,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/MiggyLookAndFeel.cpp
     Source/UI/ReelPlayhead.cpp
     Source/UI/TrackRowComponent.cpp
+    Source/UI/ToneStrip.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
