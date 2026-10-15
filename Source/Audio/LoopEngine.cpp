@@ -82,6 +82,14 @@ void LoopEngine::processBlock (const float* input,
                                float         playbackGain,
                                float         monitorGain)
 {
+    // cancelOverdub(): drop the punch-out ramp. Read BEFORE loopState so that
+    // seeing the flag guarantees we also see the Playing store that preceded it.
+    if (trackState.discardOverdubRamp.load (std::memory_order_acquire))
+    {
+        overdubEnvelope = 0.0f;
+        trackState.discardOverdubRamp.store (false, std::memory_order_relaxed);
+    }
+
     // Acquire current state with acquire semantics so all preceding message-thread
     // stores (loopLength, pendingPlayPos, etc.) are visible.
     const auto state = static_cast<LoopState> (
@@ -467,6 +475,33 @@ void LoopEngine::stopOverdub()
                                 std::memory_order_release);
 
     captureOverdubLayerSnapshot();
+}
+
+// Message thread. Discards an overdub that is still in progress (e.g. a pedal
+// tap that started it turned out to be the first half of a double-tap): the
+// loop returns to its exact pre-overdub content, with nothing to redo.
+// Order matters: (1) leave Overdubbing, (2) tell the audio thread to drop its
+// punch-out ramp, (3) restore under bufferSwapLock. The audio thread holds the
+// lock for a whole block, so by the time (3) acquires it no block is still
+// writing; later blocks see Playing + no ramp and never touch loopBuf.
+void LoopEngine::cancelOverdub()
+{
+    if (getState() != LoopState::Overdubbing)
+        return;
+
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+    trackState.discardOverdubRamp.store (true, std::memory_order_release);
+
+    {
+        juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        loopBuf.copyFrom (0, 0, undoBuf, 0, 0, static_cast<int> (loopLengthSamples));
+    }
+
+    // layerSnapshots is untouched: the overdub layer is only captured by
+    // stopOverdub(), and any older layer[1] already equals the restored loop.
+    trackState.undoAvailable.store (false, std::memory_order_relaxed);
+    trackState.redoAvailable.store (false, std::memory_order_relaxed);
 }
 
 void LoopEngine::stop()

@@ -11,11 +11,7 @@ MidiPedalController::MidiPedalController (juce::AudioDeviceManager& deviceManage
     {
         recognizers[i] = std::make_unique<PedalGestureRecognizer> (
             PedalConfig::HOLD_THRESHOLD_MS,
-            PedalConfig::DOUBLE_TAP_WINDOW_MS,
-            [this, i]()
-            {
-                return listener.pedalShouldDisambiguateTap (scheme.trackForDisambiguation (i));
-            });
+            PedalConfig::DOUBLE_TAP_WINDOW_MS);
 
         recognizers[i]->setGestureCallback ([this, i] (PedalGesture gesture)
         {
@@ -57,7 +53,7 @@ void MidiPedalController::start()
     // interface, which drops MIDI inputs) re-syncs; idempotent, converges.
     deviceManager.addChangeListener (this);
 
-    startTimerHz (30);
+    startTimerHz (PedalConfig::POLL_HZ);
 }
 
 void MidiPedalController::changeListenerCallback (juce::ChangeBroadcaster*)
@@ -137,26 +133,30 @@ void MidiPedalController::handleIncomingMidiMessage (juce::MidiInput*, const juc
     const int buttonIndex = event->buttonIndex;
     const bool isDown = event->isDown;
 
+    // Timestamp NOW, at MIDI arrival, not after the callAsync hop: gesture
+    // timing (double-tap window, hold) must not include message-thread latency.
+    // Same clock as timerCallback()'s poll time.
+    const auto arrivalMs = static_cast<int64_t> (juce::Time::getMillisecondCounterHiRes());
+
     juce::WeakReference<MidiPedalController> safeThis (this);
-    juce::MessageManager::callAsync ([safeThis, buttonIndex, isDown]()
+    juce::MessageManager::callAsync ([safeThis, buttonIndex, isDown, arrivalMs]()
     {
         if (auto* self = safeThis.get())
-            self->handleButtonEvent (buttonIndex, isDown);
+            self->handleButtonEvent (buttonIndex, isDown, arrivalMs);
     });
 }
 
-void MidiPedalController::handleButtonEvent (int buttonIndex, bool isDown)
+void MidiPedalController::handleButtonEvent (int buttonIndex, bool isDown, int64_t arrivalMs)
 {
-    const auto nowMs = static_cast<int64_t> (juce::Time::getMillisecondCounter());
     if (isDown)
-        recognizers[buttonIndex]->onPress (nowMs);
+        recognizers[buttonIndex]->onPress (arrivalMs);
     else
-        recognizers[buttonIndex]->onRelease (nowMs);
+        recognizers[buttonIndex]->onRelease (arrivalMs);
 }
 
 void MidiPedalController::timerCallback()
 {
-    const auto nowMs = static_cast<int64_t> (juce::Time::getMillisecondCounter());
+    const auto nowMs = static_cast<int64_t> (juce::Time::getMillisecondCounterHiRes());
     for (auto& recognizer : recognizers)
         recognizer->poll (nowMs);
 }

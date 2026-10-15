@@ -1,19 +1,17 @@
 #include "PedalGestureRecognizer.h"
 
 PedalGestureRecognizer::PedalGestureRecognizer (int64_t holdThresholdMsIn,
-                                                int64_t doubleTapWindowMsIn,
-                                                StateQuery shouldDisambiguateIn)
+                                                int64_t doubleTapWindowMsIn)
     : holdThresholdMs (holdThresholdMsIn),
-      doubleTapWindowMs (doubleTapWindowMsIn),
-      shouldDisambiguate (std::move (shouldDisambiguateIn))
+      doubleTapWindowMs (doubleTapWindowMsIn)
 {
 }
 
 void PedalGestureRecognizer::reset()
 {
-    phase = Phase::Idle;
+    isDown = false;
     holdFired = false;
-    suppressNextRelease = false;
+    lastPressCanPair = false;
 }
 
 void PedalGestureRecognizer::dispatch (PedalGesture gesture)
@@ -24,73 +22,35 @@ void PedalGestureRecognizer::dispatch (PedalGesture gesture)
 
 void PedalGestureRecognizer::onPress (int64_t nowMs)
 {
-    if (phase == Phase::AwaitingSecondPress)
-    {
-        if ((nowMs - firstReleaseMs) <= doubleTapWindowMs)
-        {
-            // Second press arrived in time: this is a double-tap, resolved now
-            // (on press-down) for responsiveness rather than waiting for release.
-            phase = Phase::Down;
-            pressStartMs = nowMs;
-            holdFired = false;
-            suppressNextRelease = true;
-            dispatch (PedalGesture::DoubleTap);
-            return;
-        }
+    isDown = true;
+    holdFired = false;
+    pressStartMs = nowMs;
 
-        // The double-tap window already expired (poll() hasn't run since --
-        // e.g. a message-thread stall) -- flush the tap that was waiting
-        // before starting this new press, so it isn't silently dropped.
-        dispatch (PedalGesture::Tap);
+    if (lastPressCanPair && (nowMs - lastPressMs) <= doubleTapWindowMs)
+    {
+        // Second press in time: DoubleTap replaces the second Tap. Consume the
+        // pairing so a third quick press is a fresh Tap.
+        lastPressCanPair = false;
+        dispatch (PedalGesture::DoubleTap);
+        return;
     }
 
-    phase = Phase::Down;
-    pressStartMs = nowMs;
-    holdFired = false;
-    suppressNextRelease = false;
+    lastPressCanPair = true;
+    lastPressMs = nowMs;
+    dispatch (PedalGesture::Tap);
 }
 
-void PedalGestureRecognizer::onRelease (int64_t nowMs)
+void PedalGestureRecognizer::onRelease (int64_t)
 {
-    if (phase != Phase::Down)
-        return; // stray release (e.g. after a window already expired), ignore
-
-    if (holdFired)
-    {
-        phase = Phase::Idle;
-        return; // already dispatched Hold from poll(); this release does nothing
-    }
-
-    if (suppressNextRelease)
-    {
-        phase = Phase::Idle;
-        suppressNextRelease = false;
-        return; // this release belongs to the press that already fired DoubleTap
-    }
-
-    if (shouldDisambiguate())
-    {
-        phase = Phase::AwaitingSecondPress;
-        firstReleaseMs = nowMs;
-    }
-    else
-    {
-        phase = Phase::Idle;
-        dispatch (PedalGesture::Tap);
-    }
+    isDown = false;   // act-on-press: nothing to dispatch
 }
 
 void PedalGestureRecognizer::poll (int64_t nowMs)
 {
-    if (phase == Phase::Down && ! holdFired && (nowMs - pressStartMs) >= holdThresholdMs)
+    if (isDown && ! holdFired && (nowMs - pressStartMs) >= holdThresholdMs)
     {
         holdFired = true;
+        lastPressCanPair = false;   // a Hold must not pair with the next press
         dispatch (PedalGesture::Hold);
-    }
-    else if (phase == Phase::AwaitingSecondPress
-             && (nowMs - firstReleaseMs) > doubleTapWindowMs)
-    {
-        phase = Phase::Idle;
-        dispatch (PedalGesture::Tap);
     }
 }

@@ -44,13 +44,12 @@ public:
     public:
         virtual ~Listener() = default;
 
-        /** True if a tap on this track should get the double-tap
-            disambiguation delay right now (e.g. the track is Playing or
-            Overdubbing). Called on the message thread. */
-        virtual bool pedalShouldDisambiguateTap (int trackIndex) = 0;
-
+        /** Fired immediately on press-down (act-on-press). */
         virtual void onPedalTap (int trackIndex) = 0;
         virtual void onPedalHold (int trackIndex) = 0;
+        /** Second press within PedalConfig::DOUBLE_TAP_WINDOW_MS; arrives
+            INSTEAD of a second onPedalTap, after the first Tap already took
+            effect -- the listener must revert/adapt that effect. */
         virtual void onPedalDoubleTap (int trackIndex) = 0;
     };
 
@@ -75,7 +74,7 @@ private:
     void handleIncomingMidiMessage (juce::MidiInput* source, const juce::MidiMessage& message) override;
     void timerCallback() override;
     void changeListenerCallback (juce::ChangeBroadcaster*) override;
-    void handleButtonEvent (int buttonIndex, bool isDown);
+    void handleButtonEvent (int buttonIndex, bool isDown, int64_t arrivalMs);
     void syncMidiDevices (bool retryFailedOpens);
 
     juce::AudioDeviceManager& deviceManager;

@@ -19,7 +19,9 @@
 #include "UI/Theme.h"
 #include "Midi/MidiPedalController.h"
 #include "Midi/PedalScheme.h"
+#include "Midi/PedalDoubleTapPlan.h"
 
+#include <array>
 #include <memory>
 
 //==============================================================================
@@ -79,7 +81,6 @@ private:
 
     //==========================================================================
     // MidiPedalController::Listener
-    bool pedalShouldDisambiguateTap (int trackIndex) override;
     void onPedalTap (int trackIndex) override;
     void onPedalHold (int trackIndex) override;
     void onPedalDoubleTap (int trackIndex) override;
@@ -180,6 +181,9 @@ private:
     // MIDI pedal control (see docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
     PerTrackScheme pedalScheme;
     std::unique_ptr<MidiPedalController> midiPedalController;
+    // State of each track BEFORE its last pedal Tap (act-on-press): lets a
+    // following DoubleTap revert that tap. See PedalDoubleTapPlan.
+    std::array<LoopState, PedalConfig::NUM_BUTTONS> stateBeforeLastPedalTap {};
 
     //==========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)

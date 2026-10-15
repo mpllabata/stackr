@@ -17,13 +17,23 @@ enum class PedalGesture
 
 /**
     PedalGestureRecognizer - turns raw press/release events for ONE button
-    into Tap / Hold / DoubleTap gestures.
+    into Tap / Hold / DoubleTap gestures, ACT-ON-PRESS (Boss RC style):
+
+      - Every press dispatches Tap immediately (no waiting for release or for
+        a possible second press).
+      - A second press whose press-to-press interval is <= doubleTapWindowMs
+        dispatches DoubleTap INSTEAD of a second Tap. The first Tap has
+        already fired, so the owner must undo/adapt its effect (see
+        MainComponent::onPedalDoubleTap). A third quick press starts afresh
+        with a Tap.
+      - A press held for >= holdThresholdMs dispatches Hold (from poll()). The
+        press's Tap already fired; Hold is expected to be destructive (clear).
+      - Release dispatches nothing; it only ends the press.
 
     Pure timing/state logic: no MIDI, no JUCE Timer, no wall-clock access.
-    The owner supplies "now" (milliseconds, any monotonic origin) to every
-    call, and must call poll() periodically (e.g. from its own Timer) so
-    pending hold/double-tap windows can resolve even without a new
-    press/release event arriving.
+    The owner supplies "now" (milliseconds, any monotonic origin, ideally taken
+    at MIDI arrival) to every call, and must call poll() periodically so a
+    held press can resolve to Hold without a new event arriving.
 
     Not thread-safe. All methods must be called from the same thread
     (intended: the message thread).
@@ -31,54 +41,39 @@ enum class PedalGesture
 class PedalGestureRecognizer
 {
 public:
-    using StateQuery = std::function<bool()>;
     using GestureCallback = std::function<void (PedalGesture)>;
 
     /**
-        holdThresholdMs: how long a press must be held before it resolves
-            to Hold instead of Tap.
-        doubleTapWindowMs: after a short release, how long to wait for a
-            second press before resolving to Tap instead of DoubleTap.
-        shouldDisambiguate: called on release to decide whether a tap needs
-            the double-tap disambiguation delay at all. Returning false
-            makes every short press resolve to Tap immediately.
+        holdThresholdMs: how long a press must be held before Hold fires.
+        doubleTapWindowMs: max press-to-press interval for DoubleTap.
     */
-    PedalGestureRecognizer (int64_t holdThresholdMs,
-                            int64_t doubleTapWindowMs,
-                            StateQuery shouldDisambiguate);
+    PedalGestureRecognizer (int64_t holdThresholdMs, int64_t doubleTapWindowMs);
 
     void setGestureCallback (GestureCallback callback) { onGesture = std::move (callback); }
 
-    /** Call when the pedal button goes down. */
+    /** Call when the pedal button goes down (fires Tap or DoubleTap now). */
     void onPress (int64_t nowMs);
 
-    /** Call when the pedal button is released. */
+    /** Call when the pedal button is released (dispatches nothing). */
     void onRelease (int64_t nowMs);
 
-    /**
-        Call periodically (e.g. every 30-60Hz timer tick) so a pending
-        hold threshold or double-tap window can resolve without waiting
-        for the next press/release event.
-    */
+    /** Call periodically so a held press can resolve to Hold. */
     void poll (int64_t nowMs);
 
-    /** Drop any in-flight press / pending tap without dispatching anything
-        (e.g. the pedal vanished mid-hold, so no release will ever arrive). */
+    /** Drop any in-flight press and forget the last tap without dispatching
+        anything (e.g. the pedal vanished mid-hold, so no release will arrive). */
     void reset();
 
 private:
-    enum class Phase { Idle, Down, AwaitingSecondPress };
-
     void dispatch (PedalGesture gesture);
 
     int64_t holdThresholdMs;
     int64_t doubleTapWindowMs;
-    StateQuery shouldDisambiguate;
     GestureCallback onGesture;
 
-    Phase phase = Phase::Idle;
-    int64_t pressStartMs = 0;
-    int64_t firstReleaseMs = 0;
+    bool isDown = false;
     bool holdFired = false;
-    bool suppressNextRelease = false;
+    int64_t pressStartMs = 0;
+    bool lastPressCanPair = false;   // last press fired a plain Tap and no Hold/reset since
+    int64_t lastPressMs = 0;
 };

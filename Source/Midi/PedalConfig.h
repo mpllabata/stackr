@@ -23,7 +23,14 @@ struct PedalConfig
     /** How long a press must be held to resolve as Hold instead of Tap. */
     static constexpr int64_t HOLD_THRESHOLD_MS = 600;
 
-    /** After a short release, how long to wait for a second press before
-        resolving to Tap instead of DoubleTap. */
-    static constexpr int64_t DOUBLE_TAP_WINDOW_MS = 250;
+    /** Act-on-press: every press fires Tap immediately. A second press whose
+        PRESS-TO-PRESS interval (measured at MIDI arrival) is within this window
+        fires DoubleTap instead of a second Tap. Comfortable for a foot double
+        stomp without making two deliberate taps (e.g. overdub in, overdub out
+        a beat later) read as a double. */
+    static constexpr int64_t DOUBLE_TAP_WINDOW_MS = 300;
+
+    /** Hold/clear poll rate. Only affects how late a Hold fires after
+        HOLD_THRESHOLD_MS (<= 10 ms at 100 Hz); taps are never polled. */
+    static constexpr int POLL_HZ = 100;
 };

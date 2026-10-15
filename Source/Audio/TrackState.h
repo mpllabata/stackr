@@ -48,6 +48,11 @@ struct TrackState
     std::atomic<bool> undoAvailable { false };
     std::atomic<bool> redoAvailable { false };
 
+    // Message thread -> audio thread: "an overdub was just cancelled, drop the
+    // punch-out ramp" (LoopEngine::cancelOverdub). Stops the ramp from writing a
+    // few ms of live input into the buffer that was just restored.
+    std::atomic<bool> discardOverdubRamp { false };
+
     // Layer count for UI (written by message thread; read by UI)
     std::atomic<int> layerCount { 0 };
 

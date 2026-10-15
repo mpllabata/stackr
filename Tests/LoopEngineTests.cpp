@@ -252,6 +252,45 @@ int main()
         assert (nearlyEqual (engine.getLayerSnapshots()[1].getSample (0, 0), 6.0f));
     }
 
+    // ---- cancelOverdub: discards the in-progress layer, restores the exact
+    // pre-overdub loop (no remnant of live input), nothing to undo/redo. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+
+        std::vector<float> base = { 5.0f, 6.0f, 7.0f, 8.0f };
+        StereoOutput recOut (4);
+        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+
+        engine.startOverdub();
+        settleOverdubRamp (engine);
+        std::vector<float> overdub = { 1.0f, 1.0f, 1.0f, 1.0f };
+        StereoOutput odOut (4);
+        engine.processBlock (overdub.data(), odOut.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+
+        engine.cancelOverdub();
+        assert (engine.getState() == LoopState::Playing);
+        assert (state.undoAvailable.load() == false);
+        assert (state.redoAvailable.load() == false);
+        assert (engine.getLayerSnapshots().size() == 1);
+
+        // Keep feeding live input: the punch-out ramp must NOT write into the restored loop.
+        for (int b = 0; b < 4; ++b)
+        {
+            StereoOutput o (4);
+            engine.processBlock (overdub.data(), o.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        }
+        for (int i = 0; i < 4; ++i)
+            assert (nearlyEqual (engine.getLoopBuffer().getSample (0, i), base[(size_t) i]));
+
+        // No-op outside Overdubbing
+        engine.cancelOverdub();
+        assert (engine.getState() == LoopState::Playing);
+    }
+
     // ---- Playback gain scales playback output only -- never what is recorded
     // or overdubbed into the loop. ----
     {

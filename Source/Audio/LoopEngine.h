@@ -71,6 +71,7 @@ public:
     static constexpr double SNAP_DOWN_FRACTION = 0.25;
     void startOverdub();            // PLAYING -> OVERDUBBING (snapshots undo buffer + layer)
     void stopOverdub();             // OVERDUBBING -> PLAYING
+    void cancelOverdub();           // OVERDUBBING -> PLAYING, discarding the in-progress layer (restores pre-overdub loop, no redo)
     void stop();                    // PLAYING/OVERDUBBING -> STOPPED
     void resume();                  // STOPPED -> PLAYING (from current pos or start, based on setting)
     void clear();                   // any -> EMPTY (resets everything including layer snapshots)

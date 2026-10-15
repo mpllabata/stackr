@@ -391,19 +391,14 @@ void MainComponent::clearTrack (int trackIndex)
 static_assert (PedalConfig::NUM_BUTTONS <= AudioEngine::NUM_TRACKS,
                "Each pedal button must map to a valid track index");
 
-bool MainComponent::pedalShouldDisambiguateTap (int trackIndex)
-{
-    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
-        return false;
-
-    auto state = audioEngine.getLoopEngine (trackIndex).getState();
-    return state == LoopState::Playing || state == LoopState::Overdubbing;
-}
-
 void MainComponent::onPedalTap (int trackIndex)
 {
     if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
         return;
+
+    // Act-on-press: this runs on press-down. Remember the pre-tap state so a
+    // DoubleTap arriving next can revert it (PedalDoubleTapPlan).
+    stateBeforeLastPedalTap[(size_t) trackIndex] = audioEngine.getLoopEngine (trackIndex).getState();
 
     setActiveTrack (trackIndex);
     handleMainButtonTap (trackIndex);
@@ -424,7 +419,29 @@ void MainComponent::onPedalDoubleTap (int trackIndex)
         return;
 
     setActiveTrack (trackIndex);
-    audioEngine.getLoopEngine (trackIndex).stop();
+
+    // The first tap of this pair already took effect (act-on-press). End up where
+    // the old DoubleTap ("stop the track") would have from the pre-tap state.
+    auto& le = audioEngine.getLoopEngine (trackIndex);
+    const auto plan = PedalDoubleTapPlan::forStateBeforeFirstTap (stateBeforeLastPedalTap[(size_t) trackIndex]);
+    auto live = le.getState();
+
+    if (plan.revert == PedalDoubleTapPlan::Revert::CancelRecording && live == LoopState::Recording)
+    {
+        clearTrack (trackIndex);   // back to Empty (also resets master length if nothing else has content)
+        return;
+    }
+
+    if (plan.revert == PedalDoubleTapPlan::Revert::CancelOverdub && live == LoopState::Overdubbing)
+    {
+        le.cancelOverdub();        // restores the pre-overdub loop; no audible remnant
+        rebuildLayerThumbnails (trackIndex);
+        live = le.getState();
+    }
+
+    if (plan.stopAfter && (live == LoopState::Playing || live == LoopState::Overdubbing
+                           || live == LoopState::Stopped))
+        le.stop();
 }
 
 //==============================================================================

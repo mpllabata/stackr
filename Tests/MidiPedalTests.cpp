@@ -2,107 +2,153 @@
 #include "../Source/Midi/PedalScheme.h"
 #include "../Source/Midi/PedalConfig.h"
 #include "../Source/Midi/PedalMidiParser.h"
+#include "../Source/Midi/PedalDoubleTapPlan.h"
 
 #include <cassert>
 #include <vector>
 
 int main()
 {
-    // --- Plain tap when disambiguation is off: fires immediately on release ---
+    // Helper: recognizer wired to a gesture log (act-on-press, 600 ms hold, 300 ms window)
+    struct Rig
     {
         std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return false; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
+        PedalGestureRecognizer recognizer { 600, 300 };
+        Rig() { recognizer.setGestureCallback ([this] (PedalGesture g) { fired.push_back (g); }); }
+    };
 
-        recognizer.onPress (0);
-        recognizer.onRelease (50);
-
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::Tap);
+    // --- Tap fires on PRESS, immediately; release dispatches nothing ---
+    {
+        Rig r;
+        r.recognizer.onPress (0);
+        assert (r.fired.size() == 1 && r.fired[0] == PedalGesture::Tap);
+        r.recognizer.onRelease (50);
+        r.recognizer.poll (5000);
+        assert (r.fired.size() == 1);
     }
 
-    // --- Hold fires once the press has been held past the threshold ---
+    // --- Hold fires once after the threshold; the press's Tap already fired ---
     {
-        std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return false; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
-
-        recognizer.onPress (0);
-        recognizer.poll (300);   // not yet at threshold
-        assert (fired.empty());
-        recognizer.poll (600);   // at threshold: Hold fires
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::Hold);
-
-        recognizer.poll (900);   // still held: must not fire again
-        assert (fired.size() == 1);
-
-        recognizer.onRelease (950); // release after Hold: no extra dispatch
-        assert (fired.size() == 1);
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.poll (300);
+        assert (r.fired.size() == 1);              // just the Tap
+        r.recognizer.poll (600);
+        assert (r.fired.size() == 2 && r.fired[1] == PedalGesture::Hold);
+        r.recognizer.poll (900);                   // no repeat
+        r.recognizer.onRelease (950);              // release after Hold: nothing
+        assert (r.fired.size() == 2);
     }
 
-    // --- Disambiguation on, no second press: Tap fires after the window elapses ---
+    // --- Short press never produces Hold, even if polled late after release ---
     {
-        std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return true; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
-
-        recognizer.onPress (0);
-        recognizer.onRelease (50);
-        assert (fired.empty()); // waiting to see if a second press arrives
-
-        recognizer.poll (200);  // still inside the 250ms window from release (50)
-        assert (fired.empty());
-
-        recognizer.poll (400);  // 400 - 50 = 350 > 250: window elapsed
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::Tap);
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.onRelease (100);
+        r.recognizer.poll (1000);
+        assert (r.fired.size() == 1);
     }
 
-    // --- Disambiguation on, second press within the window: DoubleTap fires on press-down ---
+    // --- Second press inside the press-to-press window -> DoubleTap, NOT a second Tap ---
     {
-        std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return true; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
-
-        recognizer.onPress (0);
-        recognizer.onRelease (50);
-        recognizer.onPress (150);   // 150 - 50 = 100 <= 250: second tap in time
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::DoubleTap);
-
-        recognizer.onRelease (180); // release of the second press: no extra dispatch
-        assert (fired.size() == 1);
-
-        recognizer.poll (2000);     // long after: nothing pending, no spurious dispatch
-        assert (fired.size() == 1);
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.onRelease (50);
+        r.recognizer.onPress (300);                // exactly at the window edge: still a double
+        assert (r.fired.size() == 2);
+        assert (r.fired[0] == PedalGesture::Tap);
+        assert (r.fired[1] == PedalGesture::DoubleTap);
+        r.recognizer.onRelease (350);
+        r.recognizer.poll (2000);
+        assert (r.fired.size() == 2);
     }
 
-    // --- Disambiguation on, two taps far apart: two separate Taps, not a DoubleTap ---
+    // --- Outside the window -> two plain Taps ---
     {
-        std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return true; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.onRelease (50);
+        r.recognizer.onPress (301);
+        r.recognizer.onRelease (350);
+        assert (r.fired.size() == 2);
+        assert (r.fired[0] == PedalGesture::Tap && r.fired[1] == PedalGesture::Tap);
+    }
 
-        recognizer.onPress (0);
-        recognizer.onRelease (50);
-        recognizer.poll (400);      // window elapses: first Tap
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::Tap);
+    // --- Window is press-to-press, not release-to-press (long first press) ---
+    {
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.onRelease (250);
+        r.recognizer.onPress (400);                // 400 from first press, 150 from release
+        assert (r.fired.size() == 2 && r.fired[1] == PedalGesture::Tap);
+    }
 
-        recognizer.onPress (1000);
-        recognizer.onRelease (1050);
-        recognizer.poll (1400);     // window elapses again: second Tap
-        assert (fired.size() == 2);
-        assert (fired[1] == PedalGesture::Tap);
+    // --- Third quick press after a DoubleTap starts afresh with a Tap ---
+    {
+        Rig r;
+        r.recognizer.onPress (0);   r.recognizer.onRelease (30);
+        r.recognizer.onPress (100); r.recognizer.onRelease (130);
+        r.recognizer.onPress (200); r.recognizer.onRelease (230);
+        assert (r.fired.size() == 3);
+        assert (r.fired[0] == PedalGesture::Tap);
+        assert (r.fired[1] == PedalGesture::DoubleTap);
+        assert (r.fired[2] == PedalGesture::Tap);
+    }
+
+    // --- A Hold does not pair with the next press ---
+    {
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.poll (600);                   // Hold
+        r.recognizer.onRelease (650);
+        r.recognizer.onPress (700);                // 700 > window anyway; use a tight hold to prove pairing is cleared
+        assert (r.fired.back() == PedalGesture::Tap);
+
+        Rig r2;
+        PedalGestureRecognizer tight (100, 1000);  // hold at 100 ms, window 1000 ms
+        std::vector<PedalGesture> f2;
+        tight.setGestureCallback ([&f2] (PedalGesture g) { f2.push_back (g); });
+        tight.onPress (0);
+        tight.poll (100);                          // Hold
+        tight.onRelease (150);
+        tight.onPress (200);                       // inside window, but previous press was a Hold
+        assert (f2.size() == 3 && f2[2] == PedalGesture::Tap);
+    }
+
+    // --- reset() drops a held press and forgets the last tap ---
+    {
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.reset();
+        r.recognizer.poll (1000);                  // no Hold
+        assert (r.fired.size() == 1);              // only the original Tap
+
+        r.recognizer.onPress (1100);               // fresh: Tap, not DoubleTap
+        assert (r.fired.size() == 2 && r.fired[1] == PedalGesture::Tap);
+
+        r.recognizer.reset();
+        r.recognizer.onPress (1200);               // inside window of 1100 but reset in between
+        assert (r.fired.size() == 3 && r.fired[2] == PedalGesture::Tap);
+    }
+
+    // --- Double-tap outcome table (state BEFORE the first tap) ---
+    {
+        using P = PedalDoubleTapPlan;
+        auto e = P::forStateBeforeFirstTap (LoopState::Empty);
+        assert (e.revert == P::Revert::CancelRecording && ! e.stopAfter);
+        auto rec = P::forStateBeforeFirstTap (LoopState::Recording);
+        assert (rec.revert == P::Revert::None && ! rec.stopAfter);
+        auto p = P::forStateBeforeFirstTap (LoopState::Playing);
+        assert (p.revert == P::Revert::CancelOverdub && p.stopAfter);
+        auto o = P::forStateBeforeFirstTap (LoopState::Overdubbing);
+        assert (o.revert == P::Revert::None && o.stopAfter);
+        auto s = P::forStateBeforeFirstTap (LoopState::Stopped);
+        assert (s.revert == P::Revert::None && s.stopAfter);
     }
 
     // --- PerTrackScheme: button N always targets track N ---
     {
         PerTrackScheme scheme;
-
-        assert (scheme.trackForDisambiguation (0) == 0);
-        assert (scheme.trackForDisambiguation (3) == 3);
 
         auto tap = scheme.resolve (2, PedalGesture::Tap);
         assert (tap.gesture == PedalGesture::Tap);
@@ -142,49 +188,6 @@ int main()
 
         auto notController = juce::MidiMessage::noteOn (PedalConfig::MIDI_CHANNEL, 60, (juce::uint8) 100);
         assert (! parsePedalMidiMessage (notController).has_value());
-    }
-
-    // --- Disambiguation on, a late press after the window already expired: the
-    // pending Tap is flushed immediately rather than silently dropped ---
-    {
-        std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return true; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
-
-        recognizer.onPress (0);
-        recognizer.onRelease (50);
-        assert (fired.empty()); // waiting to see if a second press arrives
-
-        // No poll() call here -- the window (50 + 250 = 300) has already
-        // passed by the time this press arrives at 1000, but nothing has
-        // resolved it yet. onPress must flush the pending Tap itself.
-        recognizer.onPress (1000);
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::Tap);
-
-        // The new press (at 1000) should behave like a normal fresh press,
-        // not be corrupted by the flush.
-        recognizer.onRelease (1050);
-        recognizer.poll (1400);
-        assert (fired.size() == 2);
-        assert (fired[1] == PedalGesture::Tap);
-    }
-
-    // --- reset() drops a held press: no Hold fires, next press is fresh ---
-    {
-        std::vector<PedalGesture> fired;
-        PedalGestureRecognizer recognizer (600, 250, []() { return false; });
-        recognizer.setGestureCallback ([&fired] (PedalGesture g) { fired.push_back (g); });
-
-        recognizer.onPress (0);
-        recognizer.reset();
-        recognizer.poll (1000);
-        assert (fired.empty());
-
-        recognizer.onPress (2000);
-        recognizer.onRelease (2050);
-        assert (fired.size() == 1);
-        assert (fired[0] == PedalGesture::Tap);
     }
 
     return 0;
