@@ -57,8 +57,10 @@ public:
     /** Call when the pedal button is released (dispatches nothing). */
     void onRelease (int64_t nowMs);
 
-    /** Call periodically so a held press can resolve to Hold. */
-    void poll (int64_t nowMs);
+    /** Call periodically so a held press can resolve to Hold. buttonStillDown
+        is the button's true physical state (known earlier than onRelease,
+        which may be queued); Hold is suppressed once it is false. */
+    void poll (int64_t nowMs, bool buttonStillDown = true);
 
     /** Drop any in-flight press and forget the last tap without dispatching
         anything (e.g. the pedal vanished mid-hold, so no release will arrive). */

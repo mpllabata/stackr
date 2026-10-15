@@ -82,19 +82,6 @@ void LoopEngine::processBlock (const float* input,
                                float         playbackGain,
                                float         monitorGain)
 {
-    // cancelOverdub(): drop the punch-out ramp. Read BEFORE loopState so that
-    // seeing the flag guarantees we also see the Playing store that preceded it.
-    if (trackState.discardOverdubRamp.load (std::memory_order_acquire))
-    {
-        overdubEnvelope = 0.0f;
-        trackState.discardOverdubRamp.store (false, std::memory_order_relaxed);
-    }
-
-    // Acquire current state with acquire semantics so all preceding message-thread
-    // stores (loopLength, pendingPlayPos, etc.) are visible.
-    const auto state = static_cast<LoopState> (
-        trackState.loopState.load (std::memory_order_acquire));
-
     // Check for pending position update from message thread (resume/clear).
     // This must be checked before we use currentPlayPos.
     if (trackState.hasPendingPlayPos.load (std::memory_order_acquire))
@@ -107,6 +94,23 @@ void LoopEngine::processBlock (const float* input,
     // If message thread holds it (undo/redo in progress), we gracefully skip
     // the lock-protected section and play whatever is in loopBuf currently.
     juce::SpinLock::ScopedTryLockType tryLock (bufferSwapLock);
+
+    // State and the cancel flag are read AFTER the try-lock on purpose. The
+    // message thread (cancelOverdub / undoOverdub out of an overdub) stores
+    // Playing + flag BEFORE taking the lock, so: if we got the lock first, this
+    // whole block finishes before the copy; if the lock is held, we already see
+    // Playing here and never write the loop. Either way no live input or ramp
+    // lands in the restored loop.
+    if (trackState.discardOverdubRamp.load (std::memory_order_acquire))
+    {
+        overdubEnvelope = 0.0f;
+        trackState.discardOverdubRamp.store (false, std::memory_order_relaxed);
+    }
+
+    // Acquire current state with acquire semantics so all preceding message-thread
+    // stores (loopLength, pendingPlayPos, etc.) are visible.
+    const auto state = static_cast<LoopState> (
+        trackState.loopState.load (std::memory_order_acquire));
 
     // A recording just closed into a loop: fade its head and tail so the
     // wrap-around seam never jumps. Retried next block if undo/redo holds the lock.
@@ -559,6 +563,14 @@ void LoopEngine::clear()
 
 void LoopEngine::undoOverdub()
 {
+    // Leave Overdubbing (and drop its punch-out ramp) BEFORE taking the lock, as
+    // in cancelOverdub, so the audio thread cannot write into the restored loop.
+    const bool wasOverdubbing = getState() == LoopState::Overdubbing;
+    trackState.loopState.store (static_cast<int> (LoopState::Playing),
+                                std::memory_order_release);
+    if (wasOverdubbing)
+        trackState.discardOverdubRamp.store (true, std::memory_order_release);
+
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
         // Save current post-overdub state to redoBuf
@@ -575,9 +587,6 @@ void LoopEngine::undoOverdub()
     trackState.redoAvailable.store (true,  std::memory_order_relaxed);
     trackState.layerCount.store (static_cast<int> (layerSnapshots.size()),
                                  std::memory_order_relaxed);
-
-    trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                std::memory_order_release);
 }
 
 void LoopEngine::redoOverdub()

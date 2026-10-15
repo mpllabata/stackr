@@ -40,6 +40,18 @@ int main()
         assert (r.fired.size() == 2);
     }
 
+    // --- Press physically released before the threshold: a poll that runs before
+    // the queued onRelease must not fire Hold ---
+    {
+        Rig r;
+        r.recognizer.onPress (0);
+        r.recognizer.poll (600, /*buttonStillDown*/false);
+        assert (r.fired.size() == 1);              // only the Tap
+        r.recognizer.onRelease (601);
+        r.recognizer.poll (700, false);
+        assert (r.fired.size() == 1);
+    }
+
     // --- Short press never produces Hold, even if polled late after release ---
     {
         Rig r;

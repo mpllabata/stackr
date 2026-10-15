@@ -83,6 +83,8 @@ void MidiPedalController::syncMidiDevices (bool retryFailedOpens)
             deviceManager.setMidiInputDeviceEnabled (*it, false);
             for (auto& recognizer : recognizers)
                 recognizer->reset();   // no release will arrive from a dead device
+            for (auto& down : physicallyDown)
+                down.store (false, std::memory_order_release);
             it = enabledDeviceIdentifiers.erase (it);
         }
         else
@@ -133,6 +135,8 @@ void MidiPedalController::handleIncomingMidiMessage (juce::MidiInput*, const juc
     const int buttonIndex = event->buttonIndex;
     const bool isDown = event->isDown;
 
+    physicallyDown[(size_t) buttonIndex].store (isDown, std::memory_order_release);
+
     // Timestamp NOW, at MIDI arrival, not after the callAsync hop: gesture
     // timing (double-tap window, hold) must not include message-thread latency.
     // Same clock as timerCallback()'s poll time.
@@ -157,6 +161,6 @@ void MidiPedalController::handleButtonEvent (int buttonIndex, bool isDown, int64
 void MidiPedalController::timerCallback()
 {
     const auto nowMs = static_cast<int64_t> (juce::Time::getMillisecondCounterHiRes());
-    for (auto& recognizer : recognizers)
-        recognizer->poll (nowMs);
+    for (size_t i = 0; i < recognizers.size(); ++i)
+        recognizers[i]->poll (nowMs, physicallyDown[i].load (std::memory_order_acquire));
 }

@@ -2,6 +2,7 @@
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <vector>
 
@@ -82,6 +83,11 @@ private:
     Listener& listener;
 
     std::array<std::unique_ptr<PedalGestureRecognizer>, PedalConfig::NUM_BUTTONS> recognizers;
+    // Physical button state, written on the MIDI thread the moment a message
+    // arrives (releases reach the recognizer only after a callAsync hop). poll()
+    // only fires Hold while this is still true, so a press released just under
+    // the threshold can't be cleared by a poll that runs before its release event.
+    std::array<std::atomic<bool>, PedalConfig::NUM_BUTTONS> physicallyDown {};
     std::vector<juce::String> enabledDeviceIdentifiers;
     std::vector<juce::String> failedOpenIdentifiers;   // skipped until the MIDI device list changes
     juce::MidiDeviceListConnection midiListConnection;

@@ -45,9 +45,9 @@ void PedalGestureRecognizer::onRelease (int64_t)
     isDown = false;   // act-on-press: nothing to dispatch
 }
 
-void PedalGestureRecognizer::poll (int64_t nowMs)
+void PedalGestureRecognizer::poll (int64_t nowMs, bool buttonStillDown)
 {
-    if (isDown && ! holdFired && (nowMs - pressStartMs) >= holdThresholdMs)
+    if (isDown && buttonStillDown && ! holdFired && (nowMs - pressStartMs) >= holdThresholdMs)
     {
         holdFired = true;
         lastPressCanPair = false;   // a Hold must not pair with the next press
