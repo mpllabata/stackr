@@ -49,6 +49,9 @@ target_sources(MiggyLoops PRIVATE
     Source/Tone/ToneLibrary.cpp
     Source/Tone/ToneList.cpp
     Source/Tone/ToneSwitcher.cpp
+    Source/Songs/SongModel.cpp
+    Source/Songs/SongLibrary.cpp
+    Source/Songs/SongController.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
@@ -60,6 +63,12 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/TrackRowComponent.cpp
     Source/UI/ToneStrip.cpp
     Source/UI/PedalSetupPanel.cpp
+    Source/UI/Sidebar.cpp
+    Source/UI/ListEditor.cpp
+    Source/UI/SongsPage.cpp
+    Source/UI/TonesPage.cpp
+    Source/UI/PedalSetupPage.cpp
+    Source/UI/AudioPage.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
@@ -234,3 +243,14 @@ if(APPLE)
     target_link_libraries(ToneTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME ToneTests COMMAND ToneTests)
+
+add_executable(SongsTests
+    Tests/SongsTests.cpp
+    Source/Songs/SongModel.cpp
+    Source/Songs/SongLibrary.cpp
+    Source/Songs/SongController.cpp
+)
+target_compile_options(SongsTests PRIVATE -UNDEBUG)
+target_include_directories(SongsTests PRIVATE Source)
+target_link_libraries(SongsTests PRIVATE juce::juce_core juce::juce_events)
+add_test(NAME SongsTests COMMAND SongsTests)

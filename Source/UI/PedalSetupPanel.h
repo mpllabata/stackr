@@ -76,18 +76,3 @@ private:
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PedalSetupPanel)
 };
-
-//==============================================================================
-/** Plain document window hosting the panel. Close hides (the owner keeps it). */
-class PedalSetupWindow final : public juce::DocumentWindow
-{
-public:
-    PedalSetupWindow (MidiPedalController& controller,
-                      PedalLayout initialLayout,
-                      std::function<void (const PedalLayout&)> onLayoutChanged);
-
-    void closeButtonPressed() override;
-
-private:
-    PedalSetupPanel panel;
-};

@@ -328,22 +328,3 @@ void PedalSetupPanel::resized()
 
     statusLabel.setBounds (area.removeFromTop (statusHeight));
 }
-
-//==============================================================================
-PedalSetupWindow::PedalSetupWindow (MidiPedalController& controller,
-                                    PedalLayout initialLayout,
-                                    std::function<void (const PedalLayout&)> onLayoutChanged)
-    : juce::DocumentWindow ("Pedal Setup", th::bgApp, juce::DocumentWindow::closeButton),
-      panel (controller, std::move (initialLayout), std::move (onLayoutChanged))
-{
-    setUsingNativeTitleBar (true);
-    setContentNonOwned (&panel, true);
-    setResizable (false, false);
-    centreWithSize (getWidth(), getHeight());
-}
-
-void PedalSetupWindow::closeButtonPressed()
-{
-    panel.cancelLearning();
-    setVisible (false);
-}

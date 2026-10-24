@@ -38,8 +38,10 @@ enum class PedalActionId
     NextTone, PrevTone,
     FirstTone,         ///< jump to the first tone of the active tone list
 
+    // --- Songs (M7) ---
+    NextSong, PrevSong, ///< step through the active set list (arm + confirm when loops exist)
+
     // --- Reserved (no-ops until their module lands) ---
-    NextSong, PrevSong,
     DrumsStartStop,
     TapTempo
 };
@@ -69,8 +71,7 @@ struct PedalActionRef
 
 inline bool pedalActionIsPlaceholder (PedalActionId id) noexcept
 {
-    return id == PedalActionId::NextSong || id == PedalActionId::PrevSong
-        || id == PedalActionId::DrumsStartStop
+    return id == PedalActionId::DrumsStartStop
         || id == PedalActionId::TapTempo;
 }
 

@@ -59,7 +59,8 @@ int main()
         const auto cat = actionCatalog (4);
         assert (cat.front().id == PedalActionId::None);
         assert (pedalActionIsPlaceholder (PedalActionId::TapTempo));
-        assert (actionLabel ({ PedalActionId::NextSong, 0 }).find ("coming soon") != std::string::npos);
+        assert (! pedalActionIsPlaceholder (PedalActionId::NextSong) && ! pedalActionIsPlaceholder (PedalActionId::PrevSong));
+        assert (actionLabel ({ PedalActionId::TapTempo, 0 }).find ("coming soon") != std::string::npos);
     }
 
     // --- Section actions: no longer placeholders; the section index persists ---
