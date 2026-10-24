@@ -110,6 +110,12 @@ public:
     void sectionResume (int fadeSamples) noexcept;
     /** Armed -> Empty (CAS only; leaves the message-thread-owned bookkeeping alone). */
     void sectionCancelArm() noexcept;
+    /** Group change (M12): Stopped -> Playing from the TOP of the loop with a fade-in. `clock` is the master
+        clock at this sample; the loop's phase origin becomes clock % length so a later rejoin stays consistent
+        (0 when no timeline is running). A Playing track that is fading out just fades back in. */
+    void sectionStartFromTop (int fadeSamples, int64_t clock, bool timelineActive) noexcept;
+    /** Overdubbing -> Playing (the layer is committed up to this sample), no fade, keeps playing. */
+    void sectionEndOverdub() noexcept;
     //==========================================================================
     // Session save/load (M6) -- MESSAGE THREAD ONLY. See docs/superpowers/specs/2026-10-24-sessions-design.md.
     struct SaveSnapshot

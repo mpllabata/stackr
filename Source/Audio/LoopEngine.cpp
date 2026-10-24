@@ -504,6 +504,40 @@ void LoopEngine::sectionResume (int fadeSamples) noexcept
     }
 }
 
+void LoopEngine::sectionStartFromTop (int fadeSamples, int64_t clock, bool timelineActive) noexcept
+{
+    const auto state = getState();
+    sectionStep = 1.0f / static_cast<float> (std::max (fadeSamples, 1));
+
+    if (state == LoopState::Stopped)
+    {
+        if (loopLengthSamples <= 0)
+            return;
+        sectionGain   = 0.0f;
+        sectionTarget = 1.0f;
+        currentPlayPos = 0;
+        phaseOrigin.store (timelineActive ? ((clock % loopLengthSamples) + loopLengthSamples) % loopLengthSamples : 0,
+                           std::memory_order_relaxed);
+        trackState.alignOnResume.store (false, std::memory_order_relaxed);
+        // CAS: a concurrent clear() (-> Empty) must not be overwritten by Playing.
+        int expected = static_cast<int> (LoopState::Stopped);
+        trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                      std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+    else if (state == LoopState::Playing && sectionTarget < 1.0f)
+    {
+        sectionTarget = 1.0f;
+    }
+}
+
+void LoopEngine::sectionEndOverdub() noexcept
+{
+    int expected = static_cast<int> (LoopState::Overdubbing);
+    if (trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                      std::memory_order_acq_rel, std::memory_order_acquire))
+        trackState.overdubEndedByAudio.store (true, std::memory_order_release);
+}
+
 void LoopEngine::sectionCancelArm() noexcept
 {
     int expected = static_cast<int> (LoopState::Armed);

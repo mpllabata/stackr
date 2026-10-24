@@ -123,7 +123,7 @@ void PedalSetupPanel::populateActionBox (juce::ComboBox& box)
         const auto id = catalog[i].id;
         if (i > 0 && id != previous
             && (catalog[i].takesIndex() || previous == PedalActionId::TrackClear
-                || previous == PedalActionId::SwitchSection || id == PedalActionId::NextTone
+                || previous == PedalActionId::SwitchGroup || id == PedalActionId::NextTone
                 || id == PedalActionId::Undo))
             box.addSeparator();
         previous = id;

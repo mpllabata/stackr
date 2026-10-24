@@ -34,7 +34,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
     Source/Audio/LoopEngine.cpp
@@ -55,6 +55,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Songs/SongLibrary.cpp
     Source/Songs/SongController.cpp
     Source/UI/DeviceSelector.cpp
+    Source/UI/GroupsPage.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
     Source/UI/InputMeterComponent.cpp
@@ -116,15 +117,15 @@ target_include_directories(LoopEngineTests PRIVATE Source/Audio)
 target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
 
-add_executable(SectionsTests
-    Tests/SectionsTests.cpp
+add_executable(GroupsTests
+    Tests/GroupsTests.cpp
     Source/Audio/LoopEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
 )
-target_compile_options(SectionsTests PRIVATE -UNDEBUG)
-target_include_directories(SectionsTests PRIVATE Source/Audio)
-target_link_libraries(SectionsTests PRIVATE juce::juce_audio_basics juce::juce_core)
-add_test(NAME SectionsTests COMMAND SectionsTests)
+target_compile_options(GroupsTests PRIVATE -UNDEBUG)
+target_include_directories(GroupsTests PRIVATE Source/Audio)
+target_link_libraries(GroupsTests PRIVATE juce::juce_audio_basics juce::juce_core)
+add_test(NAME GroupsTests COMMAND GroupsTests)
 
 add_executable(RcSyncTests Tests/RcSyncTests.cpp)
 target_compile_options(RcSyncTests PRIVATE -UNDEBUG)
@@ -273,7 +274,7 @@ add_executable(TempoEngineTests
     Tests/TempoEngineTests.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/LoopEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
     Source/Audio/InputPluginChain.cpp

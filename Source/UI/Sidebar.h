@@ -5,11 +5,11 @@
 #include <array>
 #include <functional>
 
-enum class Page { Play = 0, Songs, Tones, PedalSetup, Audio, Drums, Count };
+enum class Page { Play = 0, Groups, Songs, Tones, PedalSetup, Audio, Drums, Count };
 
 //==============================================================================
 /**
-    Sidebar -- left navigation: Play · Songs & Set Lists · Tones · Pedal Setup · Audio (Drums greyed,
+    Sidebar -- left navigation: Play · Groups · Songs & Set Lists · Tones · Pedal Setup · Audio (Drums greyed,
     "coming soon"). Collapsible to a thin strip of initials so Play stays clean. Message thread only.
 */
 class Sidebar final : public juce::Component

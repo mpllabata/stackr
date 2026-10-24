@@ -15,7 +15,8 @@
 #include "UI/TrackRowComponent.h"
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
-#include "UI/SectionHeader.h"
+#include "UI/GroupHeader.h"
+#include "UI/GroupsPage.h"
 #include "UI/TempoStrip.h"
 #include "Audio/TempoGrid.h"
 #include "UI/PedalSetupPanel.h"
@@ -103,14 +104,31 @@ private:
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
 
-    // Track sections (see docs/superpowers/specs/2026-10-24-sections-design.md)
-    void applySectionLayout (const sections::SectionLayout& layout, bool persist);
-    void refreshSectionUi();
-    void moveRowSection (int trackIndex, int direction);
+    // Track groups (M12, docs/superpowers/specs/2026-10-24-groups-design.md; replaces the M4 sections)
+    void applyGroupsConfig (const groups::GroupsConfig& cfg, bool persist);
+    void refreshGroupUi();
     bool trackMayPlayNow (int trackIndex);
-    bool outgoingSectionRecording (int targetSection);
-    void switchToSection (int section);
-    void switchToNextSection();
+    bool otherSetGroupRecording (int targetGroup);
+    bool groupHasContentNow (int group);
+    void switchToGroup (int group, bool immediate);
+    void stepGroups (int direction);
+    int  defaultCurrentGroup() const;
+    void moveTrackToGroup (int trackIndex, int group);          ///< group == MAX_GROUPS: a new group
+    void showTrackMenu (int trackIndex);
+    void showGroupMenu (int group);
+    void renameGroup (int group);
+    void openGroupsPage (int group);
+    void onTrackDragGesture (int trackIndex, TrackRowComponent::GroupGrip::Phase phase, juce::Point<int> screenPos);
+    void onGroupChangedLive();
+    struct LaneLayout
+    {
+        std::array<juce::Rectangle<int>, NUM_TRACKS> row;
+        std::array<juce::Rectangle<int>, groups::MAX_GROUPS> header, block;
+        std::array<bool, groups::MAX_GROUPS> headerShown {};
+        juce::Rectangle<int> newZone;
+    };
+    LaneLayout computeLaneLayout (juce::Rectangle<int> area) const;
+    void layoutLanes (bool animate);
     void showNotice (const juce::String& text, double durationMs = 2500.0);
 
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
@@ -161,7 +179,7 @@ private:
     void clearLoops() override { clearAllTracks(); }
     unsigned loopEpoch() const override { return loopEpochCounter; }
     void applyToneList (const std::vector<juce::String>& ids, bool applyFirst) override;
-    void applySections (const juce::var& sections) override;
+    void applyGroups (const juce::var& groups) override;
     void applyPedal (const juce::var& pedal) override;
     void applyTempo (const juce::var& tempo) override;   ///< no-op until the tempo module is wired
     void confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer) override;
@@ -223,9 +241,23 @@ private:
         constructor takes trackIndex. */
     std::unique_ptr<TrackRowComponent> trackRows[NUM_TRACKS];
 
-    /** Section layout (message-thread copy; the audio thread gets it via AudioEngine::getSections()). */
-    sections::SectionLayout sectionLayout;
-    std::unique_ptr<SectionHeader> sectionHeaders[sections::MAX_SECTIONS];
+    /** Group config (message-thread copy; the audio thread gets it via AudioEngine::getGroups()). */
+    groups::GroupsConfig groupsConfig;
+    std::unique_ptr<GroupHeader> groupHeaders[groups::MAX_GROUPS];
+    GroupDropZone groupDropZone;
+    std::unique_ptr<GroupsPage> groupsPage;
+    juce::Rectangle<int> lanesRect;                  ///< Play-screen lane area (playContainer coordinates)
+    int lastGroupSerial = 0;
+    bool lastPressWasQueueOnly = false;              ///< the last track press only queued a group change (double-tap target)
+    std::array<bool, NUM_TRACKS> lastTapQueuedGroup {};
+    struct DragState
+    {
+        bool active = false;
+        int track = -1;
+        int grabDy = 0;
+        int hover = -1;                              ///< group under the cursor, MAX_GROUPS = the new-group zone, -1 none
+        bool canCreateGroup = false;
+    } drag;
 
     /** Tempo strip + message-thread tempo state (settings key "tempoState"). */
     TempoStrip tempoStrip;
