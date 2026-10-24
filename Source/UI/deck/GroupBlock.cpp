@@ -118,6 +118,14 @@ void GroupBlock::layoutHeader()
     nameRect = { letterRect.getRight() + 12.0f, 10.0f, nameW + 2.0f, 36.0f };
     const float chipW = chipFont.getStringWidthFloat (info.mode) + 16.0f;
     chipRect = { nameRect.getRight() + 12.0f, 10.0f + (36.0f - 22.0f) * 0.5f, chipW, 22.0f };
+    extraChipRects.clear();
+    float cx = chipRect.getRight() + 8.0f;
+    for (auto& c : info.chips)
+    {
+        const float w = chipFont.getStringWidthFloat (c) + 16.0f;
+        extraChipRects.push_back ({ cx, chipRect.getY(), w, 22.0f });
+        cx += w + 8.0f;
+    }
     badgeRect = { w - 16.0f - 220.0f, 10.0f, 220.0f, 36.0f };
 }
 
@@ -204,6 +212,15 @@ void GroupBlock::paint (juce::Graphics& g)
         g.drawText (info.mode, chipRect, juce::Justification::centred, false);
     }
 
+    for (size_t i = 0; i < extraChipRects.size(); ++i)
+    {
+        g.setColour (th::lineBorder.withMultipliedAlpha (ha));
+        g.drawRoundedRectangle (extraChipRects[i].reduced (0.5f), 4.0f, 1.0f);
+        g.setColour (th::fgSecondary.withMultipliedAlpha (ha));
+        g.setFont (chipFont);
+        g.drawText (info.chips[i], extraChipRects[i], juce::Justification::centred, false);
+    }
+
     // badge
     const auto text = badgeText();
     if (text.isNotEmpty())
@@ -281,6 +298,30 @@ juce::String GroupBlock::getTooltip()
 }
 
 //==============================================================================
+class GroupsView::NewZone final : public juce::Component
+{
+public:
+    NewZone() { setInterceptsMouseClicks (false, false); setOpaque (false); }
+    void setHot (bool h) { if (hot != h) { hot = h; repaint(); } }
+    void paint (juce::Graphics& g) override
+    {
+        auto r = getLocalBounds().toFloat().reduced (1.5f);
+        g.setColour (th::bgApp.withAlpha (0.9f));
+        g.fillRoundedRectangle (r, 12.0f);
+        g.setColour (hot ? th::statePlay : th::fgTertiary);
+        const float dashes[] = { 6.0f, 4.0f };
+        juce::Path p, dashed;
+        p.addRoundedRectangle (r, 12.0f);
+        juce::PathStrokeType (hot ? 2.0f : 1.0f).createDashedStroke (dashed, p, dashes, 2);
+        g.fillPath (dashed);
+        g.setFont (Fonts::make (Face::BarlowCondensed, 18.0f, 600, 1.0f));
+        g.drawText ("+ NEW GROUP  -  DROP THE TRACK HERE", getLocalBounds(), juce::Justification::centred, false);
+    }
+private:
+    bool hot = false;
+};
+
+//==============================================================================
 class GroupsView::Ghost final : public juce::Component
 {
 public:
@@ -318,12 +359,14 @@ GroupsView::GroupsView()
         blocks[(size_t) i] = std::make_unique<GroupBlock>();
         auto* b = blocks[(size_t) i].get();
         b->setVisible (false);
-        b->onLetterClicked = [this, i] { if (onLetterClicked) onLetterClicked (i); };
-        b->onModeClicked   = [this, i] { if (onModeClicked) onModeClicked (i); };
-        b->onContextMenu   = [this, i] (juce::Point<int> p) { if (onBlockMenu) onBlockMenu (i, p); };
+        b->onLetterClicked = [this, i] { if (onLetterClicked) onLetterClicked (tags[(size_t) i]); };
+        b->onModeClicked   = [this, i] { if (onModeClicked) onModeClicked (tags[(size_t) i]); };
+        b->onContextMenu   = [this, i] (juce::Point<int> p) { if (onBlockMenu) onBlockMenu (tags[(size_t) i], p); };
         addChildComponent (*b);
     }
     ghost = std::make_unique<Ghost>();
+    newZone = std::make_unique<NewZone>();
+    addChildComponent (*newZone);
     addChildComponent (*ghost);
 }
 
@@ -349,6 +392,7 @@ void GroupsView::setBlocks (const std::vector<BlockSpec>& specs)
         {
             for (auto* l : specs[(size_t) i].lanes)
                 adopt (*l);
+            tags[(size_t) i] = specs[(size_t) i].tag;
             b.setInfo (specs[(size_t) i].info);
             if (b.getLanes() != specs[(size_t) i].lanes)
                 b.setLanes (specs[(size_t) i].lanes);
@@ -407,6 +451,8 @@ void GroupsView::relayout()
 
 int GroupsView::blockAt (juce::Point<int> p) const
 {
+    if (newZone->isVisible() && newZone->getBounds().contains (p))
+        return used;                                    // the "+ new group" zone
     for (int i = 0; i < used; ++i)
         if (blocks[(size_t) i]->getBounds().contains (p))
             return i;
@@ -425,6 +471,12 @@ void GroupsView::dragBegin (TrackLane& lane, const juce::MouseEvent& e)
 {
     dragFrom = blockOf (lane);
     dragTarget = dragFrom;
+    if (canCreateGroup && canCreateGroup (lane))
+    {
+        newZone->setBounds (32, getHeight() - 22 - 44, getWidth() - 64, 44);
+        newZone->setHot (false);
+        newZone->setVisible (true);
+    }
     const auto mouse = e.getEventRelativeTo (this).getPosition();
     const auto laneTopLeft = getLocalPoint (&lane, juce::Point<int>());
     grabOffset = mouse - laneTopLeft;
@@ -449,11 +501,12 @@ void GroupsView::dragMove (TrackLane& lane, const juce::MouseEvent& e)
     const int t = blockAt (mouse);
     if (t != dragTarget)
     {
-        if (dragTarget >= 0 && dragTarget != dragFrom)
+        if (dragTarget >= 0 && dragTarget < used && dragTarget != dragFrom)
             blocks[(size_t) dragTarget]->setDropHighlight (false);
         dragTarget = t;
-        if (dragTarget >= 0 && dragTarget != dragFrom)
+        if (dragTarget >= 0 && dragTarget < used && dragTarget != dragFrom)
             blocks[(size_t) dragTarget]->setDropHighlight (true);
+        newZone->setHot (dragTarget == used);
     }
     juce::ignoreUnused (lane);
 }
@@ -461,13 +514,14 @@ void GroupsView::dragMove (TrackLane& lane, const juce::MouseEvent& e)
 void GroupsView::dragEnd (TrackLane& lane, const juce::MouseEvent&)
 {
     ghost->setVisible (false);
+    newZone->setVisible (false);
     lane.setDragPlaceholder (false);
     for (int i = 0; i < used; ++i)
         blocks[(size_t) i]->setDropHighlight (false);
     const int from = dragFrom, to = dragTarget;
     dragFrom = dragTarget = -1;
     if (to >= 0 && from >= 0 && to != from && onLaneDropped)
-        onLaneDropped (lane, from, to);
+        onLaneDropped (lane, tags[(size_t) from], to == used ? newGroupTag : tags[(size_t) to]);
 }
 
 } // namespace miggy::deck

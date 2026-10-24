@@ -27,7 +27,7 @@ struct FakeHost final : SongHost
     std::vector<juce::String> log;
     std::vector<juce::String> lastToneIds;
     bool lastApplyFirst = false;
-    juce::var lastSections, lastPedal, lastTempo;
+    juce::var lastGroups, lastPedal, lastTempo;
     std::vector<juce::String> notices;
 
     bool hasLoops() const override { return loops; }
@@ -40,7 +40,7 @@ struct FakeHost final : SongHost
     {
         lastToneIds = ids; lastApplyFirst = first; log.push_back (first ? "tones+first" : "tones");
     }
-    void applySections (const juce::var& s) override { lastSections = s; log.push_back ("sections"); }
+    void applyGroups (const juce::var& s) override { lastGroups = s; log.push_back ("groups"); }
     void applyPedal (const juce::var& p) override { lastPedal = p; log.push_back ("pedal"); }
     void applyTempo (const juce::var& t) override { lastTempo = t; log.push_back ("tempo"); }
     void confirmClearLoops (const juce::String&, std::function<void (bool)> a) override
@@ -56,7 +56,7 @@ void testModelRoundTrip()
     Song s;
     s.id = "abc"; s.name = "Wonderwall"; s.order = 3; s.createdMs = 1234567890123LL;
     s.toneIds = { "t1", "t2" };
-    s.sections = obj (R"({"count":2})");
+    s.groups = obj (R"({"count":2})");
     s.pedal = obj (R"({"buttons":[]})");
     s.tempo = obj (R"({"bpm":120})");
     s.sessionPath = "/tmp/x.stackr";
@@ -65,8 +65,8 @@ void testModelRoundTrip()
     assert (fromJson (toJson (s), r));
     assert (r.id == "abc" && r.name == "Wonderwall" && r.order == 3 && r.createdMs == 1234567890123LL);
     assert (r.toneIds.size() == 2 && r.toneIds[1] == "t2");
-    assert (r.hasSections() && r.hasPedalOverride());
-    assert ((int) r.sections.getProperty ("count", 0) == 2);
+    assert (r.hasGroups() && r.hasPedalOverride());
+    assert ((int) r.groups.getProperty ("count", 0) == 2);
     assert ((int) r.tempo.getProperty ("bpm", 0) == 120);
     assert (r.sessionPath == "/tmp/x.stackr");
 
@@ -74,7 +74,7 @@ void testModelRoundTrip()
     empty.id = "e"; empty.name = "Empty";
     Song re;
     assert (fromJson (toJson (empty), re));
-    assert (! re.hasSections() && ! re.hasPedalOverride() && ! re.tempo.isObject() && re.sessionPath.isEmpty());
+    assert (! re.hasGroups() && ! re.hasPedalOverride() && ! re.tempo.isObject() && re.sessionPath.isEmpty());
 
     SetList l;
     l.id = "l1"; l.name = "Friday"; l.songIds = { "a", "b", "c" };
@@ -97,9 +97,15 @@ void testModelCorruption()
 
     // Wrong-typed optionals are tolerated, junk entries are dropped.
     assert (fromJson (R"({"kind":"stackr-song","version":1,"id":"a","name":"x","toneIds":["t",5,"","t",null],
-                          "sections":"oops","pedalLayout":7,"tempo":[],"sessionPath":3,"unknown":true})", s));
+                          "groups":"oops","sections":"oops","pedalLayout":7,"tempo":[],"sessionPath":3,"unknown":true})", s));
     assert (s.toneIds.size() == 1 && s.toneIds[0] == "t");
-    assert (! s.hasSections() && ! s.hasPedalOverride() && s.sessionPath.isEmpty());
+    assert (! s.hasGroups() && ! s.hasPedalOverride() && s.sessionPath.isEmpty());
+
+    // Songs saved by the section version keep their layout: the legacy "sections" object is read as groups (migrated later).
+    assert (fromJson (R"({"kind":"stackr-song","version":1,"id":"a","name":"x","sections":{"version":1,"sections":[]}})", s));
+    assert (s.hasGroups() && s.groups["sections"].isArray());
+    assert (fromJson (R"({"kind":"stackr-song","version":1,"id":"a","name":"x","groups":{"version":2},"sections":{"old":1}})", s));
+    assert (s.groups.hasProperty ("version") && ! s.groups.hasProperty ("old"));      // "groups" wins
 
     SetList l;
     assert (! fromJson ("{}", l));
@@ -183,7 +189,7 @@ void testControllerApply()
     f.host.log.clear();
     assert (f.ctl.selectSong (id) == SongController::SelectResult::Applied);
     assert (f.ctl.getActiveSongId() == id);
-    assert ((int) f.host.lastSections.getProperty ("count", 0) == 2);
+    assert ((int) f.host.lastGroups.getProperty ("count", 0) == 2);
     assert (f.host.lastPedal.isObject());
     assert ((int) f.host.lastTempo.getProperty ("bpm", 0) == 90);
     assert (f.host.lastToneIds.size() == 2 && f.host.lastApplyFirst);
@@ -192,7 +198,7 @@ void testControllerApply()
     // A song without layout data applies "void" (= defaults) so the previous song's layout never leaks.
     const auto id2 = f.ctl.createSong ("Plain");
     assert (f.ctl.selectSong (id2) == SongController::SelectResult::Applied);
-    assert (f.host.lastSections.isVoid() && f.host.lastPedal.isVoid() && f.host.lastToneIds.empty());
+    assert (f.host.lastGroups.isVoid() && f.host.lastPedal.isVoid() && f.host.lastToneIds.empty());
 
     assert (f.ctl.selectSong ("nope") == SongController::SelectResult::NotFound);
 

@@ -2,6 +2,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "TrackState.h"
 #include "RcSync.h"
+#include "Declick.h"
 #include <atomic>
 #include <vector>
 
@@ -110,6 +111,18 @@ public:
     void sectionResume (int fadeSamples) noexcept;
     /** Armed -> Empty (CAS only; leaves the message-thread-owned bookkeeping alone). */
     void sectionCancelArm() noexcept;
+    /** Group change (M12): Stopped -> Playing from the TOP of the loop with a fade-in. `clock` is the master
+        clock at this sample; the loop's phase origin becomes clock % length so a later rejoin stays consistent
+        (0 when no timeline is running). A Playing track that is fading out just fades back in. */
+    void sectionStartFromTop (int fadeSamples, int64_t clock, bool timelineActive) noexcept;
+    /** Overdubbing -> Playing (the layer is committed up to this sample), no fade, keeps playing. */
+    void sectionEndOverdub() noexcept;
+    /** Stop right now with no fade (an overdub is ended first). Only for a track exactly at its loop end, where the
+        seam fade already brought the tail to ~0, so nothing of the next pass is heard. */
+    void sectionStopNow() noexcept;
+    /** Arms (fadeSamples > 0) / disarms (0) a fade that ends exactly at the loop end: playback gain ramps from 1 to 0 over the
+        last `fadeSamples` of the loop (positional, so it is correct whenever the stop lands on the wrap). */
+    void sectionArmWrapFade (int fadeSamples) noexcept { wrapFade = fadeSamples > 0 ? fadeSamples : 0; }
     //==========================================================================
     // Session save/load (M6) -- MESSAGE THREAD ONLY. See docs/superpowers/specs/2026-10-24-sessions-design.md.
     struct SaveSnapshot
@@ -228,6 +241,9 @@ private:
                           float inputGain, float targetEnvelope);
     LoopState lastProcessedState = LoopState::Empty;
     int       declickSamples     = 240;
+    DeclickGhost ghost;   // fades out what a stop/clear/undo/redo/cancel removes (see Declick.h)
+    /** Message thread: snapshot the audio about to be removed, if a loop is sounding. True = publish() it afterwards. */
+    bool captureGhostIfSounding();
     float     overdubEnvelope    = 0.0f;
 
     // RC sync (audio thread only, except buffers allocated in prepare()).
@@ -251,6 +267,7 @@ private:
     float sectionGain   = 1.0f;
     float sectionTarget = 1.0f;
     float sectionStep   = 0.0f;
+    int   wrapFade      = 0;     ///< audio thread only: positional fade-out over the last N samples of the loop (0 = off)
     void finishSectionFadeIfDone() noexcept;
 
     static constexpr double MAX_LOOP_MINUTES = 5.0;

@@ -10,7 +10,7 @@
 /**
     SongsPage -- three columns:
       SONGS (create / rename / delete / reorder / select)
-      SONG DETAIL (tone list from the library, capture sections + pedal layout, use the active tone list)
+      SONG DETAIL (tone list from the library, capture groups + pedal layout, use the active tone list)
       SET LISTS (pick / create / rename / delete, songs in the set list, make active)
     Pure view over SongController + ToneStrip; refresh() is called whenever either changes.
 */
@@ -19,7 +19,7 @@ class SongsPage final : public juce::Component
 public:
     SongsPage (SongController& controller, ToneStrip& toneStrip);
 
-    /** Called with the song id when the user presses "Capture sections + pedal layout". */
+    /** Called with the song id when the user presses "Capture groups + pedal layout". */
     std::function<void (const juce::String&)> onCaptureLayout;
 
     void refresh();
@@ -47,7 +47,7 @@ private:
     juce::Label detailTitle, detailInfo;
     ListEditor toneList { "TONES (pedal steps through these in order)" };
     juce::TextButton addTone { "Add tone" }, removeTone { "Remove" }, toneUp { "Up" }, toneDown { "Down" },
-                     useActiveTones { "Use active tone list" }, captureLayout { "Capture sections + pedal" },
+                     useActiveTones { "Use active tone list" }, captureLayout { "Capture groups + pedal" },
                      clearPedal { "Clear pedal override" };
     // Column 3
     juce::Label setListTitle { {}, "SET LISTS" };

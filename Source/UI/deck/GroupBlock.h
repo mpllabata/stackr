@@ -21,6 +21,7 @@ struct GroupInfo
     juce::String name { "Group" };
     juce::String mode { "EXCLUSIVE" }; ///< chip text
     juce::String badge;                ///< right-aligned text; "" = derived from status ("LIVE" / "NEXT - AT BAR 1" / "")
+    std::vector<juce::String> chips;   ///< extra read-only chips after the mode chip ("STEP 2/3", "REPEAT 1/2")
     Status status = Status::Idle;
     bool plainLetter = false;          ///< Free-style letter: outlined, never filled (a block that just plays through)
     bool alwaysLive = false;           ///< Free blocks: not dimmed when not "selected"
@@ -28,7 +29,7 @@ struct GroupInfo
 
     bool operator== (const GroupInfo& o) const noexcept
     {
-        return letter == o.letter && name == o.name && mode == o.mode && badge == o.badge && status == o.status
+        return letter == o.letter && name == o.name && mode == o.mode && badge == o.badge && chips == o.chips && status == o.status
             && plainLetter == o.plainLetter && alwaysLive == o.alwaysLive && switchable == o.switchable;
     }
 };
@@ -84,6 +85,7 @@ private:
     bool lastIdle = false;
 
     juce::Rectangle<float> letterRect, chipRect, badgeRect, nameRect;
+    std::vector<juce::Rectangle<float>> extraChipRects;
     juce::Font letterFont, nameFont, chipFont, badgeFont;
     Hot hot = Hot::None, pressed = Hot::None;
 
@@ -95,7 +97,9 @@ private:
 class GroupsView final : public juce::Component
 {
 public:
-    struct BlockSpec { GroupInfo info; std::vector<TrackLane*> lanes; };
+    /** `tag` is the owner's id for the block (e.g. the group index); callbacks report tags, not positions. */
+    struct BlockSpec { int tag = 0; GroupInfo info; std::vector<TrackLane*> lanes; };
+    static constexpr int newGroupTag = -2;
 
     static constexpr int maxBlocks = 6;
 
@@ -110,16 +114,19 @@ public:
 
     void frame (double nowSec);
 
-    std::function<void (int block)> onLetterClicked, onModeClicked;
-    std::function<void (int block, juce::Point<int> screenPos)> onBlockMenu;
-    /** A lane was dropped on another block (not its own). */
-    std::function<void (TrackLane& lane, int fromBlock, int toBlock)> onLaneDropped;
+    std::function<void (int tag)> onLetterClicked, onModeClicked;
+    std::function<void (int tag, juce::Point<int> screenPos)> onBlockMenu;
+    /** A lane was dropped on another block (not its own); toTag == newGroupTag for the "+ new group" zone. */
+    std::function<void (TrackLane& lane, int fromTag, int toTag)> onLaneDropped;
+    /** Asked when a drag starts: may the "+ new group" drop zone be offered for this lane? */
+    std::function<bool (TrackLane& lane)> canCreateGroup;
 
     void resized() override;
     void paint (juce::Graphics&) override {}
 
 private:
     class Ghost;
+    class NewZone;
     void relayout();
     void adopt (TrackLane& lane);
     int blockAt (juce::Point<int> p) const;
@@ -130,6 +137,8 @@ private:
     std::array<std::unique_ptr<GroupBlock>, maxBlocks> blocks;
     int used = 0;
     std::unique_ptr<Ghost> ghost;
+    std::unique_ptr<NewZone> newZone;
+    std::array<int, maxBlocks> tags {};
     juce::Point<int> grabOffset;
     int dragFrom = -1, dragTarget = -1;
     std::vector<TrackLane*> adopted;

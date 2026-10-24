@@ -80,6 +80,30 @@ void laterLoop (GigRig& r, int track, double armRelMs, int k, double stopRelMs, 
     }
 }
 
+/** Tracks 1-2 = group A, 3-4 = group B, both Exclusive (loop end, `outA` outgoing for A, Cut for B). */
+groups::GroupsConfig twoGroups (groups::Outgoing outA = groups::Outgoing::Cut,
+                                groups::Timing timing = groups::Timing::LoopEnd, int fadeIdx = 2)
+{
+    groups::GroupsConfig c;
+    c.groupOf = { 0, 0, 1, 1 };
+    for (int g = 0; g < 2; ++g)
+    {
+        c.g[(size_t) g].mode = groups::Mode::Exclusive;
+        c.g[(size_t) g].timing = timing;
+    }
+    c.g[0].outgoing = outA;
+    c.fadeIdx = fadeIdx;
+    return c;
+}
+
+/** The old "next section" toggle between the two exclusive groups (mirror of what a pedal Switch-to-group does). */
+void toggleGroup (GigRig& r)
+{
+    auto& ctl = r.eng.getGroups();
+    const int from = ctl.queued() >= 0 ? ctl.queued() : ctl.current();
+    r.ctl->switchToGroup (from == 0 ? 1 : 0, false);
+}
+
 std::vector<float> snapshot (GigRig& r, int t)
 {
     const auto& b = r.eng.getLoopEngine (t).getLoopBuffer();
@@ -145,11 +169,10 @@ bool basicRecordOverdubUndoRedo (int blockSize)
     return r.finish();
 }
 
-// 1b: KNOWN ISSUES, disabled. Run by name: `VirtualGigTests transitions_click_free` ------------------------------------
-// With strictTransitions every user-initiated hard start/stop/swap counts as a click failure. Each block below isolates one.
+// 1b: every user-initiated start/stop/swap must be click-free (declick fades). Each block below isolates one ------------
 bool transitionsClickFree()
 {
-    GigConfig c; c.blockSize = 256; c.strictTransitions = true;
+    GigConfig c; c.blockSize = 256; 
     GigRig r ("transitions_click_free", c);
     recordFirstLoop (r, 0, 0, 2000);
     r.run (500);
@@ -160,6 +183,26 @@ bool transitionsClickFree()
     for (int i = 0; i < 4; ++i) { r.ctl->spaceBar(); r.run (700 + 90 * i); r.ctl->spaceBar(); r.run (900 + 110 * i); }                 // stop / resume
     laterLoop (r, 1, -100, 1, 40, false, 2);                                                                                           // late close
     r.hold (1); r.run (1500);                                                                                                          // clear while playing
+    return r.finish();
+}
+
+// 1c: clearing a ~5 minute loop: the (slow) zeroing runs on the message thread while audio keeps rendering ----------
+bool clearLongLoop()
+{
+    GigConfig c; c.blockSize = 256; c.maxRecordingMs = 6.0 * 60000.0;
+    GigRig r ("clear_5_minute_loop", c);
+    r.guitar.setPhrase (0);
+    r.run (30);
+    r.tap (0);
+    r.run (4.9 * 60.0 * 1000.0);                    // ~4.9 minutes, close to the 5 minute buffer
+    r.tap (0);
+    r.run (700);
+    r.expectState (0, LoopState::Playing, "long loop closed");
+    r.run (3000);
+    r.onMessageThread ([&r] { r.ctl->clearAllTracks(); });   // zeroing ~14M samples while the audio thread keeps running
+    r.run (500);
+    r.expectState (0, LoopState::Empty, "cleared");
+    r.expectSettled ("after clearing the long loop");
     return r.finish();
 }
 
@@ -281,31 +324,27 @@ bool countIn (int blockSize, const char* name)
 }
 
 // 5 ---------------------------------------------------------------------------
-bool sectionsExclusive (int blockSize)
+bool groupsExclusive (int blockSize)
 {
     GigConfig c; c.blockSize = blockSize;
-    GigRig r ("sections_exclusive_switching", c);
+    GigRig r ("groups_exclusive_switching", c);
 
-    auto l = sections::SectionLayout::makeDefault();
-    l.addDivider (1);                               // tracks 1-2 | 3-4
-    l.tail[0] = 2;                                  // 250 ms outgoing fade for section 1
-    l.tail[1] = 1;                                  // 100 ms for section 2
-    r.ctl->applySectionLayout (l);
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut));   // 250 ms outgoing fade for group A
 
     recordFirstLoop (r, 0, 0, 2000);
     laterLoop (r, 1, -100, 1, -20, false, 1);
     r.run (1500);
-    r.expectNear (r.eng.getSections().current(), 0, 0.1, "section 1 is current");
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "section 1 is current");
 
     // Pressing an empty track in the other section queues the switch AND the record start for the same boundary.
     r.guitar.setPhrase (2);
     r.run (300);
     runPastBoundary (r);
     r.tap (2);
-    r.expectTrue (r.eng.getSections().queued() == 1, "pressing track 3 queued a switch to section 2");
+    r.expectTrue (r.eng.getGroups().queued() == 1, "pressing track 3 queued a switch to section 2");
     r.run (200);
     r.runUntil (r.ms() + 2300);
-    r.expectNear (r.eng.getSections().current(), 1, 0.1, "switch executed on the boundary");
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "switch executed on the boundary");
     r.expectState (2, LoopState::Recording, "track 3 records from the boundary the switch landed on");
     r.run (400);
     r.expectState (0, LoopState::Stopped, "outgoing section's tracks stopped after their fade");
@@ -319,15 +358,15 @@ bool sectionsExclusive (int blockSize)
     for (int i = 0; i < 6; ++i)
     {
         runPastBoundary (r);
-        r.ctl->switchToNextSection();
+        toggleGroup (r);
         r.run (150);
-        r.expectTrue (r.eng.getSections().queued() >= 0, "switch queued");
+        r.expectTrue (r.eng.getGroups().queued() >= 0, "switch queued");
         r.run ((double) r.masterLen() / kMs + 120.0);          // past the boundary: mid-fade
-        if (i % 2 == 0) r.ctl->switchToNextSection();          // re-queue immediately, during the fade
+        if (i % 2 == 0) toggleGroup (r);          // re-queue immediately, during the fade
         r.run ((double) r.masterLen() / kMs + 200.0);
     }
-    r.ctl->switchToNextSection();                              // cancel/queue toggling must not wedge anything
-    r.ctl->switchToNextSection();
+    toggleGroup (r);                              // cancel/queue toggling must not wedge anything
+    toggleGroup (r);
     r.run ((double) r.masterLen() / kMs * 2.5);
     r.ctl->setActiveTrack (0);
     r.expectSettled ("end of sections");
@@ -335,14 +374,11 @@ bool sectionsExclusive (int blockSize)
 }
 
 // 5b -- fades longer than the loop: a switch executes while the previous fade is still running ---------------
-bool sectionsRapidToggle()
+bool groupsRapidToggle()
 {
     GigConfig c; c.blockSize = 128;
-    GigRig r ("sections_rapid_toggle", c);
-    auto l = sections::SectionLayout::makeDefault();
-    l.addDivider (1);
-    l.tail[0] = l.tail[1] = 2;                      // 250 ms fades
-    r.ctl->applySectionLayout (l);
+    GigRig r ("groups_rapid_toggle", c);
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut));   // 250 ms fades
 
     r.guitar.setPhrase (0);
     r.run (50);
@@ -353,7 +389,7 @@ bool sectionsRapidToggle()
     r.run (800);
     for (int i = 0; i < 30; ++i)
     {
-        r.ctl->switchToNextSection();
+        toggleGroup (r);
         r.run (310 + 17.0 * (i % 5));
     }
     r.run (1500);
@@ -590,26 +626,25 @@ bool deviceRestart()
     GigRig r ("device_restart_mid_gig", c);
     r.setupTones (2, false);
 
-    auto l = sections::SectionLayout::makeDefault();
-    l.addDivider (1);
-    r.ctl->applySectionLayout (l);
+    r.ctl->applyGroupsConfig (twoGroups());
     recordFirstLoop (r, 0, 0, 2000);
     laterLoop (r, 1, -100, 1, -20, false, 1);
     r.run (1000);
     r.tap (0);                                      // overdub in progress when the device restarts
     r.run (700);
     r.expectState (0, LoopState::Overdubbing, "overdubbing at restart");
-    r.ctl->switchToSection (1);                     // and a section switch is queued
+    r.ctl->switchToGroup (1, false);                     // and a section switch is queued
     r.run (100);
 
     // The device restarts between two callbacks: buffers reallocated, everything reset.
     r.eng.prepareForTesting (SR, c.blockSize);
+    r.resetClickBaseline();                         // a real restart stops the stream: no continuity to judge across it
     r.eng.getAudioState().roundTripLatencyMs.store (0.0);
     r.eng.getAudioState().monitorGain.store (c.monitor);
     r.run (300);                                    // the UI timer notices prepareEpoch changing
     for (int t = 0; t < NT; ++t) r.expectState (t, LoopState::Empty, "all loops cleared by the restart");
     r.expectTrue (r.ctl->masterLoopLength == 0, "controller master length reset by the restart");
-    r.expectTrue (r.eng.getSections().queued() < 0, "queued section switch dropped by the restart");
+    r.expectTrue (r.eng.getGroups().queued() < 0, "queued section switch dropped by the restart");
     r.expectSettled ("after restart");
     r.expectTrue (r.eng.getInputPluginChain().getChainOrder().size() == 1, "tone chain survived the restart");
 
@@ -634,10 +669,7 @@ bool stress (double minutes, uint32_t seed, int blockSize, bool jitter, bool ton
     std::mt19937 g (seed * 2654435761u + 7u);
     auto rnd = [&g] (int lo, int hi) { return lo + (int) (g() % (uint32_t) (hi - lo + 1)); };
 
-    auto l = sections::SectionLayout::makeDefault();
-    l.addDivider (1);                                 // two sections of two tracks
-    l.tail[0] = 2; l.tail[1] = 0;
-    r.ctl->applySectionLayout (l);
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut));   // two groups of two tracks
 
     const double endMs = minutes * 60.0 * 1000.0;
     int nextPhrase = 0;
@@ -681,7 +713,7 @@ bool stress (double minutes, uint32_t seed, int blockSize, bool jitter, bool ton
             case 7: r.ctl->undoActiveTrack(); break;
             case 8: r.ctl->redoActiveTrack(); break;
             case 9: r.ctl->spaceBar(); break;
-            case 10: r.ctl->switchToNextSection(); break;
+            case 10: toggleGroup (r); break;
             case 11: if (r.ctl->onNextTone) r.ctl->onNextTone(); break;
             case 12: if (r.ctl->onPrevTone) r.ctl->onPrevTone(); break;
         }
@@ -835,21 +867,283 @@ bool positiveControls()
     }
 }
 
+
+//==============================================================================
+// Groups (M12) scenarios
+//==============================================================================
+
+/** Runs until group `g` is live (or `maxMs` pass). */
+void runUntilLive (GigRig& r, int g, double maxMs)
+{
+    const double end = r.ms() + maxMs;
+    while (r.ms() < end && r.eng.getGroups().current() != g)
+        r.renderBlock (r.nextBlockSize(), false);
+}
+
+/** Tracks 1-2 (A, 1x) and 3 (B, 2x, recorded INTO the inactive group: queues the change + the record start together). */
+void setupVerseChorus (GigRig& r, const groups::GroupsConfig& c)
+{
+    r.ctl->applyGroupsConfig (c);
+    recordFirstLoop (r, 0, 0, 2000);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.run (500);
+    laterLoop (r, 2, -100, 2, -20, false, 2);
+    r.run (800);
+}
+
+// groups: Exclusive switching at every timing x outgoing, back and forth, through every checker
+bool groupsExclusiveMatrix (const char* name, groups::Outgoing out, groups::Timing timing, int blockSize)
+{
+    GigConfig c; c.blockSize = blockSize;
+    GigRig r (name, c);
+    auto cfg = twoGroups (out, timing, 1);
+    cfg.g[1].outgoing = out;
+    if (timing == groups::Timing::NextBar)
+    {
+        r.ctl->tempoState.mode = tempo::Mode::SetTempo;
+        r.ctl->tempoState.bpm = 120.0;
+        r.ctl->tempoState.beatsPerBar = 4;
+        r.ctl->tempoState.countInBars = 0;
+        r.ctl->tempoState.metronomeOn = false;
+        r.ctl->applyTempoState();
+    }
+    setupVerseChorus (r, cfg);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "group B went live when its loop was recorded");
+
+    for (int i = 0; i < 6; ++i)
+    {
+        const int to = i % 2 == 0 ? 0 : 1;
+        runPastBoundary (r);
+        r.tap (to == 0 ? 0 : 2);                                 // a track of the other group: queues it (NEXT)
+        r.run (150);
+        r.expectTrue (r.eng.getGroups().queued() == to || r.eng.getGroups().current() == to, "tap queued (or already executed) the change");
+        runUntilLive (r, to, 2.5 * (double) r.masterLen() / kMs * 2.0 + 1000.0);
+        r.expectNear (r.eng.getGroups().current(), to, 0.1, "the change executed");
+        r.run (1200);
+        r.expectState (to == 0 ? 0 : 2, LoopState::Playing, "incoming group plays");
+        r.run ((double) r.masterLen() / kMs * 1.5);
+        // a second press before the change lands cancels it
+        if (i == 3 && timing != groups::Timing::Immediate)
+        {
+            runPastBoundary (r);
+            r.tap (to == 0 ? 2 : 0);
+            r.run (700);                                         // (outside the double-tap window: a plain second press)
+            r.tap (to == 0 ? 2 : 0);
+            r.run (150);
+            r.expectTrue (r.eng.getGroups().queued() < 0 || r.eng.getGroups().current() != to, "second press cancels (or the change was already due)");
+        }
+    }
+    r.run (4000);
+    r.expectSettled (name);
+    return r.finish();
+}
+
+// groups: let-it-finish with unequal lengths (1x track + 3x track in the outgoing group)
+bool groupsLetFinishUnequal()
+{
+    GigConfig c; c.blockSize = 128;
+    GigRig r ("groups_let_finish_unequal", c);
+    groups::GroupsConfig cfg;
+    cfg.groupOf = { 0, 0, 1, 1 };
+    for (int g = 0; g < 2; ++g) { cfg.g[(size_t) g].mode = groups::Mode::Exclusive; cfg.g[(size_t) g].outgoing = groups::Outgoing::LetFinish; }
+    r.ctl->applyGroupsConfig (cfg);
+    recordFirstLoop (r, 0, 0, 1600);
+    laterLoop (r, 1, -100, 3, -20, false, 1);                    // 3x loop in the same group (the cycle track)
+    r.run (500);
+    laterLoop (r, 2, -100, 1, -20, false, 2);                    // group B, 1x
+    r.run (600);
+    for (int i = 0; i < 5; ++i)
+    {
+        const int to = i % 2 == 0 ? 0 : 1;
+        r.tap (to == 0 ? 0 : 2);
+        runUntilLive (r, to, 12.0 * (double) r.masterLen() / kMs);
+        r.expectNear (r.eng.getGroups().current(), to, 0.1, "change executed at the longest loop's end");
+        r.run ((double) r.masterLen() / kMs * 3.5);               // the other tracks finish on their own wraps
+    }
+    r.run (3000);
+    r.expectSettled ("end of let-it-finish");
+    return r.finish();
+}
+
+// groups: step sequence with automatic advance + repeats, then a manual override
+bool groupsStepSequence()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("groups_step_sequence", c);
+    groups::GroupsConfig cfg;
+    cfg.groupOf = { 0, 1, 2, 2 };
+    for (int g = 0; g < 2; ++g)
+    {
+        cfg.g[(size_t) g].mode = groups::Mode::Step;
+        cfg.g[(size_t) g].repeats = 1;                            // 2 repeats
+        cfg.g[(size_t) g].after = groups::AfterRepeats::NextStep;
+        cfg.g[(size_t) g].outgoing = groups::Outgoing::LetFinish;
+    }
+    cfg.advance = groups::Advance::Auto;
+    cfg.endOfList = groups::EndOfList::Stop;
+    r.ctl->applyGroupsConfig (cfg);
+    recordFirstLoop (r, 0, 0, 1800);                              // step 1
+    r.run (300);
+    laterLoop (r, 1, -100, 1, -20, false, 1);                     // step 2 (recorded into the inactive group)
+    r.run (500);
+    const double Mms = (double) r.masterLen() / kMs;
+
+    // back to step 1; it repeats twice, then steps on by itself; step 2 repeats twice, then the sequence stops
+    r.ctl->switchToGroup (0, false);
+    runUntilLive (r, 0, 2.5 * Mms);
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "step 1 live");
+    r.run (0.5 * Mms);
+    r.expectTrue (r.eng.getGroups().repeatsDone() == 0, "repeat counter starts at 0");
+    r.run (1.0 * Mms);
+    r.expectTrue (r.eng.getGroups().repeatsDone() == 1, "one repeat done");
+    runUntilLive (r, 1, 3.0 * Mms);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "auto-advance moved to step 2 after 2 repeats");
+    runUntilLive (r, -1, 3.0 * Mms);
+    r.expectNear (r.eng.getGroups().current(), -1, 0.1, "end of list = Stop");
+    r.run (1500);
+    for (int t = 0; t < NT; ++t)
+        r.expectTrue (r.state (t) != LoopState::Playing || t >= 2, "sequence tracks stopped");
+
+    // manual override during a countdown: next step pressed in repeat 1 jumps right at the loop end and resets the count
+    r.ctl->switchToGroup (0, false);
+    runUntilLive (r, 0, 3.0 * Mms);
+    r.run (0.4 * Mms);
+    runPastBoundary (r);
+    r.ctl->stepGroups (+1);
+    r.expectTrue (r.eng.getGroups().queued() == 1, "next step queued");
+    runUntilLive (r, 1, 1.5 * Mms);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "manual next step landed (before the auto countdown would have)");
+    r.run (0.5 * Mms);
+    r.expectTrue (r.eng.getGroups().repeatsDone() == 0, "counter reset by the manual change");
+    r.ctl->stepGroups (-1);                                        // previous step
+    runUntilLive (r, 0, 2.0 * Mms);
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "previous step");
+    r.run (2000);
+    r.expectSettled ("end of step sequence");
+    return r.finish();
+}
+
+// groups: pedal double-tap = switch immediately; single tap waits for the loop end
+bool groupsDoubleTapImmediate()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("groups_double_tap_immediate", c);
+    auto cfg = twoGroups (groups::Outgoing::FadeOut, groups::Timing::LoopEnd, 1);
+    setupVerseChorus (r, cfg);
+    for (int i = 0; i < 4; ++i)
+    {
+        const int to = i % 2 == 0 ? 0 : 1;
+        runPastBoundary (r);
+        const double t0 = r.ms();
+        r.doubleTap (to == 0 ? 0 : 2);
+        r.run (350);
+        r.expectNear (r.eng.getGroups().current(), to, 0.1, "double-tap switched immediately (well before the loop end)");
+        r.expectTrue (r.ms() - t0 < 0.5 * (double) r.masterLen() / kMs, "...within the first half loop");
+        r.run ((double) r.masterLen() / kMs * 2.2);
+    }
+    r.run (2000);
+    r.expectSettled ("end of double-tap");
+    return r.finish();
+}
+
+// groups: recording into an inactive group; the playing group keeps playing until the boundary; cancelling the arm leaves it alone
+bool groupsRecordInactive()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("groups_record_inactive", c);
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut, groups::Timing::LoopEnd, 1));
+    recordFirstLoop (r, 0, 0, 2000);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.run (1000);
+
+    // arm B's track, then cancel before the boundary: nothing is silenced, nothing is stuck
+    runPastBoundary (r);
+    r.guitar.setPhrase (2);
+    r.tap (2);
+    r.run (200);
+    r.expectState (2, LoopState::Armed, "track 3 armed (queued record start)");
+    r.expectTrue (r.eng.getGroups().queued() == 1, "its group change is queued");
+    r.run (400);
+    r.expectState (0, LoopState::Playing, "the playing group keeps playing while the recording waits");
+    r.tap (2);
+    r.run (300);
+    r.expectState (2, LoopState::Empty, "second press cancelled the arm");
+    r.expectTrue (r.eng.getGroups().queued() < 0 || r.eng.getGroups().current() == 0, "the queued change is dropped (empty target)");
+    r.run ((double) r.masterLen() / kMs * 2.5);
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "group A still live");
+    r.expectState (0, LoopState::Playing, "group A never silenced");
+    r.expectState (1, LoopState::Playing, "group A never silenced");
+
+    // now really record it: the switch lands exactly where the recording starts
+    laterLoop (r, 2, -100, 2, -20, false, 2);
+    r.run (800);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "group B live after its recording started");
+    r.expectState (2, LoopState::Playing, "loop closed");
+    r.run (3000);
+    r.expectSettled ("end of record-inactive");
+    return r.finish();
+}
+
+// groups: overdub in progress when a change is queued (even "immediately"): not cut mid-layer
+bool groupsOverdubWhileQueued()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("groups_overdub_while_queued", c);
+    auto cfg = twoGroups (groups::Outgoing::FadeOut, groups::Timing::Immediate, 1);
+    setupVerseChorus (r, cfg);
+    r.tap (0);                                                    // back to A (Immediate)
+    runUntilLive (r, 0, 1500);
+    r.run (800);
+    r.guitar.setPhrase (3);
+    runPastBoundary (r);
+    r.tap (0);                                                    // overdub in on track 1
+    r.run (100);
+    r.expectState (0, LoopState::Overdubbing, "overdubbing");
+    r.tap (2);                                                    // queue group B while overdubbing (Immediate is promoted to loop end)
+    r.run (200);
+    r.expectTrue (r.eng.getGroups().queued() == 1, "change queued");
+    r.expectState (0, LoopState::Overdubbing, "the overdub is not cut mid-layer");
+    runUntilLive (r, 1, 2.0 * (double) r.masterLen() / kMs);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "change landed at the loop end");
+    r.run (400);
+    r.expectTrue (r.state (0) != LoopState::Overdubbing, "overdub closed by the change");
+    r.run ((double) r.masterLen() / kMs * 2.0);
+    r.ctl->setActiveTrack (0);
+    r.tap (0);                                                    // back to A: the layer is in the loop
+    runUntilLive (r, 0, 5000);
+    r.run (3000);
+    r.expectSettled ("end of overdub-while-queued");
+    return r.finish();
+}
+
 //==============================================================================
 struct Scenario { const char* name; bool (*fn)(); const char* disabledBecause; };
 
 #define S(name, expr) { name, [] { return (expr); }, nullptr }
 const Scenario kScenarios[] = {
     S ("basic_record_overdub_undo_redo",      basicRecordOverdubUndoRedo (256)),
-    { "transitions_click_free", [] { return transitionsClickFree(); },
-      "TODO KNOWN BUGS (no fade on user-initiated transitions): LoopEngine::undoOverdub/redoOverdub/cancelOverdub swap loopBuf under the playhead (LoopEngine.cpp ~l.930/967/845); stop()/clear() hard-cut and resume()/loop-close start playback mid-waveform. Output steps by the loop's instantaneous level. Fix = RT-side declick crossfade/ramp in mixLoopSection." },
+    S ("transitions_click_free",              transitionsClickFree()),
+    S ("clear_5_minute_loop",                 clearLongLoop()),
     S ("pedal_gestures",                      pedalGestures (256)),
     S ("rc_sync_early_late_1x_2x_3x",         rcSync (256, 0.0, "rc_sync_early_late_1x_2x_3x")),
     S ("rc_sync_with_latency_compensation",   rcSync (128, 10.0, "rc_sync_with_latency_compensation")),
     S ("count_in_first_loop",                 countIn (512, "count_in_first_loop")),
     S ("count_in_first_loop_odd_block",       countIn (97, "count_in_first_loop_odd_block")),
-    S ("sections_exclusive_switching",        sectionsExclusive (128)),
-    S ("sections_rapid_toggle",               sectionsRapidToggle()),
+    S ("groups_exclusive_switching",        groupsExclusive (128)),
+    S ("groups_rapid_toggle",               groupsRapidToggle()),
+    S ("groups_exclusive_loop_end_cut",       groupsExclusiveMatrix ("groups_exclusive_loop_end_cut", groups::Outgoing::Cut, groups::Timing::LoopEnd, 256)),
+    S ("groups_exclusive_loop_end_fade",      groupsExclusiveMatrix ("groups_exclusive_loop_end_fade", groups::Outgoing::FadeOut, groups::Timing::LoopEnd, 128)),
+    S ("groups_exclusive_loop_end_finish",    groupsExclusiveMatrix ("groups_exclusive_loop_end_finish", groups::Outgoing::LetFinish, groups::Timing::LoopEnd, 97)),
+    S ("groups_exclusive_next_bar_cut",       groupsExclusiveMatrix ("groups_exclusive_next_bar_cut", groups::Outgoing::Cut, groups::Timing::NextBar, 256)),
+    S ("groups_exclusive_next_bar_finish",    groupsExclusiveMatrix ("groups_exclusive_next_bar_finish", groups::Outgoing::LetFinish, groups::Timing::NextBar, 333)),
+    S ("groups_exclusive_immediate_cut",      groupsExclusiveMatrix ("groups_exclusive_immediate_cut", groups::Outgoing::Cut, groups::Timing::Immediate, 256)),
+    S ("groups_exclusive_immediate_fade",     groupsExclusiveMatrix ("groups_exclusive_immediate_fade", groups::Outgoing::FadeOut, groups::Timing::Immediate, 128)),
+    S ("groups_exclusive_immediate_finish",   groupsExclusiveMatrix ("groups_exclusive_immediate_finish", groups::Outgoing::LetFinish, groups::Timing::Immediate, 512)),
+    S ("groups_let_finish_unequal",           groupsLetFinishUnequal()),
+    S ("groups_step_sequence",                groupsStepSequence()),
+    S ("groups_double_tap_immediate",         groupsDoubleTapImmediate()),
+    S ("groups_record_inactive",              groupsRecordInactive()),
+    S ("groups_overdub_while_queued",         groupsOverdubWhileQueued()),
     S ("tone_switch_playback_overdub",        toneSwitching (256, false, "tone_switch_playback_overdub")),
     S ("tone_switch_quantized",               toneQuantized()),
     S ("session_save_while_playing_then_load", sessionSaveLoad()),

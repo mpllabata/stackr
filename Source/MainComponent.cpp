@@ -139,6 +139,9 @@ MainComponent::MainComponent()
         // lanes are parented into the group blocks by PlayView::groups (see setupDeck / refreshDeckBlocks)
     }
 
+    groupsPage = std::make_unique<GroupsPage>();
+    groupsPage->onChanged = [this] (const groups::GroupsConfig& c) { applyGroupsConfig (c, true); };
+
     // Track rows are opaque and always-visible, so bring these two overlay
     // labels back in front of them (otherwise they're permanently hidden).
     noDeviceLabel.toFront (false);
@@ -212,17 +215,21 @@ MainComponent::MainComponent()
     }
 
     // ------------------------------------------------------------------
-    // Restore the saved section layout (needs every component to exist: it triggers resized())
+    // Restore the saved group config (needs every component to exist: it triggers a lane layout).
+    // Settings written by the section version ("sectionLayout") are migrated by GroupsConfig::fromJson.
     {
-        sections::SectionLayout initial = sections::SectionLayout::makeDefault();
+        groups::GroupsConfig initial = groups::GroupsConfig::makeDefault();
         if (auto* settings = audioEngine.getUserSettings())
-            if (settings->containsKey ("sectionLayout"))
-            {
-                sections::SectionLayout saved;
-                if (sections::SectionLayout::fromJson (settings->getValue ("sectionLayout").toStdString(), saved))
-                    initial = saved;     // malformed data falls back to the default layout
-            }
-        applySectionLayout (initial, false);
+        {
+            groups::GroupsConfig saved;
+            if (settings->containsKey ("groupsConfig")
+                && groups::GroupsConfig::fromJson (settings->getValue ("groupsConfig").toStdString(), saved))
+                initial = saved;
+            else if (settings->containsKey ("sectionLayout")
+                     && groups::GroupsConfig::fromJson (settings->getValue ("sectionLayout").toStdString(), saved))
+                initial = saved;     // migrated old layout; malformed data falls back to the default
+        }
+        applyGroupsConfig (initial, false);
     }
 
     // Initialize active track and visibility
@@ -281,31 +288,35 @@ void MainComponent::handleMainButtonTap (int trackIndex)
     auto& le = audioEngine.getLoopEngine (trackIndex);
     auto state = le.getState();
 
-    // Sections: activating a track in a switching section that isn't current queues a switch
-    // that lands on the next master-loop boundary (the audio thread does the actual switch).
+    // Groups: activating a track in an exclusive/step group that isn't live queues a change to that group
+    // (the audio thread executes it at the group's timing, sample-accurately).
+    int queueGroupAfter = -1;
+    lastPressWasQueueOnly = false;
     {
-        auto& ctl = audioEngine.getSections();
-        const int sec = sectionLayout.sectionForTrack (trackIndex);
-        const auto plan = sections::planPress (sectionLayout, trackIndex, state, ctl.current(), ctl.queued(),
-                                               outgoingSectionRecording (sec));
+        auto& ctl = audioEngine.getGroups();
+        const int grp = groupsConfig.groupForTrack (trackIndex);
+        const auto plan = groups::planPress (groupsConfig, trackIndex, state, ctl.current(), ctl.queued(),
+                                             otherSetGroupRecording (grp));
         switch (plan)
         {
-            case sections::PressPlan::Proceed:
+            case groups::PressPlan::Proceed:
                 break;
-            case sections::PressPlan::QueueThenProceed:
-                ctl.requestSwitch (sec);
+            case groups::PressPlan::QueueThenProceed:
+                queueGroupAfter = grp;     // queued AFTER the track is armed/recording (the audio thread drops a change to an empty group)
                 break;
-            case sections::PressPlan::QueueOnly:
-                ctl.requestSwitch (sec);
+            case groups::PressPlan::QueueOnly:
+                if (! groupHasContentNow (grp)) return;
+                ctl.requestSwitch (grp);
+                lastPressWasQueueOnly = true;
                 return;
-            case sections::PressPlan::CancelQueueThenProceed:
+            case groups::PressPlan::CancelQueueThenProceed:
                 ctl.cancelSwitch();
                 break;
-            case sections::PressPlan::CancelQueueOnly:
+            case groups::PressPlan::CancelQueueOnly:
                 ctl.cancelSwitch();
                 return;
-            case sections::PressPlan::Refuse:
-                showNotice ("Finish recording before switching sections");
+            case groups::PressPlan::Refuse:
+                showNotice ("Finish recording before switching groups");
                 return;
         }
     }
@@ -392,6 +403,17 @@ void MainComponent::handleMainButtonTap (int trackIndex)
     else if (state == LoopState::Stopped)
     {
         le.resume();
+    }
+
+    if (queueGroupAfter >= 0)
+    {
+        // Recording into a group that is not live: the playing group keeps playing until the recording's own start
+        // boundary (master boundary; right away when there is no master yet), then the change lands exactly there.
+        const auto now = le.getState();
+        if (now == LoopState::Armed || now == LoopState::Recording)
+            audioEngine.getGroups().requestSwitch (queueGroupAfter,
+                                                   masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
+                                                                        : (int) groups::Timing::Immediate);
     }
 }
 
@@ -495,10 +517,15 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         return true;
     }
 
-    // N = switch to the next section (keyboard twin of the pedal action)
+    // N / B = next / previous step (keyboard twins of the pedal actions)
     if (kc == 'N' && ! key.getModifiers().isAnyModifierKeyDown())
     {
-        switchToNextSection();
+        stepGroups (+1);
+        return true;
+    }
+    if (kc == 'B' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        stepGroups (-1);
         return true;
     }
 
@@ -631,12 +658,16 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
         case PedalActionId::PrevTone:  toneStrip->prevTone();  break;
         case PedalActionId::FirstTone: toneStrip->firstTone(); break;
 
-        case PedalActionId::SwitchSection:
-            switchToSection (action.track);
+        case PedalActionId::SwitchGroup:
+            switchToGroup (action.track, gesture == PedalGesture::DoubleTap);
             break;
 
-        case PedalActionId::NextSection:
-            switchToNextSection();
+        case PedalActionId::NextStep:
+            stepGroups (+1);
+            break;
+
+        case PedalActionId::PrevStep:
+            stepGroups (-1);
             break;
 
         case PedalActionId::NextSong:
@@ -665,6 +696,7 @@ void MainComponent::pedalTrackCycle (int trackIndex, int buttonIndex)
 
     setActiveTrack (trackIndex);
     handleMainButtonTap (trackIndex);
+    lastTapQueuedGroup[(size_t) trackIndex] = lastPressWasQueueOnly;
 }
 
 void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture, int buttonIndex)
@@ -679,6 +711,27 @@ void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture, int bu
                               && juce::Time::getMillisecondCounterHiRes() - last.timeMs
                                      <= (double) PedalConfig::DOUBLE_TAP_WINDOW_MS + 150.0;
     lastPedalCycle[(size_t) trackIndex].button = -1;
+
+    // Double-tap on a track whose first tap only queued a group change = switch to that group NOW.
+    if (revertsFirstTap && lastTapQueuedGroup[(size_t) trackIndex])
+    {
+        lastTapQueuedGroup[(size_t) trackIndex] = false;
+        const int grp = groupsConfig.groupForTrack (trackIndex);
+        auto& ctl = audioEngine.getGroups();
+        if (ctl.queued() == grp)
+            ctl.requestSwitch (grp, (int) groups::Timing::Immediate);
+        return;
+    }
+    lastTapQueuedGroup[(size_t) trackIndex] = false;
+
+    // The first tap may have queued a group change together with a record start (Empty track in another set group):
+    // the revert takes that back too.
+    if (revertsFirstTap)
+    {
+        auto& groupCtl = audioEngine.getGroups();
+        if (groupCtl.queued() >= 0 && groupCtl.queued() == groupsConfig.groupForTrack (trackIndex))
+            groupCtl.cancelSwitch();
+    }
 
     if (! revertsFirstTap)
     {
@@ -778,117 +831,248 @@ void MainComponent::clearAllTracks()
     masterTrackIndex = 0;
     audioEngine.setMasterLength (0, 0);
     onMasterChanged();
-    audioEngine.getSections().setCurrent (defaultCurrentSection());   // drops any queued switch
+    audioEngine.getGroups().setCurrent (defaultCurrentGroup());   // drops any queued change
     updateTrackVisibility();
 }
 
 //==============================================================================
-// Track sections
+// Track groups (M12)
 
-int MainComponent::defaultCurrentSection() const
+int MainComponent::defaultCurrentGroup() const
 {
-    for (int s = 0; s < sectionLayout.numSections(); ++s)
-        if (sectionLayout.isSwitching (s))
-            return s;
-    return 0;
-}
-
-void MainComponent::applySectionLayout (const sections::SectionLayout& l, bool persist)
-{
-    const auto old = sectionLayout;
-    auto& ctl = audioEngine.getSections();
-    const int oldCur = ctl.current();
-    ctl.cancelSwitch();          // drop any queued switch BEFORE the new layout is visible (indices change)
-    sectionLayout = l;
-    ctl.publish (l);
-
-    // Keep "current" on the same TRACKS: remap through the old layout. Only fall back to
-    // playing-state / first switching section if that does not give a switching section.
-    int cur = l.sectionForTrack (old.firstTrack (oldCur));
-    if (! l.isSwitching (cur))
+    auto& self = const_cast<MainComponent&> (*this);
+    int firstUsed = -1;
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
     {
-        cur = -1;
-        for (int t = 0; t < NUM_TRACKS && cur < 0; ++t)
-        {
-            const auto st = audioEngine.getLoopEngine (t).getState();
-            if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
-                && l.isSwitching (l.sectionForTrack (t)))
-                cur = l.sectionForTrack (t);
-        }
-        if (cur < 0)
-            cur = defaultCurrentSection();
+        if (! groupsConfig.inSet (g) || groupsConfig.trackCount (g) == 0)
+            continue;
+        if (firstUsed < 0)
+            firstUsed = g;
+        if (self.groupHasContentNow (g))
+            return g;
     }
-    ctl.setCurrent (cur);
-
-    if (persist)
-        if (auto* settings = audioEngine.getUserSettings())
-        {
-            settings->setValue ("sectionLayout", juce::String (l.toJson()));
-            settings->saveIfNeeded();
-        }
-
-    refreshSectionUi();
-    resized();
+    return firstUsed;
 }
 
-void MainComponent::refreshSectionUi()
+bool MainComponent::groupHasContentNow (int group)
 {
-    refreshDeckBlocks();     // header / letter / badge / dimming of the group blocks (MainComponentDeck.cpp)
-}
-
-void MainComponent::moveRowSection (int trackIndex, int direction)
-{
-    auto l = sectionLayout;
-    const bool changed = direction > 0 ? l.dragRowDown (trackIndex) : l.dragRowUp (trackIndex);
-    if (changed)
-        applySectionLayout (l, true);
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        if (groupsConfig.groupForTrack (t) == group && audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
+            return true;
+    return false;
 }
 
 bool MainComponent::trackMayPlayNow (int trackIndex)
 {
-    const int s = sectionLayout.sectionForTrack (trackIndex);
-    return ! sectionLayout.isSwitching (s) || s == audioEngine.getSections().current();
+    const int g = groupsConfig.groupForTrack (trackIndex);
+    return ! groupsConfig.inSet (g) || g == audioEngine.getGroups().current();
 }
 
-bool MainComponent::outgoingSectionRecording (int targetSection)
+bool MainComponent::otherSetGroupRecording (int targetGroup)
 {
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
-        const int s = sectionLayout.sectionForTrack (t);
-        if (s != targetSection && sectionLayout.isSwitching (s)
-            && audioEngine.getLoopEngine (t).getState() == LoopState::Recording)
+        const int g = groupsConfig.groupForTrack (t);
+        if (g != targetGroup && groupsConfig.inSet (g) && audioEngine.getLoopEngine (t).getState() == LoopState::Recording)
             return true;
     }
     return false;
 }
 
-void MainComponent::switchToSection (int section)
+void MainComponent::applyGroupsConfig (const groups::GroupsConfig& in, bool persist)
 {
-    if (! sectionLayout.isSwitching (section))
-        return;
+    auto l = in;
+    l.normalise();
+    const auto old = groupsConfig;
+    auto& ctl = audioEngine.getGroups();
+    groupsConfig = l;
 
-    auto& ctl = audioEngine.getSections();
-    if (section == ctl.current() || section == ctl.queued())
+    // Membership or a mode changed: the queue, repeat counter and "let it finish" marks are reset. Any other edit
+    // (rename, timing, transitions, repeats ...) leaves a queued change and the running count alone.
+    bool reset = old.groupOf != l.groupOf;
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
+        reset = reset || old.g[(size_t) g].mode != l.g[(size_t) g].mode;
+
+    // Keep "live" on the same TRACKS: map every old group to the new group that holds its first track.
+    std::array<int, groups::MAX_GROUPS> remap {};
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
     {
-        ctl.cancelSwitch();           // already there / already queued: toggles the pending switch off
-        return;
+        const int t0 = old.firstTrack (g);
+        remap[(size_t) g] = t0 >= 0 ? l.groupForTrack (t0) : -1;
     }
-    if (outgoingSectionRecording (section))
+    // Fallback live group: whatever is sounding in an exclusive/step group, else the first one with content.
+    int fallback = -1;
+    for (int t = 0; t < NUM_TRACKS && fallback < 0; ++t)
     {
-        showNotice ("Finish recording before switching sections");
-        return;
+        const auto st = audioEngine.getLoopEngine (t).getState();
+        if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+            && l.inSet (l.groupForTrack (t)))
+            fallback = l.groupForTrack (t);
     }
-    ctl.requestSwitch (section);
-    setActiveTrack (sectionLayout.firstTrack (section));
+    if (fallback < 0)
+        fallback = defaultCurrentGroup();
+
+    auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice();
+    if (device != nullptr && device->isPlaying())
+    {
+        // The audio thread applies the hand-over atomically at its next block (so an automatic advance that lands
+        // meanwhile is never overwritten) and fades out anything it finds sounding outside the live group (no click).
+        ctl.applyConfig (l, remap, fallback, reset);
+    }
+    else
+    {
+        // No audio thread running: nothing can race, set everything now (also keeps the UI right).
+        const int oldCur = ctl.current();
+        ctl.publish (l);
+        int cur = (oldCur >= 0) ? remap[(size_t) oldCur] : -1;
+        if (cur < 0 || ! l.inSet (cur))
+            cur = fallback;
+        if (reset)
+            ctl.setCurrent (cur);
+        else
+            ctl.setCurrentFromAudio (cur, false);
+    }
+
+    if (persist)
+        if (auto* settings = audioEngine.getUserSettings())
+        {
+            settings->setValue ("groupsConfig", juce::String (l.toJson()));
+            settings->saveIfNeeded();
+        }
+
+    if (groupsPage != nullptr)
+        groupsPage->setConfig (l);
+    refreshGroupUi();
 }
 
-void MainComponent::switchToNextSection()
+void MainComponent::refreshGroupUi()
 {
-    auto& ctl = audioEngine.getSections();
-    const int from = ctl.queued() >= 0 ? ctl.queued() : ctl.current();
-    const int next = sections::nextSwitchingSection (sectionLayout, from);
-    if (next >= 0)
-        switchToSection (next);
+    refreshDeckBlocks();     // letter / name / mode / LIVE-NEXT-step badges and dimming of the group blocks
+
+    auto& ctl = audioEngine.getGroups();
+    if (ctl.changeSerial() != lastGroupSerial)
+    {
+        lastGroupSerial = ctl.changeSerial();
+        onGroupChangedLive();
+    }
+}
+
+// A change just executed on the audio thread: follow it with the active-track selection when the old group owned it.
+void MainComponent::onGroupChangedLive()
+{
+    auto& ctl = audioEngine.getGroups();
+    const int cur = ctl.current();
+    if (cur >= 0 && groupsConfig.groupForTrack (activeTrack) == ctl.lastFrom())
+    {
+        const int first = groupsConfig.firstTrack (cur);
+        if (first >= 0)
+            setActiveTrack (first);
+    }
+}
+
+//------------------------------------------------------------------------------
+// Switching (pedal actions, menu, keyboard)
+
+void MainComponent::switchToGroup (int group, bool immediate)
+{
+    auto& ctl = audioEngine.getGroups();
+    if (! groupsConfig.inSet (group))
+    {
+        showNotice (juce::String (groupsConfig.displayName (group)) + " is Free: set it to Exclusive or Step to switch to it");
+        return;
+    }
+    if (group == ctl.current())
+    {
+        ctl.cancelSwitch();           // already live: drops a pending change away from it
+        return;
+    }
+    if (ctl.queued() == group && ! immediate)
+    {
+        ctl.cancelSwitch();           // pressing the queued group again cancels it
+        return;
+    }
+    if (! groupHasContentNow (group))
+    {
+        showNotice (juce::String (groupsConfig.displayName (group)) + " is empty - nothing to switch to");
+        return;
+    }
+    if (otherSetGroupRecording (group))
+    {
+        showNotice ("Finish recording before switching groups");
+        return;
+    }
+    ctl.requestSwitch (group, immediate ? (int) groups::Timing::Immediate : groups::TIMING_OWN);
+    setActiveTrack (groupsConfig.firstTrack (group));
+}
+
+void MainComponent::stepGroups (int direction)
+{
+    auto& ctl = audioEngine.getGroups();
+    const int from = ctl.queued() >= 0 && ctl.queued() < groups::MAX_GROUPS ? ctl.queued() : ctl.current();
+
+    groups::TrackViews tv {};
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        tv[(size_t) t].state = audioEngine.getLoopEngine (t).getState();
+    const auto has = groups::contentMask (groupsConfig, tv);
+    const auto r = direction > 0 ? groups::nextStep (groupsConfig, from, has) : groups::prevStep (groupsConfig, from, has);
+
+    switch (r.kind)
+    {
+        case groups::StepKind::Go:
+            switchToGroup (r.target, false);
+            break;
+        case groups::StepKind::StopSequence:
+            ctl.requestStop();
+            break;
+        case groups::StepKind::Stay:
+            if (groupsConfig.numSteps() == 0)
+                showNotice ("No step groups: set a group's mode to Step on the Groups page");
+            break;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Drag a track lane onto another group block (or the "+ new group" zone): see GroupsView::onLaneDropped
+
+void MainComponent::moveTrackToGroup (int trackIndex, int group)
+{
+    auto c = groupsConfig;
+    if (group >= groups::MAX_GROUPS)
+        group = c.firstUnusedGroup();
+    if (group < 0 || ! c.moveTrackSmart (trackIndex, group))
+    {
+        refreshDeckBlocks();
+        return;
+    }
+    applyGroupsConfig (c, true);
+}
+
+//------------------------------------------------------------------------------
+// Context menus (track / group menus live in MainComponentDeck.cpp)
+
+void MainComponent::openGroupsPage (int group)
+{
+    groupsPage->selectGroup (group);
+    showPage (Page::Groups);
+}
+
+void MainComponent::renameGroup (int group)
+{
+    auto* w = new juce::AlertWindow ("Rename group",
+                                     juce::String ("Name for group ") + juce::String::charToString ((juce::juce_wchar) groups::GroupsConfig::letter (group)),
+                                     juce::MessageBoxIconType::NoIcon);
+    w->addTextEditor ("name", juce::String (groupsConfig.names[(size_t) group]));
+    w->addButton ("OK", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    w->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+    w->enterModalState (true,
+                        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), group, w] (int r)
+                        {
+                            if (safe == nullptr || r != 1) return;
+                            auto c = safe->groupsConfig;
+                            c.names[(size_t) group] = w->getTextEditorContents ("name").trim().substring (0, 24).toStdString();
+                            safe->applyGroupsConfig (c, true);
+                        }),
+                        true);
 }
 
 void MainComponent::showNotice (const juce::String& text, double durationMs)
@@ -1154,7 +1338,7 @@ void MainComponent::timerCallback()
         juce::ignoreUnused (frac, undoA, redoA);
         trackRows[t]->setReferenceLength (masterLoopLength * trackMultiplier[t]);
 
-        // A section switch ended this track's overdub on the audio thread: refresh its layer view.
+        // A group change ended this track's overdub on the audio thread: refresh its layer view.
         if (ts.overdubEndedByAudio.exchange (false, std::memory_order_acq_rel))
         {
             le.refreshOverdubSnapshot();
@@ -1175,7 +1359,7 @@ void MainComponent::timerCallback()
         }
     }
 
-    refreshSectionUi();
+    refreshGroupUi();
     publishTempoShape();     // follows sample-rate changes; no-op when unchanged
     updateTempoStrip();
 
@@ -1250,8 +1434,9 @@ void MainComponent::resized()
         playContainer.setBounds (content);
     }
 
-    for (juce::Component* page : { (juce::Component*) songsPage.get(), (juce::Component*) tonesPage.get(),
-                                   (juce::Component*) pedalSetupPage.get(), (juce::Component*) audioPage.get() })
+    for (juce::Component* page : { (juce::Component*) groupsPage.get(), (juce::Component*) songsPage.get(),
+                                   (juce::Component*) tonesPage.get(), (juce::Component*) pedalSetupPage.get(),
+                                   (juce::Component*) audioPage.get() })
         if (page != nullptr)
             page->setBounds (content);
 
@@ -1269,7 +1454,7 @@ void MainComponent::setupSessions()
         SessionController::UiState ui;
         ui.masterLoopLength = masterLoopLength;
         ui.masterTrack = masterTrackIndex;
-        ui.sections = juce::JSON::parse (juce::String (sectionLayout.toJson()));
+        ui.groups = juce::JSON::parse (juce::String (groupsConfig.toJson()));
         auto* t = new juce::DynamicObject();
         t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
         t->setProperty ("masterBars", masterBars);
@@ -1358,14 +1543,14 @@ void MainComponent::applyLoadedSession (const session::SessionModel& m, const st
         }
     }
 
-    if (m.sections.isObject())
+    if (m.groups.isObject())
     {
-        sections::SectionLayout layout;
-        if (sections::SectionLayout::fromJson (juce::JSON::toString (m.sections).toStdString(), layout))
-            applySectionLayout (layout, false);   // session-scoped: not written to the app settings
+        groups::GroupsConfig cfg;
+        if (groups::GroupsConfig::fromJson (juce::JSON::toString (m.groups).toStdString(), cfg))
+            applyGroupsConfig (cfg, false);   // session-scoped: not written to the app settings
     }
-    audioEngine.getSections().setCurrent (defaultCurrentSection());
-    refreshSectionUi();
+    audioEngine.getGroups().setCurrent (defaultCurrentGroup());
+    refreshGroupUi();
     updateTrackVisibility();
 }
 
@@ -1464,16 +1649,17 @@ void MainComponent::setupSongs()
     songsPage = std::make_unique<SongsPage> (*songController, *toneStrip);
     songsPage->onCaptureLayout = [this] (const juce::String& id)
     {
-        if (songController->captureLayout (id, parseJsonVar (sectionLayout.toJson()),
+        if (songController->captureLayout (id, parseJsonVar (groupsConfig.toJson()),
                                            parseJsonVar (midiPedalController->getLayout()->toJson())))
         {
             songController->setSongTempo (id, parseJsonVar (tempoState.toJson()));
-            showNotice ("Captured the current sections, pedal layout and tempo");
+            showNotice ("Captured the current groups, pedal layout and tempo");
         }
     };
 
-    for (juce::Component* page : { (juce::Component*) songsPage.get(), (juce::Component*) tonesPage.get(),
-                                   (juce::Component*) pedalSetupPage.get(), (juce::Component*) audioPage.get() })
+    for (juce::Component* page : { (juce::Component*) groupsPage.get(), (juce::Component*) songsPage.get(),
+                                   (juce::Component*) tonesPage.get(), (juce::Component*) pedalSetupPage.get(),
+                                   (juce::Component*) audioPage.get() })
         addChildComponent (page);
 
     toneStrip->onLibraryChanged = [this]
@@ -1527,16 +1713,16 @@ void MainComponent::setupSongs()
 
 void MainComponent::showPage (Page page)
 {
-    if (page == Page::Groups || page == Page::Drums)
+    if (page == Page::Drums)
     {
-        // Slots exist in the sidebar; their pages ship with the groups / drums modules.
-        showNotice (page == Page::Groups ? "Groups arrive with the groups update - for now, edit sections on the Play screen"
-                                         : "Drums arrive with the drums update");
+        // The slot exists in the sidebar; its page ships with the drums module.
+        showNotice ("Drums arrive with the drums update");
         sidebar.setCurrentPage (currentPage);
         return;
     }
     currentPage = page;
     playContainer.setVisible (page == Page::Play);
+    groupsPage->setVisible (page == Page::Groups);
     songsPage->setVisible (page == Page::Songs);
     tonesPage->setVisible (page == Page::Tones);
     pedalSetupPage->setVisible (page == Page::PedalSetup);
@@ -1644,18 +1830,18 @@ void MainComponent::applyToneList (const std::vector<juce::String>& ids, bool ap
     toneStrip->setActiveToneList (ids, applyFirst);
 }
 
-void MainComponent::applySections (const juce::var& v)
+void MainComponent::applyGroups (const juce::var& v)
 {
-    auto layout = sections::SectionLayout::makeDefault();
+    auto cfg = groups::GroupsConfig::makeDefault();
     if (v.isObject())
     {
-        sections::SectionLayout parsed;
-        if (sections::SectionLayout::fromJson (juce::JSON::toString (v).toStdString(), parsed))
-            layout = parsed;
+        groups::GroupsConfig parsed;
+        if (groups::GroupsConfig::fromJson (juce::JSON::toString (v).toStdString(), parsed))
+            cfg = parsed;
         else
-            showNotice ("The song's section layout is invalid - using the default");
+            showNotice ("The song's group config is invalid - using the default");
     }
-    applySectionLayout (layout, false);   // per-song layout: must not overwrite the global setting
+    applyGroupsConfig (cfg, false);   // per-song config: must not overwrite the global setting
 }
 
 void MainComponent::applyPedal (const juce::var&)

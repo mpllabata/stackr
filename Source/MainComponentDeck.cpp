@@ -75,11 +75,18 @@ void MainComponent::setupDeck()
         lane.onContextMenu = [this, t] (juce::Point<int> p) { showTrackMenu (t, p); };
     }
 
-    auto& groups = playContainer.groups;
-    groups.onLetterClicked = [this] (int block) { switchToSection (block); };
-    groups.onModeClicked = [this] (int block) { toggleSectionMode (block); };
-    groups.onBlockMenu = [this] (int block, juce::Point<int> p) { showBlockMenu (block, p); };
-    groups.onLaneDropped = [this] (TrackLane& lane, int from, int to) { moveLaneToBlock (lane.getTrackIndex(), from, to); };
+    auto& blocks = playContainer.groups;
+    blocks.onLetterClicked = [this] (int group) { switchToGroup (group, false); };
+    blocks.onModeClicked = [this] (int group) { showGroupMenu (group, juce::Desktop::getMousePosition()); };
+    blocks.onBlockMenu = [this] (int group, juce::Point<int> p) { showGroupMenu (group, p); };
+    blocks.onLaneDropped = [this] (TrackLane& lane, int, int toGroup)
+    {
+        moveTrackToGroup (lane.getTrackIndex(), toGroup == GroupsView::newGroupTag ? groups::MAX_GROUPS : toGroup);
+    };
+    blocks.canCreateGroup = [this] (TrackLane& lane)
+    {
+        return groupsConfig.firstUnusedGroup() >= 0 && groupsConfig.trackCount (groupsConfig.groupForTrack (lane.getTrackIndex())) > 1;
+    };
 
     playContainer.header.onTempoClicked = [this] { playContainer.setTempoDrawerOpen (! playContainer.isTempoDrawerOpen()); };
     playContainer.footer.onPrevTone = [this] { toneStrip->prevTone(); };
@@ -97,10 +104,22 @@ void MainComponent::setupDeck()
         const int mode = juce::jmax (1, juce::String (d).getIntValue());
         deckDemo = true;
 
-        const double sr = audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
-        const std::int64_t len = (std::int64_t) (sr * 60.0 / 96.0 * 16.0);       // 4 bars at 96 BPM
-        if (len < audioEngine.getLoopEngine (0).getBufferCapacity())
+        // The engine's loop buffers exist only once the audio device has started: retry for a few seconds.
+        auto attempt = std::make_shared<std::function<void (int)>>();
+        *attempt = [safe = juce::Component::SafePointer<MainComponent> (this), mode, attempt] (int triesLeft)
         {
+            if (safe == nullptr)
+                return;
+            auto& self = *safe;
+            const double sr = self.audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+            const std::int64_t len = (std::int64_t) (sr * 60.0 / 96.0 * 16.0);       // 4 bars at 96 BPM
+            if (len >= self.audioEngine.getLoopEngine (0).getBufferCapacity())
+            {
+                if (triesLeft > 0)
+                    juce::Timer::callAfterDelay (400, [attempt, triesLeft] { (*attempt) (triesLeft - 1); });
+                return;
+            }
+
             session::SessionModel m;
             m.masterLoopLength = len;
             m.masterTrack = 0;
@@ -108,66 +127,80 @@ void MainComponent::setupDeck()
             for (int t = 0; t < 3; ++t)
             {
                 const auto loop = synthLoop (t, len, sr);
-                installed[(size_t) t] = audioEngine.getLoopEngine (t).installLoop (loop.data(), len, nullptr, 0);
+                installed[(size_t) t] = self.audioEngine.getLoopEngine (t).installLoop (loop.data(), len, nullptr, 0);
                 m.tracks[(size_t) t].length = len;
-                m.tracks[(size_t) t].volume = 0.06f;                              // keep the demo quiet
-                audioEngine.getTrackState (t).volume.store (0.06f, std::memory_order_relaxed);
+                m.tracks[(size_t) t].volume = 0.06f;                                  // keep the demo quiet
+                self.audioEngine.getTrackState (t).volume.store (0.06f, std::memory_order_relaxed);
             }
-            tempoState.mode = tempo::Mode::SetTempo;
-            tempoState.bpm = 96.0;
-            applyLoadedSession (m, installed);
+            self.tempoState.mode = tempo::Mode::SetTempo;
+            self.tempoState.bpm = 96.0;
+            self.applyLoadedSession (m, installed);
 
-            // two real sections: [track 1] plays through (free), [2] and [3, 4] switch
-            sections::SectionLayout l = sections::SectionLayout::makeDefault();
-            l.count = 3;
-            l.sectionOf = { 0, 1, 2, 2 };
-            l.mode[0] = sections::Mode::Free;
-            applySectionLayout (l, false);
-            audioEngine.getSections().setCurrent (1);
+            // three real groups: [track 1] Free (plays through), [track 2] Exclusive, [tracks 3+4] Exclusive
+            auto c = self.groupsConfig;
+            c.groupOf = { 0, 1, 2, 2 };
+            c.g[0].mode = groups::Mode::Free;
+            c.g[1].mode = groups::Mode::Exclusive;
+            c.g[2].mode = groups::Mode::Exclusive;
+            self.applyGroupsConfig (c, false);
+            self.audioEngine.getGroups().setCurrent (1);
 
-            pedalResumeAll();                                  // real resume: tracks 1 and 2 start playing
+            self.pedalResumeAll();                                 // real resume: tracks 1 and 2 start playing
             if (mode >= 2)
-                audioEngine.getSections().requestSwitch (2);   // real queued switch -> NEXT badge, then LIVE
-        }
-        setActiveTrack (1);
+                self.audioEngine.getGroups().requestSwitch (2);    // real queued change -> NEXT badge, then LIVE
+            self.setActiveTrack (1);
+        };
+        juce::MessageManager::callAsync ([attempt] { (*attempt) (25); });
     }
 
-    refreshDeckBlocks (true);
+    refreshDeckBlocks();
     updateDeckChrome();
 }
 
 //==============================================================================
-void MainComponent::refreshDeckBlocks (bool force)
+void MainComponent::refreshDeckBlocks()
 {
-    auto& ctl = audioEngine.getSections();
-    const int n = sectionLayout.numSections();
-    const int cur = ctl.current();
-    const int queued = ctl.queued();
+    auto& ctl = audioEngine.getGroups();
+    const int cur = ctl.current(), queued = ctl.queued(), reps = ctl.repeatsDone();
+    const auto& cfg = groupsConfig;
 
-    const std::uint64_t sig = (std::uint64_t) sectionLayout.pack() | ((std::uint64_t) (cur + 1) << 32)
-                              | ((std::uint64_t) (queued + 1) << 40);
-    if (! force && sig == deckSignature)
+    static groups::GroupsConfig lastCfg;
+    static int lastCur = -9, lastQueued = -9, lastReps = -9;
+    if (deckSignature != 0 && cfg == lastCfg && cur == lastCur && queued == lastQueued && reps == lastReps)
         return;
-    deckSignature = sig;
+    deckSignature = 1;
+    lastCfg = cfg; lastCur = cur; lastQueued = queued; lastReps = reps;
 
     std::vector<GroupsView::BlockSpec> specs;
-    specs.reserve ((size_t) n);
-    int letterIndex = 0;
-    for (int s = 0; s < n; ++s)
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
     {
+        if (cfg.trackCount (g) == 0)
+            continue;
         GroupsView::BlockSpec b;
-        const bool switching = sectionLayout.isSwitching (s);
-        b.info.letter = switching ? juce::String::charToString ((juce::juce_wchar) ('A' + letterIndex++)) : juce::String ("F");
-        b.info.name = n == 1 ? juce::String ("All tracks") : "Section " + juce::String (s + 1);
-        b.info.mode = switching ? "SWITCHING" : "FREE";
-        b.info.plainLetter = ! switching;
-        b.info.alwaysLive = ! switching;
-        b.info.switchable = switching;
-        b.info.badge = switching ? juce::String() : juce::String ("PLAYS THROUGH");
-        b.info.status = ! switching ? GroupInfo::Status::Live
-                        : (s == queued ? GroupInfo::Status::Next : (s == cur ? GroupInfo::Status::Live : GroupInfo::Status::Idle));
+        b.tag = g;
+        const bool inSet = cfg.inSet (g);
+        b.info.letter = juce::String::charToString ((juce::juce_wchar) groups::GroupsConfig::letter (g));
+        b.info.name = juce::String (cfg.displayName (g));
+        b.info.mode = cfg.g[(size_t) g].mode == groups::Mode::Free ? "FREE" : (cfg.isStep (g) ? "STEP" : "EXCLUSIVE");
+        b.info.plainLetter = ! inSet;
+        b.info.alwaysLive = ! inSet;
+        b.info.switchable = inSet;
+        b.info.badge = inSet ? juce::String() : juce::String ("PLAYS THROUGH");
+        b.info.status = ! inSet ? GroupInfo::Status::Live
+                        : (g == queued ? GroupInfo::Status::Next : (g == cur ? GroupInfo::Status::Live : GroupInfo::Status::Idle));
+        if (cfg.isStep (g))
+        {
+            b.info.chips.push_back ("STEP " + juce::String (cfg.stepIndex (g) + 1) + "/" + juce::String (cfg.numSteps()));
+            if (g == cur)
+            {
+                const int rep = cfg.repeatCount (g);
+                const bool counting = cfg.advance == groups::Advance::Auto && rep > 0;
+                const int k = counting ? std::min (reps + 1, rep) : reps + 1;
+                b.info.chips.push_back ("REPEAT " + juce::String (k) + (counting ? "/" + juce::String (rep) : juce::String()));
+            }
+        }
         for (int t = 0; t < NUM_TRACKS; ++t)
-            if (sectionLayout.sectionForTrack (t) == s)
+            if (cfg.groupForTrack (t) == g)
                 b.lanes.push_back (trackRows[t].get());
         specs.push_back (std::move (b));
     }
@@ -228,12 +261,14 @@ juce::String MainComponent::pedalHintText() const
         switch (a.id)
         {
             case PedalActionId::TrackCycle:   label = trackNames[(size_t) juce::jlimit (0, NUM_TRACKS - 1, a.track)]; break;
-            case PedalActionId::SwitchSection: label = "Section " + juce::String (a.track + 1); break;
-            case PedalActionId::NextSection:  label = "Next section"; break;
+            
             case PedalActionId::NextTone:     label = "Tone +"; break;
             case PedalActionId::PrevTone:     label = "Tone -"; break;
             case PedalActionId::StopAll:      label = "Stop all"; break;
             case PedalActionId::ResumeAll:    label = "Resume"; break;
+            case PedalActionId::SwitchGroup:  label = "Group " + juce::String::charToString ((juce::juce_wchar) groups::GroupsConfig::letter (a.track)); break;
+            case PedalActionId::NextStep:     label = "Next step"; break;
+            case PedalActionId::PrevStep:     label = "Prev step"; break;
             case PedalActionId::Undo:         label = "Undo"; break;
             default: break;
         }
@@ -271,29 +306,14 @@ void MainComponent::layoutPlayOverlays()
 }
 
 //==============================================================================
-void MainComponent::toggleSectionMode (int s)
-{
-    auto l = sectionLayout;
-    l.mode[(size_t) s] = l.mode[(size_t) s] == sections::Mode::Switching ? sections::Mode::Free : sections::Mode::Switching;
-    applySectionLayout (l, true);
-}
-
-void MainComponent::moveLaneToBlock (int t, int from, int to)
-{
-    auto l = sectionLayout;
-    const bool changed = to > from ? l.dragRowDown (t) : l.dragRowUp (t);
-    if (changed)
-        applySectionLayout (l, true);
-    else
-        showNotice ("Tracks keep their order - drag the first or last track of a block onto its neighbour");
-}
-
 //==============================================================================
 void MainComponent::showTrackMenu (int t, juce::Point<int> screenPos)
 {
     auto& le = audioEngine.getLoopEngine (t);
     auto& ts = audioEngine.getTrackState (t);
     const auto st = le.getState();
+    const auto& cfg = groupsConfig;
+    const int own = cfg.groupForTrack (t);
 
     const char* pressLabel = "Record";
     switch (st)
@@ -308,16 +328,22 @@ void MainComponent::showTrackMenu (int t, juce::Point<int> screenPos)
     const bool canStop = st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Armed;
     const bool muted = ts.muted.load (std::memory_order_relaxed), soloed = ts.soloed.load (std::memory_order_relaxed);
     const float vol = ts.volume.load (std::memory_order_relaxed);
-    auto canMove = [&] (bool down)
-    {
-        auto l = sectionLayout;
-        return down ? l.dragRowDown (t) : l.dragRowUp (t);
-    };
 
     juce::PopupMenu volume;
     const int pct[] = { 150, 125, 100, 75, 50, 25 };
     for (int p : pct)
-        volume.addItem (100 + p, juce::String (p) + "%", true, std::abs (vol * 100.0f - (float) p) < 3.0f);
+        volume.addItem (300 + p, juce::String (p) + "%", true, std::abs (vol * 100.0f - (float) p) < 3.0f);
+
+    juce::PopupMenu move;
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
+    {
+        juce::String label = juce::String (cfg.displayName (g));
+        if (cfg.trackCount (g) == 0)
+            label += " (empty)";
+        move.addItem (100 + g, label, true, g == own);
+    }
+    if (cfg.firstUnusedGroup() >= 0 && cfg.trackCount (own) > 1)
+        move.addItem (110, "New group");
 
     juce::PopupMenu m;
     m.addItem (1, pressLabel);
@@ -331,9 +357,8 @@ void MainComponent::showTrackMenu (int t, juce::Point<int> screenPos)
     m.addItem (7, "Solo", true, soloed);
     m.addSubMenu ("Volume", volume);
     m.addSeparator();
-    m.addItem (8, sectionLayout.numSections() == 1 ? "Split into a new section below" : "Move to section below", canMove (true));
-    m.addItem (9, "Move to section above", canMove (false));
-    m.addSeparator();
+    m.addSubMenu ("Move to group", move);
+    m.addItem (8, "Track settings...");
     m.addItem (10, "Rename...");
 
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (juce::Rectangle<int> (screenPos.x, screenPos.y, 1, 1)),
@@ -352,13 +377,15 @@ void MainComponent::showTrackMenu (int t, juce::Point<int> screenPos)
                              case 5:  self.clearTrack (t); break;
                              case 6:  if (self.trackRows[t]->onMuteToggled) self.trackRows[t]->onMuteToggled(); break;
                              case 7:  if (self.trackRows[t]->onSoloToggled) self.trackRows[t]->onSoloToggled(); break;
-                             case 8:  self.moveLaneToBlock (t, 0, 1); break;
-                             case 9:  self.moveLaneToBlock (t, 1, 0); break;
+                             case 8:  self.openGroupsPage (self.groupsConfig.groupForTrack (t)); break;
                              case 10: self.renameTrack (t); break;
+                             case 110: self.moveTrackToGroup (t, groups::MAX_GROUPS); break;
                              default:
-                                 if (r >= 100 + 25 && r <= 100 + 150)
+                                 if (r >= 100 && r < 100 + groups::MAX_GROUPS)
+                                     self.moveTrackToGroup (t, r - 100);
+                                 else if (r >= 300 + 25 && r <= 300 + 150)
                                  {
-                                     const float v = (float) (r - 100) / 100.0f;
+                                     const float v = (float) (r - 300) / 100.0f;
                                      ts2.volume.store (v, std::memory_order_relaxed);
                                      self.trackRows[t]->setVolume (v);
                                  }
@@ -367,49 +394,49 @@ void MainComponent::showTrackMenu (int t, juce::Point<int> screenPos)
                      });
 }
 
-void MainComponent::showBlockMenu (int block, juce::Point<int> screenPos)
+void MainComponent::showGroupMenu (int group, juce::Point<int> screenPos)
 {
-    if (block < 0 || block >= sectionLayout.numSections())
-        return;
-    const bool switching = sectionLayout.isSwitching (block);
-    auto& ctl = audioEngine.getSections();
-    const bool isCurrentOrQueued = block == ctl.current() || block == ctl.queued();
+    const auto& cfg = groupsConfig;
+    const auto& s = cfg.g[(size_t) group];
+    auto& ctl = audioEngine.getGroups();
 
-    juce::PopupMenu tail;
-    for (int i = 0; i < sections::NUM_TAILS; ++i)
-        tail.addItem (200 + i, juce::String (sections::TAIL_MS[i]) + " ms", switching,
-                      sectionLayout.tailMs (block) == sections::TAIL_MS[i]);
+    juce::PopupMenu mode, timing, outgoing;
+    mode.addItem (200, "Free (plays on its own)", true, s.mode == groups::Mode::Free);
+    mode.addItem (201, "Exclusive (one group at a time)", true, s.mode == groups::Mode::Exclusive);
+    mode.addItem (202, "Step (part of the sequence)", true, s.mode == groups::Mode::Step);
+
+    const bool inSet = s.mode != groups::Mode::Free;
+    timing.addItem (210, "Immediately", inSet, s.timing == groups::Timing::Immediate);
+    timing.addItem (211, "At loop end", inSet, s.timing == groups::Timing::LoopEnd);
+    timing.addItem (212, "On the next bar", inSet, s.timing == groups::Timing::NextBar);
+
+    outgoing.addItem (220, "Cut (quick fade)", inSet, s.outgoing == groups::Outgoing::Cut);
+    outgoing.addItem (221, "Fade out", inSet, s.outgoing == groups::Outgoing::FadeOut);
+    outgoing.addItem (222, "Let it finish", inSet, s.outgoing == groups::Outgoing::LetFinish);
 
     juce::PopupMenu m;
-    m.addItem (1, isCurrentOrQueued ? "Cancel / stay on this section" : "Switch here at the end of the loop", switching);
+    m.addItem (231, "Switch to this group now", inSet && group != ctl.current() && groupHasContentNow (group));
     m.addSeparator();
-    m.addItem (2, "Switching - plays only while it is current", true, switching);
-    m.addItem (3, "Free - plays through, never switched", true, ! switching);
-    m.addSubMenu ("Fade-out when switching away", tail, switching);
+    m.addSubMenu ("Mode", mode);
+    m.addSubMenu ("Switch timing", timing, inSet);
+    m.addSubMenu ("Outgoing", outgoing, inSet);
     m.addSeparator();
-    m.addItem (4, "Merge into the section above", block > 0);
+    m.addItem (230, "Rename...");
+    m.addItem (232, "Group settings...");
 
     m.showMenuAsync (juce::PopupMenu::Options().withTargetScreenArea (juce::Rectangle<int> (screenPos.x, screenPos.y, 1, 1)),
-                     [safe = juce::Component::SafePointer<MainComponent> (this), block] (int r)
+                     [safe = juce::Component::SafePointer<MainComponent> (this), group] (int r)
                      {
-                         if (safe == nullptr || r == 0 || block >= safe->sectionLayout.numSections())
-                             return;
-                         auto& self = *safe;
-                         switch (r)
-                         {
-                             case 1: self.switchToSection (block); break;
-                             case 2: if (! self.sectionLayout.isSwitching (block)) self.toggleSectionMode (block); break;
-                             case 3: if (self.sectionLayout.isSwitching (block)) self.toggleSectionMode (block); break;
-                             case 4: self.moveLaneToBlock (self.sectionLayout.firstTrack (block), block, block - 1); break;
-                             default:
-                                 if (r >= 200 && r < 200 + sections::NUM_TAILS)
-                                 {
-                                     auto l = self.sectionLayout;
-                                     l.tail[(size_t) block] = r - 200;
-                                     self.applySectionLayout (l, true);
-                                 }
-                                 break;
-                         }
+                         if (safe == nullptr || r == 0) return;
+                         auto c = safe->groupsConfig;
+                         auto& gs = c.g[(size_t) group];
+                         if (r >= 200 && r <= 202)      gs.mode = (groups::Mode) (r - 200);
+                         else if (r >= 210 && r <= 212) gs.timing = (groups::Timing) (r - 210);
+                         else if (r >= 220 && r <= 222) gs.outgoing = (groups::Outgoing) (r - 220);
+                         else if (r == 230)             { safe->renameGroup (group); return; }
+                         else if (r == 231)             { safe->switchToGroup (group, true); return; }
+                         else if (r == 232)             { safe->openGroupsPage (group); return; }
+                         safe->applyGroupsConfig (c, true);
                      });
 }
 

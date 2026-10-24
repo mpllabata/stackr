@@ -5,12 +5,12 @@
 // MainComponent mixes this logic with ~40 UI widgets (thumbnails, labels, FlexBox layout), so it could not be
 // extracted without a large, risky refactor. This class is a line-for-line mirror of the decision logic of:
 //   handleMainButtonTap(int), clearTrack, clearAllTracks, undo/redoActiveTrack, onPedalAction,
-//   pedalTrackCycle / pedalTrackStop / pedalStopAll / pedalResumeAll, keyPressed (space), the section
-//   helpers (applySectionLayout, switchToSection, switchToNextSection, trackMayPlayNow, outgoingSectionRecording),
+//   pedalTrackCycle / pedalTrackStop / pedalStopAll / pedalResumeAll, keyPressed (space), the group
+//   helpers (applyGroupsConfig, switchToGroup, stepGroups, trackMayPlayNow, otherSetGroupRecording),
 //   the tempo helpers (publishTempoShape, onMasterChanged, applyTempoState) and the functional part of
 //   timerCallback (prepareEpoch reset, overdubEndedByAudio, publishTempoShape).
 // If you change any of those in MainComponent, change the mirror here too (CODEMAP.md section "Virtual gig").
-// Everything the mirror CALLS (LoopEngine, AudioEngine, SectionControl, TempoControl, PedalGestureRecognizer,
+// Everything the mirror CALLS (LoopEngine, AudioEngine, GroupControl, TempoControl, PedalGestureRecognizer,
 // PedalLayout, PedalDoubleTapPlan, ToneSwitcher, SongController) is the real code.
 // =======================================================================================================
 #pragma once
@@ -45,9 +45,9 @@ public:
                                                                                  PedalConfig::DOUBLE_TAP_WINDOW_MS);
             recognizers[(size_t) i]->setGestureCallback ([this, i] (PedalGesture g) { resolveGesture (i, g); });
         }
-        sectionLayout = sections::SectionLayout::makeDefault();
-        eng.getSections().publish (sectionLayout);
-        eng.getSections().setCurrent (0);
+        groupsConfig = groups::GroupsConfig::makeDefault();
+        eng.getGroups().publish (groupsConfig);
+        eng.getGroups().setCurrent (-1);
     }
 
     //==========================================================================
@@ -56,9 +56,6 @@ public:
     std::function<void (int)> touch = [] (int) {};                  // "a message-thread op changed track t"
     std::function<void()> onNextTone, onPrevTone, onFirstTone;      // tone switching lives in the rig (needs the pump)
     std::function<void (int)> onStepSong;                           // +1 / -1
-    /** Known-issue hook: the call that follows starts/stops/swaps a loop under the playhead with no fade (see
-        docs/testing/virtual-gig.md, "Known issues"). The rig mutes the click detector for the next block(s) and counts what it saw. */
-    std::function<void (const char*)> transition = [] (const char*) {};
     std::function<void (const std::string&)> log = [] (const std::string&) {};   // action trail for failure messages
 
     //==========================================================================
@@ -70,7 +67,9 @@ public:
     unsigned loopEpochCounter = 0;
     tempo::TempoState tempoState;
     tempo::GridShape publishedShape;
-    sections::SectionLayout sectionLayout;
+    groups::GroupsConfig groupsConfig;
+    bool lastPressWasQueueOnly = false;
+    std::array<bool, 4> lastTapQueuedGroup {};
     PedalLayout defaultLayout;
     std::vector<std::string> notices;
 
@@ -83,19 +82,25 @@ public:
         touch (trackIndex);
         log ("tap track " + std::to_string (trackIndex + 1) + " (was " + stateName (state) + ")");
 
+        int queueGroupAfter = -1;
+        lastPressWasQueueOnly = false;
         {
-            auto& ctl = eng.getSections();
-            const int sec = sectionLayout.sectionForTrack (trackIndex);
-            const auto plan = sections::planPress (sectionLayout, trackIndex, state, ctl.current(), ctl.queued(),
-                                                   outgoingSectionRecording (sec));
+            auto& ctl = eng.getGroups();
+            const int grp = groupsConfig.groupForTrack (trackIndex);
+            const auto plan = groups::planPress (groupsConfig, trackIndex, state, ctl.current(), ctl.queued(),
+                                                 otherSetGroupRecording (grp));
             switch (plan)
             {
-                case sections::PressPlan::Proceed: break;
-                case sections::PressPlan::QueueThenProceed: ctl.requestSwitch (sec); break;
-                case sections::PressPlan::QueueOnly: ctl.requestSwitch (sec); return;
-                case sections::PressPlan::CancelQueueThenProceed: ctl.cancelSwitch(); break;
-                case sections::PressPlan::CancelQueueOnly: ctl.cancelSwitch(); return;
-                case sections::PressPlan::Refuse: showNotice ("Finish recording before switching sections"); return;
+                case groups::PressPlan::Proceed: break;
+                case groups::PressPlan::QueueThenProceed: queueGroupAfter = grp; break;
+                case groups::PressPlan::QueueOnly:
+                    if (! groupHasContentNow (grp)) return;
+                    ctl.requestSwitch (grp);
+                    lastPressWasQueueOnly = true;
+                    return;
+                case groups::PressPlan::CancelQueueThenProceed: ctl.cancelSwitch(); break;
+                case groups::PressPlan::CancelQueueOnly: ctl.cancelSwitch(); return;
+                case groups::PressPlan::Refuse: showNotice ("Finish recording before switching groups"); return;
             }
         }
 
@@ -132,7 +137,6 @@ public:
         }
         else if (state == LoopState::Recording)
         {
-            transition ("loop close (playback joins mid-waveform)");
             if (masterLoopLength == 0)
             {
                 const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
@@ -162,8 +166,15 @@ public:
         }
         else if (state == LoopState::Stopped)
         {
-            transition ("resume (hard start)");
             le.resume();
+        }
+
+        if (queueGroupAfter >= 0)
+        {
+            const auto now = le.getState();
+            if (now == LoopState::Armed || now == LoopState::Recording)
+                eng.getGroups().requestSwitch (queueGroupAfter, masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
+                                                                                     : (int) groups::Timing::Immediate);
         }
     }
 
@@ -175,7 +186,6 @@ public:
     {
         log ("clear track " + std::to_string (trackIndex + 1));
         touch (trackIndex);
-        transition ("clear (hard stop)");
         eng.getLoopEngine (trackIndex).clear();
         bool anyTrackHasContent = false;
         for (int t = 0; t < N; ++t)
@@ -197,7 +207,6 @@ public:
         for (int t = 0; t < N; ++t)
         {
             touch (t);
-            transition ("clear (hard stop)");
             eng.getLoopEngine (t).clear();
         }
         ++loopEpochCounter;
@@ -205,7 +214,7 @@ public:
         masterTrackIndex = 0;
         eng.setMasterLength (0, 0);
         onMasterChanged();
-        eng.getSections().setCurrent (defaultCurrentSection());
+        eng.getGroups().setCurrent (defaultCurrentGroup());
     }
 
     void undoActiveTrack()
@@ -215,7 +224,6 @@ public:
             return;
         touch (activeTrack);
         log ("undo track " + std::to_string (activeTrack + 1));
-        transition ("undo");
         le.undoOverdub();
     }
 
@@ -226,7 +234,6 @@ public:
             return;
         touch (activeTrack);
         log ("redo track " + std::to_string (activeTrack + 1));
-        transition ("redo");
         le.redoOverdub();
     }
 
@@ -241,12 +248,10 @@ public:
             touch (t);
             if (state == LoopState::Playing || state == LoopState::Overdubbing)
             {
-                transition ("stop (hard cut)");
                 le.stop();
             }
             else if (state == LoopState::Stopped && trackMayPlayNow (t))
             {
-                transition ("resume (hard start)");
                 le.resume();
             }
             else if (state == LoopState::Armed)
@@ -315,8 +320,9 @@ public:
             case PedalActionId::NextTone:  if (onNextTone)  onNextTone();  break;
             case PedalActionId::PrevTone:  if (onPrevTone)  onPrevTone();  break;
             case PedalActionId::FirstTone: if (onFirstTone) onFirstTone(); break;
-            case PedalActionId::SwitchSection: switchToSection (action.track); break;
-            case PedalActionId::NextSection: switchToNextSection(); break;
+            case PedalActionId::SwitchGroup: switchToGroup (action.track, gesture == PedalGesture::DoubleTap); break;
+            case PedalActionId::NextStep: stepGroups (+1); break;
+            case PedalActionId::PrevStep: stepGroups (-1); break;
             case PedalActionId::NextSong: if (onStepSong) onStepSong (+1); break;
             case PedalActionId::PrevSong: if (onStepSong) onStepSong (-1); break;
             case PedalActionId::DrumsStartStop: break;
@@ -330,6 +336,7 @@ public:
         lastPedalCycle[(size_t) trackIndex] = { buttonIndex, nowMs() };
         setActiveTrack (trackIndex);
         handleMainButtonTap (trackIndex);
+        lastTapQueuedGroup[(size_t) trackIndex] = lastPressWasQueueOnly;
     }
 
     void pedalTrackStop (int trackIndex, PedalGesture gesture, int buttonIndex)
@@ -346,11 +353,26 @@ public:
                                   && nowMs() - last.timeMs <= (double) PedalConfig::DOUBLE_TAP_WINDOW_MS + 150.0;
         lastPedalCycle[(size_t) trackIndex].button = -1;
 
+        if (revertsFirstTap && lastTapQueuedGroup[(size_t) trackIndex])
+        {
+            lastTapQueuedGroup[(size_t) trackIndex] = false;
+            const int grp = groupsConfig.groupForTrack (trackIndex);
+            auto& ctl = eng.getGroups();
+            if (ctl.queued() == grp)
+                ctl.requestSwitch (grp, (int) groups::Timing::Immediate);
+            return;
+        }
+        lastTapQueuedGroup[(size_t) trackIndex] = false;
+
+
+        if (revertsFirstTap && eng.getGroups().queued() >= 0
+            && eng.getGroups().queued() == groupsConfig.groupForTrack (trackIndex))
+            eng.getGroups().cancelSwitch();
+
         if (! revertsFirstTap)
         {
             if (live == LoopState::Playing || live == LoopState::Overdubbing)
             {
-                transition ("stop (hard cut)");
                 le.stop();
             }
             return;
@@ -367,7 +389,6 @@ public:
 
         if (plan.revert == PedalDoubleTapPlan::Revert::CancelOverdub && live == LoopState::Overdubbing)
         {
-            transition ("revert overdub (hard swap)");
             le.cancelOverdub();
             live = le.getState();
         }
@@ -375,7 +396,6 @@ public:
         if (plan.stopAfter && (live == LoopState::Playing || live == LoopState::Overdubbing
                                || live == LoopState::Stopped))
         {
-            transition ("stop (hard cut)");
             le.stop();
         }
     }
@@ -389,7 +409,6 @@ public:
             if (s == LoopState::Playing || s == LoopState::Overdubbing)
             {
                 touch (t);
-                transition ("stop (hard cut)");
                 le.stop();
             }
         }
@@ -403,93 +422,134 @@ public:
             if (le.getState() == LoopState::Stopped && trackMayPlayNow (t))
             {
                 touch (t);
-                transition ("resume (hard start)");
                 le.resume();
             }
         }
     }
 
     //==========================================================================
-    // ---- sections -----------------------------------------------------------------
-    int defaultCurrentSection() const
+    // ---- groups -----------------------------------------------------------------
+    int defaultCurrentGroup()
     {
-        for (int s = 0; s < sectionLayout.numSections(); ++s)
-            if (sectionLayout.isSwitching (s))
-                return s;
-        return 0;
+        int firstUsed = -1;
+        for (int g = 0; g < groups::MAX_GROUPS; ++g)
+        {
+            if (! groupsConfig.inSet (g) || groupsConfig.trackCount (g) == 0)
+                continue;
+            if (firstUsed < 0)
+                firstUsed = g;
+            if (groupHasContentNow (g))
+                return g;
+        }
+        return firstUsed;
     }
 
-    void applySectionLayout (const sections::SectionLayout& l)
+    bool groupHasContentNow (int group)
     {
-        const auto old = sectionLayout;
-        auto& ctl = eng.getSections();
-        const int oldCur = ctl.current();
-        ctl.cancelSwitch();
-        sectionLayout = l;
-        ctl.publish (l);
+        for (int t = 0; t < N; ++t)
+            if (groupsConfig.groupForTrack (t) == group && eng.getLoopEngine (t).getState() != LoopState::Empty)
+                return true;
+        return false;
+    }
 
-        int cur = l.sectionForTrack (old.firstTrack (oldCur));
-        if (! l.isSwitching (cur))
+    void applyGroupsConfig (const groups::GroupsConfig& in)
+    {
+        auto l = in;
+        l.normalise();
+        const auto old = groupsConfig;
+        auto& ctl = eng.getGroups();
+        groupsConfig = l;
+
+        bool reset = old.groupOf != l.groupOf;
+        for (int g = 0; g < groups::MAX_GROUPS; ++g)
+            reset = reset || old.g[(size_t) g].mode != l.g[(size_t) g].mode;
+
+        std::array<int, groups::MAX_GROUPS> remap {};
+        for (int g = 0; g < groups::MAX_GROUPS; ++g)
         {
-            cur = -1;
-            for (int t = 0; t < N && cur < 0; ++t)
-            {
-                const auto st = eng.getLoopEngine (t).getState();
-                if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
-                    && l.isSwitching (l.sectionForTrack (t)))
-                    cur = l.sectionForTrack (t);
-            }
-            if (cur < 0)
-                cur = defaultCurrentSection();
+            const int t0 = old.firstTrack (g);
+            remap[(size_t) g] = t0 >= 0 ? l.groupForTrack (t0) : -1;
         }
-        ctl.setCurrent (cur);
+        int fallback = -1;
+        for (int t = 0; t < N && fallback < 0; ++t)
+        {
+            const auto st = eng.getLoopEngine (t).getState();
+            if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+                && l.inSet (l.groupForTrack (t)))
+                fallback = l.groupForTrack (t);
+        }
+        if (fallback < 0)
+            fallback = defaultCurrentGroup();
+
+        // (the gig always has a running audio thread: the hand-over goes through GroupControl::applyConfig)
+        ctl.applyConfig (l, remap, fallback, reset);
     }
 
     bool trackMayPlayNow (int trackIndex)
     {
-        const int s = sectionLayout.sectionForTrack (trackIndex);
-        return ! sectionLayout.isSwitching (s) || s == eng.getSections().current();
+        const int g = groupsConfig.groupForTrack (trackIndex);
+        return ! groupsConfig.inSet (g) || g == eng.getGroups().current();
     }
 
-    bool outgoingSectionRecording (int targetSection)
+    bool otherSetGroupRecording (int targetGroup)
     {
         for (int t = 0; t < N; ++t)
         {
-            const int s = sectionLayout.sectionForTrack (t);
-            if (s != targetSection && sectionLayout.isSwitching (s)
-                && eng.getLoopEngine (t).getState() == LoopState::Recording)
+            const int g = groupsConfig.groupForTrack (t);
+            if (g != targetGroup && groupsConfig.inSet (g) && eng.getLoopEngine (t).getState() == LoopState::Recording)
                 return true;
         }
         return false;
     }
 
-    void switchToSection (int section)
+    void switchToGroup (int group, bool immediate)
     {
-        if (! sectionLayout.isSwitching (section))
+        auto& ctl = eng.getGroups();
+        if (! groupsConfig.inSet (group))
+        {
+            showNotice ("group is Free");
             return;
-        auto& ctl = eng.getSections();
-        if (section == ctl.current() || section == ctl.queued())
+        }
+        if (group == ctl.current())
         {
             ctl.cancelSwitch();
             return;
         }
-        if (outgoingSectionRecording (section))
+        if (ctl.queued() == group && ! immediate)
         {
-            showNotice ("Finish recording before switching sections");
+            ctl.cancelSwitch();
             return;
         }
-        log ("queue switch to section " + std::to_string (section + 1));
-        ctl.requestSwitch (section);
-        setActiveTrack (sectionLayout.firstTrack (section));
+        if (! groupHasContentNow (group))
+        {
+            showNotice ("group is empty");
+            return;
+        }
+        if (otherSetGroupRecording (group))
+        {
+            showNotice ("Finish recording before switching groups");
+            return;
+        }
+        log ("queue switch to group " + std::to_string (group + 1) + (immediate ? " (immediate)" : ""));
+        ctl.requestSwitch (group, immediate ? (int) groups::Timing::Immediate : groups::TIMING_OWN);
+        setActiveTrack (groupsConfig.firstTrack (group));
     }
 
-    void switchToNextSection()
+    void stepGroups (int direction)
     {
-        auto& ctl = eng.getSections();
-        const int from = ctl.queued() >= 0 ? ctl.queued() : ctl.current();
-        const int next = sections::nextSwitchingSection (sectionLayout, from);
-        if (next >= 0)
-            switchToSection (next);
+        auto& ctl = eng.getGroups();
+        const int from = ctl.queued() >= 0 && ctl.queued() < groups::MAX_GROUPS ? ctl.queued() : ctl.current();
+        groups::TrackViews tv {};
+        for (int t = 0; t < N; ++t)
+            tv[(size_t) t].state = eng.getLoopEngine (t).getState();
+        const auto has = groups::contentMask (groupsConfig, tv);
+        const auto r = direction > 0 ? groups::nextStep (groupsConfig, from, has) : groups::prevStep (groupsConfig, from, has);
+        switch (r.kind)
+        {
+            case groups::StepKind::Go: switchToGroup (r.target, false); break;
+            case groups::StepKind::StopSequence: ctl.requestStop(); break;
+            case groups::StepKind::Stay: break;
+        }
     }
 
     //==========================================================================
@@ -585,13 +645,13 @@ public:
             }
         }
 
-        if (m.sections.isObject())
+        if (m.groups.isObject())
         {
-            sections::SectionLayout layout;
-            if (sections::SectionLayout::fromJson (juce::JSON::toString (m.sections).toStdString(), layout))
-                applySectionLayout (layout);
+            groups::GroupsConfig cfg;
+            if (groups::GroupsConfig::fromJson (juce::JSON::toString (m.groups).toStdString(), cfg))
+                applyGroupsConfig (cfg);
         }
-        eng.getSections().setCurrent (defaultCurrentSection());
+        eng.getGroups().setCurrent (defaultCurrentGroup());
     }
 
     //==========================================================================

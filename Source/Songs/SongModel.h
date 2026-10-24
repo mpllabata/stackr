@@ -11,7 +11,7 @@
 
     A Song bundles everything a tune needs on stage: an ordered tone list (tone ids), the section layout,
     an optional pedal-layout override, an optional tempo object (opaque here: the tempo module owns its
-    shape) and an optional linked session path. `sections`, `pedal` and `tempo` are kept as opaque
+    shape) and an optional linked session path. `groups`, `pedal` and `tempo` are kept as opaque
     juce::var (void/null = "not set": default layout / default pedal / no tempo); the app validates them
     when applying. A SetList is a named ordered list of song ids.
 
@@ -30,13 +30,13 @@ namespace songs
         int order = 0;                  ///< position in the song library (UI order)
         juce::int64 createdMs = 0;
         std::vector<juce::String> toneIds;
-        juce::var sections;             ///< SectionLayout JSON object, or void = default layout
+        juce::var groups;               ///< GroupsConfig JSON object (a legacy sections layout also loads), or void = default
         juce::var pedal;                ///< PedalLayout JSON object, or void = use the default pedal layout
         juce::var tempo;                ///< opaque TempoState JSON object, or void
         juce::String sessionPath;       ///< linked session file, or empty
 
         bool hasPedalOverride() const { return pedal.isObject(); }
-        bool hasSections() const { return sections.isObject(); }
+        bool hasGroups() const { return groups.isObject(); }
     };
 
     struct SetList

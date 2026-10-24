@@ -16,6 +16,7 @@
 #include "UI/deck/TrackLane.h"
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
+#include "UI/GroupsPage.h"
 #include "UI/TempoStrip.h"
 #include "Audio/TempoGrid.h"
 #include "UI/PedalSetupPanel.h"
@@ -103,14 +104,19 @@ private:
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
 
-    // Track sections (see docs/superpowers/specs/2026-10-24-sections-design.md)
-    void applySectionLayout (const sections::SectionLayout& layout, bool persist);
-    void refreshSectionUi();
-    void moveRowSection (int trackIndex, int direction);
+    // Track groups (M12, docs/superpowers/specs/2026-10-24-groups-design.md; replaces the M4 sections)
+    void applyGroupsConfig (const groups::GroupsConfig& cfg, bool persist);
+    void refreshGroupUi();
     bool trackMayPlayNow (int trackIndex);
-    bool outgoingSectionRecording (int targetSection);
-    void switchToSection (int section);
-    void switchToNextSection();
+    bool otherSetGroupRecording (int targetGroup);
+    bool groupHasContentNow (int group);
+    void switchToGroup (int group, bool immediate);
+    void stepGroups (int direction);
+    int  defaultCurrentGroup() const;
+    void moveTrackToGroup (int trackIndex, int group);          ///< group == MAX_GROUPS: a new group
+    void renameGroup (int group);
+    void openGroupsPage (int group);
+    void onGroupChangedLive();
     void showNotice (const juce::String& text, double durationMs = 2500.0);
 
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
@@ -161,7 +167,7 @@ private:
     void clearLoops() override { clearAllTracks(); }
     unsigned loopEpoch() const override { return loopEpochCounter; }
     void applyToneList (const std::vector<juce::String>& ids, bool applyFirst) override;
-    void applySections (const juce::var& sections) override;
+    void applyGroups (const juce::var& groups) override;
     void applyPedal (const juce::var& pedal) override;
     void applyTempo (const juce::var& tempo) override;   ///< no-op until the tempo module is wired
     void confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer) override;
@@ -170,19 +176,17 @@ private:
     //==========================================================================
     // Design A "deck" UI wiring (Source/MainComponentDeck.cpp; spec docs/superpowers/specs/2026-10-24-ui-deck-design.md)
     void setupDeck();
-    void refreshDeckBlocks (bool force = false);
+    void refreshDeckBlocks();
     void updateDeckChrome();
     void sampleDeckTransport();
     void layoutPlayOverlays();
     void showTrackMenu (int trackIndex, juce::Point<int> screenPos);
-    void showBlockMenu (int block, juce::Point<int> screenPos);
+    void showGroupMenu (int group, juce::Point<int> screenPos);
     void renameTrack (int trackIndex);
-    void moveLaneToBlock (int trackIndex, int fromBlock, int toBlock);
-    void toggleSectionMode (int section);
     void loadTrackNames();
     void saveTrackNames();
     juce::String pedalHintText() const;
-    bool deckDemo = false;               ///< STACKR_DEMO=1|2: synthetic loops for screenshots (UI only; default off)
+    bool deckDemo = false;               ///< STACKR_DEMO=1|2: synthetic loops for screenshots (audio only; default off)
     std::array<juce::String, NUM_TRACKS> trackNames;
     std::uint64_t deckSignature = 0;
     juce::TooltipWindow tooltipWindow { this, 450 };
@@ -239,11 +243,16 @@ private:
     //==========================================================================
     // Phase 3 Plan 02: Multi-track UI
 
-    /** Four track lanes (design A, UI/deck/TrackLane). Placed into the group blocks by PlayView::groups. */
+    /** Four track rows (one per track). Heap-allocated because TrackRowComponent
+        constructor takes trackIndex. */
     std::unique_ptr<miggy::deck::TrackLane> trackRows[NUM_TRACKS];
 
-    /** Section layout (message-thread copy; the audio thread gets it via AudioEngine::getSections()). */
-    sections::SectionLayout sectionLayout;
+    /** Group config (message-thread copy; the audio thread gets it via AudioEngine::getGroups()). */
+    groups::GroupsConfig groupsConfig;
+    std::unique_ptr<GroupsPage> groupsPage;
+    int lastGroupSerial = 0;
+    bool lastPressWasQueueOnly = false;              ///< the last track press only queued a group change (double-tap target)
+    std::array<bool, NUM_TRACKS> lastTapQueuedGroup {};
 
     /** Tempo strip + message-thread tempo state (settings key "tempoState"). */
     TempoStrip tempoStrip;
