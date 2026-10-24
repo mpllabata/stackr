@@ -30,10 +30,13 @@ enum class PedalActionId
     SelectNextTrack,
     SelectPrevTrack,
 
+    // --- Sections (PedalActionRef::track is the 0-based SECTION for SwitchSection) ---
+    SwitchSection,     ///< queue a switch to section N (executes on the next master-loop boundary)
+    NextSection,       ///< queue a switch to the next switching section
+
     // --- Reserved (no-ops until their module lands) ---
     NextTone, PrevTone,
     NextSong, PrevSong,
-    SwitchSection,
     DrumsStartStop,
     TapTempo
 };
@@ -46,7 +49,7 @@ struct PedalActionRef
 
     bool operator== (const PedalActionRef& o) const noexcept
     {
-        return id == o.id && (! takesTrack() || track == o.track);
+        return id == o.id && (! takesIndex() || track == o.track);
     }
     bool operator!= (const PedalActionRef& o) const noexcept { return ! (*this == o); }
 
@@ -55,13 +58,17 @@ struct PedalActionRef
         return id == PedalActionId::TrackCycle || id == PedalActionId::TrackStop
             || id == PedalActionId::TrackClear;
     }
+
+    /** SwitchSection reuses `track` as the section index (0-based, < 4). */
+    bool takesSection() const noexcept { return id == PedalActionId::SwitchSection; }
+    bool takesIndex() const noexcept { return takesTrack() || takesSection(); }
 };
 
 inline bool pedalActionIsPlaceholder (PedalActionId id) noexcept
 {
     return id == PedalActionId::NextTone || id == PedalActionId::PrevTone
         || id == PedalActionId::NextSong || id == PedalActionId::PrevSong
-        || id == PedalActionId::SwitchSection || id == PedalActionId::DrumsStartStop
+        || id == PedalActionId::DrumsStartStop
         || id == PedalActionId::TapTempo;
 }
 

@@ -62,6 +62,23 @@ int main()
         assert (actionLabel ({ PedalActionId::NextSong, 0 }).find ("coming soon") != std::string::npos);
     }
 
+    // --- Section actions: no longer placeholders; the section index persists ---
+    {
+        assert (! pedalActionIsPlaceholder (PedalActionId::SwitchSection));
+        assert (! pedalActionIsPlaceholder (PedalActionId::NextSection));
+        assert (actionLabel ({ PedalActionId::SwitchSection, 1 }) == "Switch to section 2");
+        auto l = PedalLayout::makeDefault();
+        l.button (0).setAction (PedalGesture::Tap, { PedalActionId::SwitchSection, 2 });
+        l.button (1).setAction (PedalGesture::Tap, { PedalActionId::NextSection, 0 });
+        auto back = PedalLayout::fromJson (l.toJson());
+        assert (back.has_value());
+        assert (back->button (0).tap == (PedalActionRef { PedalActionId::SwitchSection, 2 }));
+        assert (back->button (1).tap.id == PedalActionId::NextSection);
+        int switchEntries = 0;
+        for (auto a : actionCatalog (4)) if (a.id == PedalActionId::SwitchSection) ++switchEntries;
+        assert (switchEntries == 4);
+    }
+
     // --- setNumButtons clamps; shrinking drops buttons ---
     {
         auto l = PedalLayout::makeDefault();

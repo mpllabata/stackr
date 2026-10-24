@@ -90,6 +90,19 @@ public:
     void redoOverdub();             // swap loopBuf with redoBuf, restore layer snapshot, go to PLAYING
 
     //==========================================================================
+    // Section switching (see Sections.h). AUDIO THREAD ONLY -- called by AudioEngine at the
+    // master-loop boundary. Plain atomic stores + audio-owned fields: no alloc, no locks.
+    /** Playing/Overdubbing -> linear fade-out over fadeSamples, then Stopped (an overdub in progress is
+        ended first and punched out through the usual ramp). */
+    void sectionFadeOutAndStop (int fadeSamples) noexcept;
+    /** Stopped -> rejoin the master timeline with a fade-in; Playing but fading out -> fade back in. */
+    void sectionResume (int fadeSamples) noexcept;
+    /** Armed -> Empty (CAS only; leaves the message-thread-owned bookkeeping alone). */
+    void sectionCancelArm() noexcept;
+    /** Message thread: refresh the overdub layer thumbnail after TrackState::overdubEndedByAudio. */
+    void refreshOverdubSnapshot() { captureOverdubLayerSnapshot(); }
+
+    //==========================================================================
     // Setting: stop behavior
     enum class StopBehavior { ResumeFromPosition, ResetToStart };
     void setStopBehavior (StopBehavior b) { stopBehavior = b; }
@@ -191,6 +204,12 @@ private:
     bool    syncedPhase   = false; // audio-thread view of 'this recording began via arm'
     int64_t armedStartIn  = 0;     // samples from current block start until recording begins
     bool    syncedRecording = false; // message thread: current/last recording began via arm
+
+    // Section fade (audio thread only): playback gain ramps towards sectionTarget by sectionStep per sample.
+    float sectionGain   = 1.0f;
+    float sectionTarget = 1.0f;
+    float sectionStep   = 0.0f;
+    void finishSectionFadeIfDone() noexcept;
 
     static constexpr double MAX_LOOP_MINUTES = 5.0;
     static constexpr double DECLICK_MS       = 5.0;

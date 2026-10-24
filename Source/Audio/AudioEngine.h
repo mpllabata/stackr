@@ -6,6 +6,7 @@
 #include "TrackState.h"
 #include "LoopEngine.h"
 #include "InputPluginChain.h"
+#include "Sections.h"
 
 #include <atomic>
 
@@ -86,6 +87,10 @@ public:
         masterLength.store (lengthSamples, std::memory_order_release);
     }
 
+    /** Track sections (see Sections.h): layout publication + queued switch. Message thread writes,
+        audio thread executes the switch on the master-loop boundary. */
+    sections::SectionControl& getSections() { return sectionControl; }
+
     /** Convenience: number of tracks. */
     static constexpr int getNumTracks() { return NUM_TRACKS; }
 
@@ -149,6 +154,9 @@ private:
     std::atomic<int>     masterTrack  { 0 };
     int64_t rtMasterLength = 0;
     int64_t rtClock = 0;
+
+    sections::SectionControl sectionControl;
+    void executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept;
 
     // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
     juce::AudioBuffer<float> scratchOutput;

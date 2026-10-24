@@ -62,6 +62,10 @@ struct TrackState
     // Set by resume(): audio thread rejoins the master timeline (clock % loopLength).
     std::atomic<bool> alignOnResume { false };
 
+    // Audio thread -> message thread (sections): a section switch ended this track's overdub on the
+    // audio thread; the message thread should refresh the layer snapshot and clear the flag.
+    std::atomic<bool> overdubEndedByAudio { false };
+
     // Layer count for UI (written by message thread; read by UI)
     std::atomic<int> layerCount { 0 };
 

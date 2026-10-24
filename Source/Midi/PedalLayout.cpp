@@ -27,6 +27,7 @@ const char* actionIdToString (PedalActionId id)
         case PedalActionId::NextSong:        return "next_song";
         case PedalActionId::PrevSong:        return "prev_song";
         case PedalActionId::SwitchSection:   return "switch_section";
+        case PedalActionId::NextSection:     return "next_section";
         case PedalActionId::DrumsStartStop:  return "drums_start_stop";
         case PedalActionId::TapTempo:        return "tap_tempo";
     }
@@ -41,7 +42,7 @@ PedalActionId actionIdFromString (const std::string& name)
         PedalActionId::StopAll, PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
         PedalActionId::SelectPrevTrack, PedalActionId::NextTone, PedalActionId::PrevTone,
         PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchSection,
-        PedalActionId::DrumsStartStop, PedalActionId::TapTempo };
+        PedalActionId::NextSection, PedalActionId::DrumsStartStop, PedalActionId::TapTempo };
 
     for (auto id : all)
         if (name == actionIdToString (id))
@@ -68,7 +69,8 @@ std::string actionLabel (const PedalActionRef& a)
         case PedalActionId::PrevTone:        return "Previous tone (coming soon)";
         case PedalActionId::NextSong:        return "Next song (coming soon)";
         case PedalActionId::PrevSong:        return "Previous song (coming soon)";
-        case PedalActionId::SwitchSection:   return "Switch section (coming soon)";
+        case PedalActionId::SwitchSection:   return "Switch to section " + std::to_string (a.track + 1);
+        case PedalActionId::NextSection:     return "Switch to next section";
         case PedalActionId::DrumsStartStop:  return "Drums start / stop (coming soon)";
         case PedalActionId::TapTempo:        return "Tap tempo (coming soon)";
     }
@@ -84,8 +86,13 @@ std::vector<PedalActionRef> actionCatalog (int numTracks)
             out.push_back ({ id, t });
     for (auto id : { PedalActionId::Undo, PedalActionId::Redo, PedalActionId::StopAll,
                      PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
-                     PedalActionId::SelectPrevTrack, PedalActionId::NextTone, PedalActionId::PrevTone,
-                     PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchSection,
+                     PedalActionId::SelectPrevTrack })
+        out.push_back ({ id, 0 });
+    for (int s = 0; s < numTracks; ++s)      // at most one section per track
+        out.push_back ({ PedalActionId::SwitchSection, s });
+    out.push_back ({ PedalActionId::NextSection, 0 });
+    for (auto id : { PedalActionId::NextTone, PedalActionId::PrevTone,
+                     PedalActionId::NextSong, PedalActionId::PrevSong,
                      PedalActionId::DrumsStartStop, PedalActionId::TapTempo })
         out.push_back ({ id, 0 });
     return out;
@@ -180,7 +187,7 @@ void PedalLayout::sanitise()
         if (! b.supportsHold())
             b.hold = {};
         for (auto* a : { &b.tap, &b.hold, &b.doubleTap })
-            if (a->takesTrack() && (a->track < 0 || a->track >= DEFAULT_TRACKS))
+            if (a->takesIndex() && (a->track < 0 || a->track >= DEFAULT_TRACKS))
                 *a = {};   // track no longer exists: drop the action
     }
 
@@ -247,7 +254,7 @@ static juce::var actionToVar (const PedalActionRef& a)
 {
     auto* o = new juce::DynamicObject();
     o->setProperty ("id", juce::String (actionIdToString (a.id)));
-    if (a.takesTrack())
+    if (a.takesIndex())
         o->setProperty ("track", a.track);
     return juce::var (o);
 }
