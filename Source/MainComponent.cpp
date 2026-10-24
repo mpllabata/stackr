@@ -272,16 +272,30 @@ MainComponent::MainComponent()
     updateTrackVisibility();
 
     // ------------------------------------------------------------------
+    // Sessions: controller + File menu + FILE button
+    setupSessions();
+
     // Poll audio state at 60 fps for smooth UI updates
     startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
     setSize (800, 820 + ToneStrip::preferredHeight + TempoStrip::preferredHeight);
+
+    // Offer (never force) the previous session once the window is up.
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
+    {
+        if (safe != nullptr && safe->sessionController != nullptr)
+            safe->sessionController->offerReopenLast();
+    });
 }
 
 MainComponent::~MainComponent()
 {
     stopTimer();
+   #if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu (nullptr);
+   #endif
+    sessionController.reset();   // waits for any in-flight save/load worker
     pedalSetupWindow.reset();   // also ends any learn session
     removeKeyListener (mainButton.get());
     removeKeyListener (this);
@@ -368,13 +382,17 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         {
             // First track defines master loop length. Set-tempo mode: whole bars, rounded like later
             // loops; Free mode: exactly as long as the press-to-press time.
-            if (tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid())
+            const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
+            if (onGrid)
                 le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
             else
                 le.stopRecordingAndPlay();
             masterLoopLength = le.getLoopLengthSamples();
-            audioEngine.setMasterLength (masterLoopLength, trackIndex);
+            masterTrackIndex = trackIndex;
+            audioEngine.setMasterLength (masterLoopLength, trackIndex);   // before the (allocating) snapshot
             onMasterChanged();
+            if (onGrid)
+                le.captureSnapshotAfterGridStop();
         }
         else
         {
@@ -402,6 +420,18 @@ void MainComponent::handleMainButtonTap (int trackIndex)
 //==============================================================================
 bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*originatingComponent*/)
 {
+    // Session shortcuts (Cmd+N / O / S / Shift+S)
+    {
+        const auto mods = key.getModifiers();
+        const int code = key.getKeyCode();
+        if (mods.isCommandDown() && ! mods.isAltDown() && ! mods.isCtrlDown())
+        {
+            if (code == 'S') { if (mods.isShiftDown()) sessionController->saveAs(); else sessionController->save(); return true; }
+            if (code == 'O' && ! mods.isShiftDown()) { sessionController->openSession(); return true; }
+            if (code == 'N' && ! mods.isShiftDown()) { sessionController->newSession(); return true; }
+        }
+    }
+
     // Number keys 1-4: select active track (MUST consume before other handlers)
     const int kc = key.getKeyCode();
     if (kc >= '1' && kc <= '4')
@@ -555,6 +585,7 @@ void MainComponent::clearTrack (int trackIndex)
     if (!anyTrackHasContent)
     {
         masterLoopLength = 0;
+        masterTrackIndex = 0;
         audioEngine.setMasterLength (0, 0);
         onMasterChanged();
     }
@@ -750,6 +781,7 @@ void MainComponent::clearAllTracks()
         lastThumbnailFeedPos[t] = 0;
     }
     masterLoopLength = 0;
+    masterTrackIndex = 0;
     audioEngine.setMasterLength (0, 0);
     onMasterChanged();
     audioEngine.getSections().setCurrent (defaultCurrentSection());   // drops any queued switch
@@ -1081,6 +1113,12 @@ void MainComponent::timerCallback()
 
     sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
 
+    if (sessionController != nullptr && ++sessionTickCounter >= 15)   // ~4 Hz
+    {
+        sessionTickCounter = 0;
+        sessionController->tick();
+    }
+
     // Read connection state
     displayConnected = audioState.deviceConnected.load (std::memory_order_relaxed);
 
@@ -1207,6 +1245,8 @@ void MainComponent::resized()
     topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
+    topStrip.items.add (juce::FlexItem (fileButton).withWidth (iconOnly ? 44.0f : 52.0f).withHeight (22.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
     topStrip.items.add (juce::FlexItem (pedalSetupButton).withWidth (iconOnly ? 52.0f : 64.0f).withHeight (22.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
@@ -1275,4 +1315,180 @@ void MainComponent::resized()
     // "No device" / sample-rate notice overlay the lane area
     noDeviceLabel.setBounds (laneArea.reduced (8).removeFromTop (laneArea.getHeight() / 2));
     sampleRateNoticeLabel.setBounds (noDeviceLabel.getBounds().translated (0, 44).withHeight (30));
+}
+
+//==============================================================================
+// Sessions (M6)
+
+void MainComponent::setupSessions()
+{
+    SessionController::Host host;
+    host.captureUi = [this]
+    {
+        SessionController::UiState ui;
+        ui.masterLoopLength = masterLoopLength;
+        ui.masterTrack = masterTrackIndex;
+        ui.sections = juce::JSON::parse (juce::String (sectionLayout.toJson()));
+        auto* t = new juce::DynamicObject();
+        t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
+        t->setProperty ("masterBars", masterBars);
+        ui.tempo = juce::var (t);
+        return ui;
+    };
+    host.clearAll = [this] { clearAllTracks(); };
+    host.resetMixer = [this] { resetMixer(); };
+    host.applyLoaded = [this] (const session::SessionModel& m, const std::array<bool, NUM_TRACKS>& installed)
+    {
+        applyLoadedSession (m, installed);
+    };
+    host.notice = [this] (const juce::String& s) { showNotice (s); };
+    host.stateChanged = [this] { updateWindowTitle(); };
+    host.getToneId = [this] { return toneStrip->getActiveToneId(); };
+    host.applyToneId = [this] (const juce::String& id) { return toneStrip->switchToToneId (id); };
+
+    sessionController = std::make_unique<SessionController> (audioEngine, std::move (host));
+
+    addAndMakeVisible (fileButton);
+    fileButton.onClick = [this] { showFileMenu(); };
+
+   #if JUCE_MAC
+    juce::MenuBarModel::setMacMainMenu (this);
+   #endif
+}
+
+void MainComponent::resetMixer()
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        auto& ts = audioEngine.getTrackState (t);
+        ts.volume.store (1.0f, std::memory_order_relaxed);
+        ts.muted.store (false, std::memory_order_relaxed);
+        ts.soloed.store (false, std::memory_order_relaxed);
+        trackRows[t]->setVolume (1.0f);
+        trackRows[t]->setMuted (false);
+        trackRows[t]->setSoloed (false);
+    }
+}
+
+void MainComponent::applyLoadedSession (const session::SessionModel& m, const std::array<bool, NUM_TRACKS>& installed)
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const auto& tm = m.tracks[(size_t) t];
+        auto& ts = audioEngine.getTrackState (t);
+        ts.volume.store (tm.volume, std::memory_order_relaxed);
+        ts.muted.store (tm.muted, std::memory_order_relaxed);
+        ts.soloed.store (tm.soloed, std::memory_order_relaxed);
+        trackRows[t]->setVolume (tm.volume);
+        trackRows[t]->setMuted (tm.muted);
+        trackRows[t]->setSoloed (tm.soloed);
+        if (installed[(size_t) t])
+            rebuildLayerThumbnails (t);
+    }
+
+    masterLoopLength = m.masterLoopLength;
+    masterTrackIndex = m.masterLoopLength > 0 ? m.masterTrack : 0;
+    audioEngine.setMasterLength (masterLoopLength, masterTrackIndex);
+
+    // Tempo: restore the session's mode/BPM/signature/click, then run the same hooks as a freshly
+    // recorded first loop (grid, lock, click follow the loaded master). Old sessions have no tempo
+    // object: with a master they are shown in Free mode with an inferred bars-per-loop.
+    {
+        int savedBars = 0;
+        tempo::TempoState ts = tempoState;
+        bool haveTempo = false;
+        if (m.tempo.isObject())
+        {
+            haveTempo = tempo::TempoState::fromJson (juce::JSON::toString (m.tempo["state"]).toStdString(), ts);
+            savedBars = (int) m.tempo["masterBars"];
+        }
+        if (haveTempo)
+            tempoState = ts;
+        else if (masterLoopLength > 0)
+            tempoState.mode = tempo::Mode::Free;
+        tapTempo.reset();
+        applyTempoState (false);
+        onMasterChanged();
+        if (haveTempo && masterLoopLength > 0 && savedBars >= 1 && savedBars <= tempo::MAX_BARS)
+        {
+            masterBars = savedBars;
+            publishTempoShape();
+            updateTempoStrip();
+        }
+    }
+
+    if (m.sections.isObject())
+    {
+        sections::SectionLayout layout;
+        if (sections::SectionLayout::fromJson (juce::JSON::toString (m.sections).toStdString(), layout))
+            applySectionLayout (layout, false);   // session-scoped: not written to the app settings
+    }
+    audioEngine.getSections().setCurrent (defaultCurrentSection());
+    refreshSectionUi();
+    updateTrackVisibility();
+}
+
+void MainComponent::updateWindowTitle()
+{
+    if (sessionController == nullptr)
+        return;
+    const auto title = sessionController->getWindowTitle();
+    if (title == lastWindowTitle)
+        return;
+    lastWindowTitle = title;
+    if (auto* top = getTopLevelComponent())
+        top->setName (title);
+}
+
+void MainComponent::requestQuit()
+{
+    if (sessionController == nullptr)
+    {
+        juce::JUCEApplication::getInstance()->quit();
+        return;
+    }
+    sessionController->requestQuit ([] { juce::JUCEApplication::getInstance()->quit(); });
+}
+
+//==============================================================================
+juce::StringArray MainComponent::getMenuBarNames() { return { "File" }; }
+
+juce::PopupMenu MainComponent::getMenuForIndex (int, const juce::String&)
+{
+    juce::PopupMenu m;
+    const auto cmd = juce::String (juce::CharPointer_UTF8 ("\xe2\x8c\x98"));
+    const auto add = [&m] (int id, const juce::String& text, const juce::String& shortcut)
+    {
+        juce::PopupMenu::Item item (text);
+        item.itemID = id;
+        item.shortcutKeyDescription = shortcut;
+        m.addItem (item);
+    };
+    add (1, "New Session", cmd + "N");
+    add (2, "Open Session...", cmd + "O");
+    m.addSeparator();
+    add (3, "Save Session", cmd + "S");
+    add (4, "Save Session As...", cmd + juce::String (juce::CharPointer_UTF8 ("\xe2\x87\xa7")) + "S");
+    return m;
+}
+
+void MainComponent::menuItemSelected (int id, int)
+{
+    if (sessionController == nullptr)
+        return;
+    switch (id)
+    {
+        case 1: sessionController->newSession();  break;
+        case 2: sessionController->openSession(); break;
+        case 3: sessionController->save();        break;
+        case 4: sessionController->saveAs();      break;
+        default: break;
+    }
+}
+
+void MainComponent::showFileMenu()
+{
+    auto menu = getMenuForIndex (0, "File");
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (fileButton),
+                        [this] (int id) { if (id != 0) menuItemSelected (id, 0); });
 }

@@ -17,7 +17,7 @@ Native **macOS guitar looper** built on **JUCE 8** (C++17, CMake). Plug a guitar
 audio interface; record/play/overdub loops on **4 fixed tracks** with per-track
 volume/mute/solo, ultra-low-latency wet monitoring, and a single-button workflow.
 
-- **v1 scope:** pure looper. No plugin hosting, no effects, no MIDI, no session save (all deferred).
+- **v1 scope:** pure looper. No plugin hosting, no effects, no MIDI (all deferred); session save/load landed with M6.
 - **Current status:** Phase 3 of 7 (audio/looping roadmap). Audio backend + functional multi-track
   UI exist. A "Tape Deck" visual redesign (`Theme.h` / `MiggyLookAndFeel` / `ReelPlayhead` / fluid
   `FlexBox` layout — see §4) has since been applied on top of the Phase 3 UI, but it was a
@@ -163,6 +163,17 @@ sample-accurate. `executeSectionSwitch` applies `planSwitch`: outgoing tracks `L
 fields only. Pedal `SwitchSection` (section index in `PedalActionRef::track`) / `NextSection` and key `N` call
 `MainComponent::switchToSection`. UI: `SectionHeader` strips (shown when >1 section) + `TrackRowComponent::SectionGrip` (drag).
 
+**Sessions (M6):** see `docs/superpowers/specs/2026-10-24-sessions-design.md` and `docs/session-format.md`.
+`Source/Session/`: `SessionModel` (pure JSON <-> struct, graceful degradation), `SessionIO` (bundle folder + 32-bit float
+WAV + `resampleLoop`; background-thread safe, atomic folder swap), `SessionController` (message thread; New/Open/Save/Save As,
+dirty signature, async dialogs, one `ThreadPool` worker; talks to `MainComponent` through `SessionController::Host`).
+`LoopEngine::captureForSave` copies loop/undo under `bufferSwapLock` (audio only tryLocks, same pattern as undo/redo; refuses
+while Recording) and `LoopEngine::installLoop` fills an **Empty** track and leaves it Stopped at 0 (state store is release, so
+the audio thread sees consistent buffers; `phaseOrigin` is now a relaxed atomic because the message thread reads/writes it
+for sessions). Loading: worker decodes + resamples, then message thread `clearAll` -> `installLoop` per track -> `applyLoadedSession`.
+`MainComponent` owns the controller, the File menu (`juce::MenuBarModel`, macOS main menu + FILE button), Cmd+N/O/S/Shift+S, and
+gates quit via `requestQuit()` (called from `Main.cpp::systemRequestedQuit`). Tests: `SessionTests`, `SessionEngineTests`.
+
 **LoopEngine state machine:** `Empty → (Armed →) Recording → Playing ⇄ Overdubbing`, `Playing/Overdubbing → Stopped → (resume) Playing`, `any → Empty (clear)`.
 Quantized multi-track recording: first track defines `masterLoopLength`; later tracks snap to
 a multiple (1×–8×) via `stopRecordingQuantized` → `quantizedMultiplier`: a stop less than 25%
@@ -171,7 +182,7 @@ of the master past a multiple snaps down (late press), otherwise rounds up.
 **Tempo (M8):** `MainComponent` owns the message-thread `TempoState` (settings key `tempoState`), `masterBars`,
 `TapTempo` and the `TempoStrip` (`Source/UI/TempoStrip.h`, hand-drawn chips + BPM field), and publishes the
 `GridShape` via `publishTempoShape()` (timer + on master change). Tempo is locked while loops exist. Pedal
-`TapTempo` and key `T` call `tapTempoPressed()`, key `M` toggles the click. Spec: `docs/superpowers/specs/2026-10-24-tempo-design.md`.
+Sessions store `tempo` (TempoState + masterBars) and `applyLoadedSession` re-runs `applyTempoState/onMasterChanged`. Count-in recordings are latency-compensated like later loops (`alignComp`, `rtFirstLoopComp`); the click is muted during a loopback measurement. `TapTempo` and key `T` call `tapTempoPressed()`, key `M` toggles the click. Spec: `docs/superpowers/specs/2026-10-24-tempo-design.md`.
 
 ### MIDI layer — `Source/Midi/`
 
@@ -360,7 +371,7 @@ estimate, glitch indicator, 4-track UI styled with the "Tape Deck" design system
 
 **Not built (see REQUIREMENTS.md / ROADMAP.md):** MIDI control
 & mapping (Phase 5), CPU meter and any remaining Phase 6 "User Interface" items beyond the Tape
-Deck visual/layout pass, session save/load & stem export (Phase 7), AU/VST plugin hosting &
+Deck visual/layout pass, stem export and autosave/crash recovery (rest of Phase 7; save/load is M6, see §4), AU/VST plugin hosting &
 per-track FX (deferred to v2).
 
 ---
@@ -382,5 +393,6 @@ per-track FX (deferred to v2).
 - **Sections / switching:** `Source/Audio/Sections.h` (pure logic), `AudioEngine::executeSectionSwitch` + the
   block split in the IOProc, `LoopEngine::section*`, `MainComponent::{handleMainButtonTap,applySectionLayout,switchToSection}`.
 - **Tempo / metronome / count-in:** `Source/Audio/TempoGrid.h` (math), `AudioEngine::renderClick` + count-in block at the top of the IOProc, `LoopEngine` Armed `holdArm`/`forcedStartIn` and `stopRecordingToGrid`, `MainComponent` (Tempo section), `Source/UI/TempoStrip.h`.
+- **Sessions:** `Source/Session/*`, `LoopEngine::{captureForSave,installLoop,getContentRevision}`, `MainComponent::{setupSessions,applyLoadedSession}`.
 - **Adding a feature:** check `.planning/ROADMAP.md` for the phase, then the matching
   `.planning/phases/NN-*/` for plans, context, and research.
