@@ -1,29 +1,82 @@
 #include <algorithm>
 #include "MidiPedalController.h"
 #include "PedalMidiParser.h"
+#include "PedalConfig.h"
 
 MidiPedalController::MidiPedalController (juce::AudioDeviceManager& deviceManagerIn,
-                                          PedalScheme& schemeIn,
+                                          std::shared_ptr<const PedalLayout> layoutIn,
                                           Listener& listenerIn)
-    : deviceManager (deviceManagerIn), scheme (schemeIn), listener (listenerIn)
+    : deviceManager (deviceManagerIn), listener (listenerIn), layout (std::move (layoutIn))
 {
-    for (int i = 0; i < PedalConfig::NUM_BUTTONS; ++i)
+    if (layout == nullptr)
+        layout = std::make_shared<const PedalLayout> (PedalLayout::makeDefault());
+
+    for (int i = 0; i < PedalLayout::MAX_BUTTONS; ++i)
     {
-        recognizers[i] = std::make_unique<PedalGestureRecognizer> (
+        recognizers[(size_t) i] = std::make_unique<PedalGestureRecognizer> (
             PedalConfig::HOLD_THRESHOLD_MS,
             PedalConfig::DOUBLE_TAP_WINDOW_MS);
 
-        recognizers[i]->setGestureCallback ([this, i] (PedalGesture gesture)
+        recognizers[(size_t) i]->setGestureCallback ([this, i] (PedalGesture gesture)
         {
-            const auto action = scheme.resolve (i, gesture);
-            switch (action.gesture)
+            const auto current = getLayout();
+            if (i >= current->numButtons())
+                return;
+
+            const auto& button = current->button (i);
+            auto action = button.actionFor (gesture);
+
+            // A DoubleTap with nothing assigned must not swallow the second press:
+            // behave as the plain Tap the user would otherwise have got.
+            if (gesture == PedalGesture::DoubleTap && action.id == PedalActionId::None)
             {
-                case PedalGesture::Tap:       listener.onPedalTap (action.trackIndex); break;
-                case PedalGesture::Hold:      listener.onPedalHold (action.trackIndex); break;
-                case PedalGesture::DoubleTap: listener.onPedalDoubleTap (action.trackIndex); break;
+                gesture = PedalGesture::Tap;
+                action = button.actionFor (gesture);
             }
+
+            if (action.id != PedalActionId::None)
+                listener.onPedalAction (action, gesture, i);
         });
     }
+}
+
+std::shared_ptr<const PedalLayout> MidiPedalController::getLayout() const
+{
+    return std::atomic_load (&layout);
+}
+
+void MidiPedalController::resetGestureState()
+{
+    for (auto& recognizer : recognizers)
+        recognizer->reset();
+    for (auto& down : physicallyDown)
+        down.store (false, std::memory_order_release);
+}
+
+void MidiPedalController::setLayout (std::shared_ptr<const PedalLayout> newLayout)
+{
+    if (newLayout == nullptr)
+        return;
+    std::atomic_store (&layout, std::move (newLayout));
+    layoutGeneration.fetch_add (1, std::memory_order_acq_rel);
+    resetGestureState();
+}
+
+void MidiPedalController::startLearning (std::function<void (const PedalRawMessage&)> onMessage,
+                                         std::function<void()> onDeviceLost)
+{
+    learnMessageCallback = std::move (onMessage);
+    learnDeviceLostCallback = std::move (onDeviceLost);
+    layoutGeneration.fetch_add (1, std::memory_order_acq_rel);   // drop queued normal events
+    resetGestureState();
+    learning.store (true, std::memory_order_release);
+}
+
+void MidiPedalController::stopLearning()
+{
+    learning.store (false, std::memory_order_release);
+    learnMessageCallback = nullptr;
+    learnDeviceLostCallback = nullptr;
 }
 
 MidiPedalController::~MidiPedalController()
@@ -70,6 +123,8 @@ void MidiPedalController::syncMidiDevices (bool retryFailedOpens)
     if (retryFailedOpens)
         failedOpenIdentifiers.clear();
 
+    bool deviceVanished = false;
+
     // Drop callbacks for devices that vanished (so a re-enumerated device is re-added cleanly).
     for (auto it = enabledDeviceIdentifiers.begin(); it != enabledDeviceIdentifiers.end();)
     {
@@ -81,14 +136,18 @@ void MidiPedalController::syncMidiDevices (bool retryFailedOpens)
             // JUCE keeps a stale MidiInput in enabledMidiInputs; disable it so
             // a re-appearing identifier is genuinely re-opened.
             deviceManager.setMidiInputDeviceEnabled (*it, false);
-            for (auto& recognizer : recognizers)
-                recognizer->reset();   // no release will arrive from a dead device
-            for (auto& down : physicallyDown)
-                down.store (false, std::memory_order_release);
+            resetGestureState();   // no release will arrive from a dead device
+            deviceVanished = true;
             it = enabledDeviceIdentifiers.erase (it);
         }
         else
             ++it;
+    }
+
+    if (deviceVanished && learning.load (std::memory_order_acquire) && learnDeviceLostCallback)
+    {
+        auto notify = learnDeviceLostCallback;   // the callback may stop learning
+        notify();
     }
 
     // Enable + listen to every available device; never add a callback twice.
@@ -128,34 +187,74 @@ void MidiPedalController::syncMidiDevices (bool retryFailedOpens)
 
 void MidiPedalController::handleIncomingMidiMessage (juce::MidiInput*, const juce::MidiMessage& message)
 {
-    const auto event = parsePedalMidiMessage (message);
-    if (! event.has_value())
+    auto raw = parsePedalMidiMessage (message);
+    if (! raw.has_value())
         return;
-
-    const int buttonIndex = event->buttonIndex;
-    const bool isDown = event->isDown;
-
-    physicallyDown[(size_t) buttonIndex].store (isDown, std::memory_order_release);
 
     // Timestamp NOW, at MIDI arrival, not after the callAsync hop: gesture
     // timing (double-tap window, hold) must not include message-thread latency.
     // Same clock as timerCallback()'s poll time.
     const auto arrivalMs = static_cast<int64_t> (juce::Time::getMillisecondCounterHiRes());
+    raw->timeMs = arrivalMs;
 
     juce::WeakReference<MidiPedalController> safeThis (this);
-    juce::MessageManager::callAsync ([safeThis, buttonIndex, isDown, arrivalMs]()
+
+    if (learning.load (std::memory_order_acquire))
+    {
+        // Learn mode: never reaches the gesture path, so it cannot trigger actions.
+        const auto rawCopy = *raw;
+        juce::MessageManager::callAsync ([safeThis, rawCopy]()
+        {
+            if (auto* self = safeThis.get())
+                if (self->learning.load (std::memory_order_acquire) && self->learnMessageCallback)
+                {
+                    auto callback = self->learnMessageCallback;   // copy: it may call stopLearning()
+                    callback (rawCopy);
+                }
+        });
+        return;
+    }
+
+    // Read the generation BEFORE the layout: setLayout() stores the layout and then bumps
+    // the generation, so a racing swap can only make this event look older (dropped),
+    // never stamp an old-layout match with the new generation.
+    const auto generation = layoutGeneration.load (std::memory_order_acquire);
+    const auto current = getLayout();
+    const auto event = current->match (*raw);
+    if (! event.has_value())
+        return;
+
+    const int buttonIndex = event->buttonIndex;
+    const bool isDown = event->isDown;
+    const bool oneShot = event->oneShot;
+
+    if (! oneShot)
+        physicallyDown[(size_t) buttonIndex].store (isDown, std::memory_order_release);
+
+    juce::MessageManager::callAsync ([safeThis, buttonIndex, isDown, oneShot, generation, arrivalMs]()
     {
         if (auto* self = safeThis.get())
-            self->handleButtonEvent (buttonIndex, isDown, arrivalMs);
+            self->handleButtonEvent (buttonIndex, isDown, oneShot, generation, arrivalMs);
     });
 }
 
-void MidiPedalController::handleButtonEvent (int buttonIndex, bool isDown, int64_t arrivalMs)
+void MidiPedalController::handleButtonEvent (int buttonIndex, bool isDown, bool oneShot,
+                                             uint32_t generation, int64_t arrivalMs)
 {
+    // Queued under an older layout (or before learn mode started): stale.
+    if (generation != layoutGeneration.load (std::memory_order_acquire)
+        || learning.load (std::memory_order_acquire)
+        || buttonIndex < 0 || buttonIndex >= getLayout()->numButtons())
+        return;
+
+    auto& recognizer = *recognizers[(size_t) buttonIndex];
     if (isDown)
-        recognizers[buttonIndex]->onPress (arrivalMs);
+        recognizer.onPress (arrivalMs);
     else
-        recognizers[buttonIndex]->onRelease (arrivalMs);
+        recognizer.onRelease (arrivalMs);
+
+    if (oneShot)
+        recognizer.onRelease (arrivalMs);   // single-message buttons have no release event
 }
 
 void MidiPedalController::timerCallback()

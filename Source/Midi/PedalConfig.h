@@ -3,21 +3,20 @@
 #include <cstdint>
 
 /**
-    PedalConfig - every tunable constant for MIDI pedal control, in one
-    place. Hardcoded for v1 (see
-    docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md); moving
-    these into AudioEngine's existing PropertiesFile later (for a remap UI)
-    only touches this file's producer, not its consumers.
+    PedalConfig - timing constants for MIDI pedal control, plus the values of
+    the DEFAULT layout (PedalLayout::makeDefault: CC 32+N on channel 1). The
+    live button mapping is the user's PedalLayout (Pedal Setup page); see
+    docs/superpowers/specs/2026-10-24-pedal-setup-design.md.
 */
 struct PedalConfig
 {
-    /** Number of physical pedal buttons this app listens for. */
+    /** Number of buttons in the DEFAULT layout. */
     static constexpr int NUM_BUTTONS = 4;
 
-    /** MIDI channel the pedal sends on (1-16, matches juce::MidiMessage::getChannel()). */
+    /** Default layout: MIDI channel the pedal sends on (1-16, matches juce::MidiMessage::getChannel()). */
     static constexpr int MIDI_CHANNEL = 1;
 
-    /** Button N sends Control Change number (CC_BASE + N). */
+    /** Default layout: button N sends Control Change number (CC_BASE + N). */
     static constexpr int CC_BASE = 32;
 
     /** How long a press must be held to resolve as Hold instead of Tap. */

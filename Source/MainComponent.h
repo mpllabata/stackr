@@ -15,10 +15,11 @@
 #include "UI/TrackRowComponent.h"
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
+#include "UI/PedalSetupPanel.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
 #include "Midi/MidiPedalController.h"
-#include "Midi/PedalScheme.h"
+#include "Midi/PedalLayout.h"
 #include "Midi/PedalDoubleTapPlan.h"
 
 #include <array>
@@ -81,9 +82,15 @@ private:
 
     //==========================================================================
     // MidiPedalController::Listener
-    void onPedalTap (int trackIndex) override;
-    void onPedalHold (int trackIndex) override;
-    void onPedalDoubleTap (int trackIndex) override;
+    void onPedalAction (const PedalActionRef& action, PedalGesture gesture, int buttonIndex) override;
+
+    // Pedal action implementations (message thread)
+    void pedalTrackCycle (int trackIndex, int buttonIndex);
+    void pedalTrackStop (int trackIndex, PedalGesture gesture, int buttonIndex);
+    void pedalStopAll();
+    void pedalResumeAll();
+    void applyPedalLayout (const PedalLayout& layout);
+    void openPedalSetup();
 
     //==========================================================================
     // Custom look-and-feel ("Tape Deck" design system)
@@ -179,11 +186,17 @@ private:
 
     //==========================================================================
     // MIDI pedal control (see docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
-    PerTrackScheme pedalScheme;
     std::unique_ptr<MidiPedalController> midiPedalController;
+    std::unique_ptr<PedalSetupWindow> pedalSetupWindow;
+    juce::TextButton pedalSetupButton { "PEDAL" };
     // State of each track BEFORE its last pedal Tap (act-on-press): lets a
     // following DoubleTap revert that tap. See PedalDoubleTapPlan.
-    std::array<LoopState, PedalConfig::NUM_BUTTONS> stateBeforeLastPedalTap {};
+    std::array<LoopState, NUM_TRACKS> stateBeforeLastPedalTap {};
+    // The track's most recent pedal TrackCycle tap: a DoubleTap-mapped TrackStop reverts it.
+    // Only valid for the same button, within the double-tap window (so a stale flag from a
+    // long-ago tap, or one followed by mouse/keyboard use, can never trigger a revert).
+    struct LastCycle { int button = -1; double timeMs = 0.0; };
+    std::array<LastCycle, NUM_TRACKS> lastPedalCycle {};
 
     //==========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
