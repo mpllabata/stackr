@@ -242,6 +242,15 @@ void MainComponent::updateDeckChrome()
     fv.hintLine2 = "Tap a track: record / play / overdub" + dot + "tap a block letter to switch";
     fv.clickOn = tempoState.metronomeOn;
 
+    if (groupsPage != nullptr)
+    {
+        std::array<juce::String, NUM_TRACKS> names;
+        for (int t = 0; t < NUM_TRACKS; ++t)
+            names[(size_t) t] = trackRows[t]->getName();
+        groupsPage->setTrackNames (names);
+        const auto* song = songController != nullptr ? songController->getActiveSong() : nullptr;
+        groupsPage->setSongName (song != nullptr ? song->name : juce::String());
+    }
     playContainer.header.setView (hv);
     playContainer.footer.setView (fv);
 }

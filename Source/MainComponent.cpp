@@ -1281,6 +1281,12 @@ void MainComponent::timerCallback()
 
     sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
 
+    if (! initialFocusDone && isShowing() && currentPage == Page::Play)
+    {
+        initialFocusDone = true;
+        grabKeyboardFocus();
+    }
+
     if (sessionController != nullptr && ++sessionTickCounter >= 15)   // ~4 Hz
     {
         sessionTickCounter = 0;
@@ -1418,7 +1424,15 @@ void MainComponent::resized()
             c->setVisible (true);
         }
 
-        auto topStripBounds = window.removeFromTop (52).reduced (16, 4);
+        const bool ownHeader = currentPage == Page::Groups;      // the restyled pages draw their own 92 px header
+        if (ownHeader)
+        {
+            titleLabel.setVisible (false);
+            statusLabel.setVisible (false);
+            glitchIndicator.setVisible (false);
+            fileButton.setVisible (false);   // (the File menu in the menu bar still has New / Open / Save)
+        }
+        auto topStripBounds = window.removeFromTop (ownHeader ? 0 : 52).reduced (16, 4);
         juce::FlexBox topStrip;
         topStrip.flexDirection = juce::FlexBox::Direction::row;
         topStrip.alignItems = juce::FlexBox::AlignItems::center;

@@ -186,6 +186,7 @@ private:
     void loadTrackNames();
     void saveTrackNames();
     juce::String pedalHintText() const;
+    bool initialFocusDone = false;       ///< keyboard focus is taken once the window is up (shortcuts work without a first click)
     bool deckDemo = false;               ///< STACKR_DEMO=1|2: synthetic loops for screenshots (audio only; default off)
     std::array<juce::String, NUM_TRACKS> trackNames;
     std::uint64_t deckSignature = 0;
