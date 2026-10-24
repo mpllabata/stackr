@@ -10,12 +10,8 @@ void SongController::reload (juce::StringArray* problems)
     songList = library.loadSongs (problems);
     setLists = library.loadSetLists (problems);
 
-    std::vector<juce::String> ids;
-    for (const auto& s : songList)
-        ids.push_back (s.id);
-    for (auto& l : setLists)
-        l.prune (ids);   // in memory only: a missing song file must not rewrite the set list file
-
+    // Set lists keep ids of songs that failed to load: an unreadable song file must not be erased from
+    // the set list the next time it is saved. They are only skipped for navigation/display.
     if (findSong (activeSongId) == nullptr) activeSongId = {};
     if (findSetList (activeSetListId) == nullptr) activeSetListId = {};
     armedId = {};
@@ -298,10 +294,16 @@ SongController::SelectResult SongController::selectSong (const juce::String& id)
         return SelectResult::NoChange;   // already on this song; never ask to wipe loops for a no-op
 
     std::weak_ptr<bool> weak = alive;
-    host.confirmClearLoops (song->name, [this, weak, id] (bool ok)
+    const auto activeAtOpen = activeSongId;
+    const auto epochAtOpen = host.loopEpoch();
+    host.confirmClearLoops (song->name, [this, weak, id, activeAtOpen, epochAtOpen] (bool ok)
     {
         auto strong = weak.lock();
         if (strong == nullptr || ! *strong || ! ok)
+            return;
+        // Stale dialog: the song was switched (e.g. by the pedal) or the loops were cleared/re-recorded
+        // while it was open. Applying now would wipe loops the player never agreed to lose.
+        if (activeSongId != activeAtOpen || host.loopEpoch() != epochAtOpen)
             return;
         if (const auto* s = findSong (id))
         {
@@ -321,7 +323,7 @@ SongController::StepResult SongController::stepSong (int direction)
         return StepResult::NoSetList;
     }
 
-    const auto targetId = list->neighbour (activeSongId, direction);
+    const auto targetId = navigable (*list).neighbour (activeSongId, direction);
     const auto* target = findSong (targetId);
     if (target == nullptr)
     {
@@ -336,7 +338,8 @@ SongController::StepResult SongController::stepSong (int direction)
     }
 
     const double now = clockMs();
-    if (armedId == targetId && armedDir == direction && now - armedAtMs <= confirmWindowMs)
+    if (armedId == targetId && armedDir == direction && now - armedAtMs <= confirmWindowMs
+        && armedEpoch == host.loopEpoch())
     {
         host.clearLoops();
         applySong (*target, false);
@@ -346,6 +349,7 @@ SongController::StepResult SongController::stepSong (int direction)
     armedId = targetId;
     armedDir = direction;
     armedAtMs = now;
+    armedEpoch = host.loopEpoch();
     host.notice ((direction > 0 ? "Next: " : "Previous: ") + target->name
                  + " - press again to confirm (clears loops)");
     return StepResult::Armed;
@@ -373,11 +377,12 @@ bool SongController::setActiveSetList (const juce::String& id)
 
 juce::String SongController::positionText() const
 {
-    const auto* l = getActiveSetList();
-    if (l == nullptr || activeSongId.isEmpty())
+    const auto* raw = getActiveSetList();
+    if (raw == nullptr || activeSongId.isEmpty())
         return {};
-    const int i = l->indexOf (activeSongId);
-    return i < 0 ? juce::String() : juce::String (i + 1) + "/" + juce::String ((int) l->songIds.size());
+    const auto l = navigable (*raw);
+    const int i = l.indexOf (activeSongId);
+    return i < 0 ? juce::String() : juce::String (i + 1) + "/" + juce::String ((int) l.songIds.size());
 }
 
 juce::String SongController::getArmedSongName() const
@@ -386,4 +391,14 @@ juce::String SongController::getArmedSongName() const
         return {};
     const auto* s = findSong (armedId);
     return s != nullptr ? s->name : juce::String();
+}
+
+songs::SetList SongController::navigable (const songs::SetList& l) const
+{
+    songs::SetList out = l;
+    out.songIds.clear();
+    for (const auto& id : l.songIds)
+        if (findSong (id) != nullptr)
+            out.songIds.push_back (id);
+    return out;
 }

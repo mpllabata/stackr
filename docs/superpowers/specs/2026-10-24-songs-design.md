@@ -15,6 +15,12 @@ Status: implemented on `mod/songs`. Builds on M3 (PedalLayout), M4 (sections), M
 - **Editing the active song** keeps the sound: changing its tone list re-applies the list passively (current tone kept if still present).
 - **Pedal layout ownership**: the `pedalLayout` setting stays the default layout. If the active song has an override, edits on the Pedal Setup page are saved into the song; otherwise into the default. "Remove song override" drops it. "Capture sections + pedal" stores the current live sections and live pedal layout (as an override) into the selected song.
 
+## Review fixes (after 5d5ec07)
+- Arm and dialog confirmations are tied to a **loop epoch** (`SongHost::loopEpoch`, bumped whenever loops are cleared) and, for dialogs, to the active song at open time; stale ones are dropped.
+- Set lists keep ids of songs that failed to load (shown as "(missing song)", skipped for navigation/position), so an edit never erases them from disk.
+- `SongLibrary` remembers each item's source file (save/delete go through it); a duplicate id gets a fresh id and its own file (the id-named file keeps the original).
+- An unparsable song pedal override counts as no override (notice; file untouched). After a tone-list switch where the live sound is not in the new list, the list has no current tone (`Tone -/N`) and Next lands on tone 1.
+
 ## UI
 - **Sidebar** (`Sidebar`): Play, Songs & Set Lists, Tones, Pedal Setup, Audio, Drums (disabled, "soon"); collapsible to initials; state persisted (`sidebarCollapsed`).
 - **Play**: unchanged lanes/transport/ToneStrip; the device and buffer selectors, MEASURE button and PEDAL button left the top strip (Audio page / Pedal Setup page). Top strip shows `Song: <name> · Tone 2/4: Crunch · Set 3/8` (or `No song selected`). Looper keys only act on Play (the R-key listener is removed on other pages). Pedal control works on every page.

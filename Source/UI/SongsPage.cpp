@@ -300,9 +300,12 @@ void SongsPage::refresh()
     const auto* set = ctl.findSetList (currentSetListId);
     std::vector<ListEditor::Item> setItems;
     if (set != nullptr)
-        for (const auto& id : set->songIds)
-            if (const auto* s = ctl.findSong (id))
-                setItems.push_back ({ juce::String ((int) setItems.size() + 1) + ".  " + s->name, false, id == ctl.getActiveSongId() });
+        for (const auto& id : set->songIds)   // one row per stored id so row == data index (unknown songs shown dim)
+        {
+            const auto* s = ctl.findSong (id);
+            setItems.push_back ({ juce::String ((int) setItems.size() + 1) + ".  " + (s != nullptr ? s->name : juce::String ("(missing song)")),
+                                  s == nullptr, id == ctl.getActiveSongId() });
+        }
     setSongs.setItems (std::move (setItems));
 
     // ---- enablement

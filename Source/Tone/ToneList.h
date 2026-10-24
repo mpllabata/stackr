@@ -37,6 +37,9 @@ public:
     /** Drops ids that are not in `known` (e.g. their file was deleted/corrupt). */
     void prune (const std::vector<juce::String>& known);
     void clear() { ids.clear(); index = -1; }
+    /** Keeps the ids but marks no tone as current (index -1): the live sound is not one of them, so the
+        next() press lands on the first tone. */
+    void clearCurrent() noexcept { index = -1; }
 
     /** "index\nid\nid..." -- tolerant of garbage. */
     juce::String serialise() const;

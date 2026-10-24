@@ -16,6 +16,9 @@ public:
     virtual ~SongHost() = default;
     virtual bool hasLoops() const = 0;
     virtual void clearLoops() = 0;
+    /** Changes whenever the loop content was cleared (any path). An arm / dialog is only valid for the
+        epoch it was created in: fresh loops recorded afterwards must never be wiped by a stale confirmation. */
+    virtual unsigned loopEpoch() const = 0;
     /** Make `ids` the active tone list. applyFirst: also switch the sound to its first tone; otherwise the
         list's current tone is kept when it is still in `ids` and nothing is loaded. */
     virtual void applyToneList (const std::vector<juce::String>& ids, bool applyFirst) = 0;
@@ -103,6 +106,8 @@ private:
     songs::Song* mutableSong (const juce::String& id);
     songs::SetList* mutableSetList (const juce::String& id);
     void changed() { if (onChanged) onChanged(); }
+    /** The set list minus songs that do not exist (kept in the data, skipped for navigation/position). */
+    songs::SetList navigable (const songs::SetList& l) const;
 
     SongLibrary& library;
     SongHost& host;
@@ -112,5 +117,6 @@ private:
     juce::String armedId;
     int armedDir = 0;
     double armedAtMs = 0.0;
+    unsigned armedEpoch = 0;
     std::shared_ptr<bool> alive = std::make_shared<bool> (true);
 };

@@ -33,6 +33,7 @@
 #include "Midi/PedalDoubleTapPlan.h"
 
 #include <array>
+#include <optional>
 #include <memory>
 
 //==============================================================================
@@ -149,11 +150,14 @@ private:
     void onPedalPageEdited (const PedalLayout& layout);
     void syncPedalLayout();
     PedalLayout desiredPedalLayout() const;
+    /** The song's pedal override if present AND parsable; a broken override counts as none (left untouched in the file). */
+    static std::optional<PedalLayout> validPedalOverride (const songs::Song* song);
     static juce::var parseJsonVar (const std::string& json);
 
     // SongHost
     bool hasLoops() const override;
     void clearLoops() override { clearAllTracks(); }
+    unsigned loopEpoch() const override { return loopEpochCounter; }
     void applyToneList (const std::vector<juce::String>& ids, bool applyFirst) override;
     void applySections (const juce::var& sections) override;
     void applyPedal (const juce::var& pedal) override;
@@ -244,6 +248,7 @@ private:
     /** Master loop length in samples (0 = not yet defined; set after first
         track finishes recording). All subsequent tracks align to this length
         (multiplied by their trackMultiplier). */
+    unsigned loopEpochCounter = 0;   ///< bumped whenever loops are cleared (SongHost::loopEpoch)
     int64_t masterLoopLength = 0;
 
     /** Track that defined the master loop (for the engine clock and session save). */

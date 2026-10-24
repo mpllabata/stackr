@@ -67,7 +67,7 @@ void ToneList::prune (const std::vector<juce::String>& known)
 
     ids = std::move (kept);
     const int i = indexOf (current);
-    index = ids.empty() ? -1 : (i >= 0 ? i : juce::jlimit (0, size() - 1, index));
+    index = ids.empty() ? -1 : (i >= 0 ? i : (current.isEmpty() ? -1 : juce::jlimit (0, size() - 1, index)));
 }
 
 juce::String ToneList::serialise() const
@@ -89,6 +89,6 @@ ToneList ToneList::deserialise (const juce::String& text)
     for (int i = 1; i < lines.size(); ++i)
         list.add (lines[i].trim());
 
-    list.index = list.ids.empty() ? -1 : juce::jlimit (0, list.size() - 1, lines[0].getIntValue());
+    list.index = list.ids.empty() || lines[0].getIntValue() < 0 ? -1 : juce::jlimit (0, list.size() - 1, lines[0].getIntValue());
     return list;
 }

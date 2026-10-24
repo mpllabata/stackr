@@ -250,8 +250,9 @@ void ToneStrip::refreshToneText()
     else
     {
         const auto* t = findTone (toneList.getCurrentId());
-        toneText = "Tone " + juce::String (toneList.getIndex() + 1) + "/" + juce::String (toneList.size()) + ": "
-                 + (t != nullptr ? t->name : juce::String ("?"))
+        toneText = "Tone " + (toneList.getIndex() < 0 ? juce::String ("-") : juce::String (toneList.getIndex() + 1))
+                 + "/" + juce::String (toneList.size()) + ": "
+                 + (t != nullptr ? t->name : juce::String (toneList.getIndex() < 0 ? "-" : "?"))
                  + (switcher != nullptr && (switcher->isBusy() || switcher->hasPending()) ? "  ..." : "");
     }
 
@@ -393,6 +394,8 @@ void ToneStrip::setActiveToneList (const std::vector<juce::String>& idsIn, bool 
     }
     else if (keep.isNotEmpty() && toneList.contains (keep))
         toneList.goToId (keep);   // sound unchanged: the list just gained/lost neighbours
+    else
+        toneList.clearCurrent();  // the live sound is not in this list: no current tone, Next lands on tone 1
 
     afterToneRequest();
     notifyLibraryChanged();

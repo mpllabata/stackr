@@ -589,6 +589,7 @@ void MainComponent::clearTrack (int trackIndex)
             anyTrackHasContent = true;
     if (!anyTrackHasContent)
     {
+        ++loopEpochCounter;
         masterLoopLength = 0;
         masterTrackIndex = 0;
         audioEngine.setMasterLength (0, 0);
@@ -781,6 +782,7 @@ void MainComponent::clearAllTracks()
         trackRows[t]->flashClear();
         lastThumbnailFeedPos[t] = 0;
     }
+    ++loopEpochCounter;
     masterLoopLength = 0;
     masterTrackIndex = 0;
     audioEngine.setMasterLength (0, 0);
@@ -1648,10 +1650,16 @@ void MainComponent::updateStatusLine()
 PedalLayout MainComponent::desiredPedalLayout() const
 {
     if (songController != nullptr)
-        if (const auto* s = songController->getActiveSong(); s != nullptr && s->hasPedalOverride())
-            if (auto parsed = PedalLayout::fromJson (juce::JSON::toString (s->pedal).toStdString()))
-                return *parsed;
+        if (auto o = validPedalOverride (songController->getActiveSong()))
+            return *o;
     return defaultPedalLayout;
+}
+
+std::optional<PedalLayout> MainComponent::validPedalOverride (const songs::Song* s)
+{
+    if (s == nullptr || ! s->hasPedalOverride())
+        return std::nullopt;
+    return PedalLayout::fromJson (juce::JSON::toString (s->pedal).toStdString());
 }
 
 void MainComponent::syncPedalLayout()
@@ -1667,7 +1675,7 @@ void MainComponent::syncPedalLayout()
     }
 
     const auto* song = songController->getActiveSong();
-    const bool overridden = song != nullptr && song->hasPedalOverride();
+    const bool overridden = validPedalOverride (song).has_value();
     pedalSetupPage->setEditingInfo (overridden ? "Editing the layout of song \"" + song->name + "\""
                                                : juce::String ("Editing the default layout"),
                                     overridden);
@@ -1677,7 +1685,7 @@ void MainComponent::onPedalPageEdited (const PedalLayout& layout)
 {
     pedalEditInProgress = true;
     const auto* song = songController->getActiveSong();
-    if (song != nullptr && song->hasPedalOverride())
+    if (validPedalOverride (song).has_value())
     {
         const auto id = song->id;
         midiPedalController->setLayout (std::make_shared<const PedalLayout> (layout));
@@ -1722,6 +1730,8 @@ void MainComponent::applySections (const juce::var& v)
 
 void MainComponent::applyPedal (const juce::var&)
 {
+    if (const auto* s = songController->getActiveSong(); s != nullptr && s->hasPedalOverride() && ! validPedalOverride (s))
+        showNotice ("The song's pedal layout is unreadable - using the default layout");
     syncPedalLayout();   // the controller has already made the song active; this picks override vs default
 }
 

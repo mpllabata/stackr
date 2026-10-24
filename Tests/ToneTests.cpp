@@ -164,6 +164,18 @@ void testListEditsAndPersistence()
     copy.prune ({ "x", "z" });            // current vanished -> clamps to a valid one
     assert (copy.size() == 2 && copy.getIndex() >= 0 && copy.getIndex() < 2);
 
+    {   // "unloaded" list: ids kept, no current tone; Next lands on the first tone
+        ToneList u; u.add ("a"); u.add ("b"); u.goTo (1);
+        u.clearCurrent();
+        assert (u.size() == 2 && u.getIndex() == -1 && u.getCurrentId().isEmpty());
+        auto rt = ToneList::deserialise (u.serialise());
+        assert (rt.size() == 2 && rt.getIndex() == -1);
+        rt.prune ({ "a", "b" });
+        assert (rt.getIndex() == -1);
+        assert (rt.next() && rt.getIndex() == 0);
+        assert (! u.prev());
+        assert (u.first() && u.getIndex() == 0);
+    }
     assert (ToneList::deserialise ("").size() == 0);
     auto bad = ToneList::deserialise ("999\nq\nr");
     assert (bad.size() == 2 && bad.getIndex() == 1);

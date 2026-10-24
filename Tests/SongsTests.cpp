@@ -31,7 +31,11 @@ struct FakeHost final : SongHost
     std::vector<juce::String> notices;
 
     bool hasLoops() const override { return loops; }
-    void clearLoops() override { ++clearCalls; loops = false; log.push_back ("clear"); }
+    unsigned epoch = 0;
+    // Records the request only: whether loops really go away (and the epoch moves) is the test's business.
+    void clearLoops() override { ++clearCalls; log.push_back ("clear"); }
+    unsigned loopEpoch() const override { return epoch; }
+    void userClearsLoops() { loops = false; ++epoch; }
     void applyToneList (const std::vector<juce::String>& ids, bool first) override
     {
         lastToneIds = ids; lastApplyFirst = first; log.push_back (first ? "tones+first" : "tones");
@@ -140,17 +144,15 @@ void testLibrary()
     assert (a.id.isNotEmpty() && a.createdMs != 0);
 
     td.dir.getChildFile ("Songs").getChildFile ("junk.stackrsong").replaceWithText ("{ broken");
-    td.dir.getChildFile ("Songs").getChildFile ("dup.stackrsong").replaceWithText (toJson (a));  // duplicate id
 
     auto loaded = lib.loadSongs (&problems);
     assert (loaded.size() == 2);
     assert (loaded[0].name == "B" && loaded[1].name == "A");   // sorted by order
-    assert (problems.size() == 2);
+    assert (problems.size() == 1);                             // junk.stackrsong
 
-    td.dir.getChildFile ("Songs").getChildFile ("dup.stackrsong").deleteFile();
     assert (lib.removeSong (a.id));
     problems.clear();
-    assert (lib.loadSongs (&problems).size() == 1);
+    assert (lib.loadSongs (&problems).size() == 1 && problems.size() == 1);
 
     SetList l; l.name = "Set"; l.songIds = { b.id };
     assert (lib.save (l));
@@ -242,21 +244,24 @@ void testSelectWithLoops()
     const int asks = f.host.askCalls;
     assert (f.ctl.selectSong (b) == SongController::SelectResult::NoChange && f.host.askCalls == asks);
 
-    // A dialog answered after the controller is gone must not crash.
+    // A dialog answered after the controller is gone must not crash or touch the host.
+    TempDir td2;
+    SongLibrary lib2 (td2.dir.getChildFile ("S"), td2.dir.getChildFile ("L"));
+    FakeHost h2; h2.autoAnswer = false;
     std::function<void (bool)> late;
     {
-        TempDir td2;
-        SongLibrary lib2 (td2.dir.getChildFile ("S"), td2.dir.getChildFile ("L"));
-        FakeHost h2; h2.autoAnswer = false;
         auto c2 = std::make_unique<SongController> (lib2, h2);
         const auto x = c2->createSong ("X");
         const auto y = c2->createSong ("Y");
-        h2.loops = false; c2->selectSong (x); h2.loops = true;
-        c2->selectSong (y);
+        c2->selectSong (x);
+        h2.loops = true;
+        assert (c2->selectSong (y) == SongController::SelectResult::AwaitingConfirm);
         late = h2.pendingAnswer;
         c2.reset();
     }
+    const auto logSize = h2.log.size();
     late (true);
+    assert (h2.clearCalls == 0 && h2.log.size() == logSize);
 }
 
 void testPedalStepping()
@@ -293,7 +298,7 @@ void testPedalStepping()
     assert (f.ctl.getArmedSongName() == "B");
     f.now += 1000.0;
     assert (f.ctl.stepSong (-1) == SongController::StepResult::Applied);
-    assert (f.ctl.getActiveSongId() == b && f.host.clearCalls == 1 && ! f.host.loops);
+    assert (f.ctl.getActiveSongId() == b && f.host.clearCalls == 1);
 
     f.host.loops = true;
     assert (f.ctl.stepSong (1) == SongController::StepResult::Armed);       // arm for C
@@ -348,6 +353,132 @@ void testDeletionAndOrdering()
 }
 }
 
+void testStaleArm()
+{
+    Fixture f;
+    const auto a = f.ctl.createSong ("A");
+    const auto b = f.ctl.createSong ("B");
+    const auto sl = f.ctl.createSetList ("S");
+    f.ctl.addToSetList (sl, a); f.ctl.addToSetList (sl, b);
+    f.ctl.setActiveSetList (sl);
+    f.ctl.selectSong (a);
+
+    f.host.loops = true;
+    assert (f.ctl.stepSong (1) == SongController::StepResult::Armed);
+    // The player clears everything and records NEW loops within the window: the old arm must not apply.
+    f.host.userClearsLoops();
+    f.host.loops = true;
+    f.now += 500.0;
+    assert (f.ctl.stepSong (1) == SongController::StepResult::Armed);
+    assert (f.ctl.getActiveSongId() == a && f.host.clearCalls == 0);
+    // ...but a fresh arm for the new loops confirms normally.
+    assert (f.ctl.stepSong (1) == SongController::StepResult::Applied && f.ctl.getActiveSongId() == b);
+    assert (f.host.clearCalls == 1);
+}
+
+void testDialogInterleaving()
+{
+    Fixture f;
+    const auto a = f.ctl.createSong ("A");
+    const auto b = f.ctl.createSong ("B");
+    const auto c = f.ctl.createSong ("C");
+    const auto sl = f.ctl.createSetList ("S");
+    f.ctl.addToSetList (sl, a); f.ctl.addToSetList (sl, b); f.ctl.addToSetList (sl, c);
+    f.ctl.setActiveSetList (sl);
+    f.ctl.selectSong (a);
+
+    // Dialog for C is open; the pedal switches to B meanwhile; the late OK must be dropped.
+    f.host.loops = true;
+    f.host.autoAnswer = false;
+    assert (f.ctl.selectSong (c) == SongController::SelectResult::AwaitingConfirm);
+    auto lateDialog = f.host.pendingAnswer;
+    assert (f.ctl.stepSong (1) == SongController::StepResult::Armed);
+    assert (f.ctl.stepSong (1) == SongController::StepResult::Applied && f.ctl.getActiveSongId() == b);
+    assert (f.host.clearCalls == 1);
+    f.host.userClearsLoops(); f.host.loops = true;   // new loops recorded on B
+    lateDialog (true);
+    assert (f.ctl.getActiveSongId() == b && f.host.clearCalls == 1);
+
+    // Loops cleared + re-recorded while a dialog is open: also dropped.
+    assert (f.ctl.selectSong (c) == SongController::SelectResult::AwaitingConfirm);
+    auto dialog2 = f.host.pendingAnswer;
+    f.host.userClearsLoops(); f.host.loops = true;
+    dialog2 (true);
+    assert (f.ctl.getActiveSongId() == b && f.host.clearCalls == 1);
+
+    // An up-to-date dialog still works.
+    assert (f.ctl.selectSong (c) == SongController::SelectResult::AwaitingConfirm);
+    f.host.pendingAnswer (true);
+    assert (f.ctl.getActiveSongId() == c && f.host.clearCalls == 2);
+}
+
+void testFileTracking()
+{
+    TempDir td;
+    const auto songs = td.dir.getChildFile ("Songs");
+    songs.createDirectory();
+    SongLibrary lib (songs, td.dir.getChildFile ("SetLists"));
+
+    // A renamed / copied file: id lives in the content, the file name is arbitrary.
+    Song orig; orig.id = "sid1"; orig.name = "Orig";
+    const auto odd = songs.getChildFile ("my copy (2).stackrsong");
+    odd.replaceWithText (toJson (orig));
+    auto loaded = lib.loadSongs();
+    assert (loaded.size() == 1 && loaded[0].id == "sid1");
+    loaded[0].name = "Renamed";
+    assert (lib.save (loaded[0]));
+    assert (songs.findChildFiles (juce::File::findFiles, false, "*.stackrsong").size() == 1);   // no orphan duplicate
+    assert (odd.loadFileAsString().contains ("Renamed"));
+    assert (lib.removeSong ("sid1"));
+    assert (! odd.exists());                                                                     // deletable
+
+    // Two files with the same id: the id-named one keeps it, the other gets a fresh id and file.
+    Song d1; d1.id = "dupid"; d1.name = "First";
+    Song d2; d2.id = "dupid"; d2.name = "Copy";
+    songs.getChildFile ("aaa.stackrsong").replaceWithText (toJson (d2));      // sorts first but is not id-named
+    songs.getChildFile ("dupid.stackrsong").replaceWithText (toJson (d1));
+    juce::StringArray problems;
+    auto both = lib.loadSongs (&problems);
+    assert (both.size() == 2 && problems.isEmpty());
+    assert (both[0].id != both[1].id);
+    for (const auto& s : both)
+        if (s.name == "First") assert (s.id == "dupid");
+    assert (songs.findChildFiles (juce::File::findFiles, false, "*.stackrsong").size() == 2);
+    for (auto s : both)   // each can be edited and deleted independently
+    {
+        s.name += "!";
+        assert (lib.save (s));
+    }
+    assert (songs.findChildFiles (juce::File::findFiles, false, "*.stackrsong").size() == 2);
+    for (const auto& s : both)
+        assert (lib.removeSong (s.id));
+    assert (songs.findChildFiles (juce::File::findFiles, false, "*.stackrsong").isEmpty());
+}
+
+void testUnknownSongsKept()
+{
+    Fixture f;
+    const auto a = f.ctl.createSong ("A");
+    const auto b = f.ctl.createSong ("B");
+    SetList l; l.name = "Gig"; l.songIds = { a, "ghost", b };
+    assert (f.lib.save (l));
+    f.ctl.reload();
+    f.ctl.setActiveSetList (l.id);
+
+    f.ctl.selectSong (a);
+    assert (f.ctl.positionText() == "1/2");                                  // ghost not counted
+    assert (f.ctl.stepSong (1) == SongController::StepResult::Applied && f.ctl.getActiveSongId() == b);
+    assert (f.ctl.positionText() == "2/2");
+
+    // Editing the set list keeps the unreadable song's id on disk.
+    const auto c = f.ctl.createSong ("C");
+    assert (f.ctl.addToSetList (l.id, c));
+    SongController fresh (f.lib, f.host);
+    fresh.reload();
+    const auto* saved = fresh.findSetList (l.id);
+    assert (saved != nullptr && saved->contains ("ghost") && saved->songIds.size() == 4);
+}
+
 int main()
 {
     testModelRoundTrip();
@@ -357,6 +488,10 @@ int main()
     testControllerApply();
     testSelectWithLoops();
     testPedalStepping();
+    testStaleArm();
+    testDialogInterleaving();
+    testFileTracking();
+    testUnknownSongsKept();
     testDeletionAndOrdering();
     std::puts ("SongsTests passed");
     return 0;
