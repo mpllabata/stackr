@@ -216,6 +216,7 @@ void MainComponent::updateDeckChrome()
 
     const double sr = audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
     hv.beatsPerBar = tempoState.beatsPerBar;
+    hv.compound = tempoState.compound;
     hv.setTempo = tempoState.mode == tempo::Mode::SetTempo;
     hv.bpm = hv.setTempo ? tempoState.bpm : publishedShape.bpm (sr);
 

@@ -12,7 +12,7 @@ nothing that risks a glitch in the record/play/overdub path ships.
 - 4 loop tracks: record, play, overdub, undo/redo, clear; per-track volume, mute, solo
 - Boss RC-style sync: later loops start and stop on the first loop's boundary (1–8× multiples)
 - Tempo grid: set or tap a BPM, metronome click (never recorded), count-in
-- Drums: real-drummer grooves (24, Groove MIDI Dataset) on a sample-based kit, preview and drag-to-song browser, count-in from the drums, fills on the pedal (never recorded into loops)
+- Drums: 54 grooves (rock, indie, blues, jazz + more; dataset-derived and self-authored, incl. 12/8 and shuffle) on a sample-based kit, preview and drag-to-song browser, count-in from the drums, fills on the pedal (never recorded into loops)
 - Groups (Boss RC-style): put tracks in groups A–D — Free, Exclusive (verse/chorus switch at loop end, bar or instantly; cut, fade or let ring) or Step (play N times, then hand over, manual or automatic)
 - Sub-5 ms round-trip monitoring on Core Audio (64-sample buffers)
 - MIDI foot pedal: learn any pedal (CC / note / program change), map tap / hold / double-tap per

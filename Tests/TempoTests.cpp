@@ -220,6 +220,62 @@ int main()
         assert (near (f.tap (100.0), MAX_BPM));                         // 600 bpm clamps
     }
 
+    // ---- compound meters (6/8, 9/8, 12/8): the grid counts FELT beats ----
+    {
+        // 12/8 slow blues at 54 dotted quarters per minute: 4 felt beats, bar = 4 x 60/54 s
+        const int64_t bar = barSamplesForBpm (54.0, 4, 48000.0);
+        assert (bar == 213333);
+        GridShape s;
+        s.periodSamples = bar; s.beatsPerPeriod = 4; s.beatsPerBar = 4;
+        int n = 0;
+        int64_t last = -1;
+        forEachBeat (s, 0, (int) bar, [&] (int off, int beatInBar)
+        {
+            assert (beatInBar == n);
+            assert (off > last);
+            last = off;
+            ++n;
+        });
+        assert (n == 4);                                              // 4 clicks per 12/8 bar, not 12
+        assert (std::fabs (s.bpm (48000.0) - 54.0) < 0.01);          // the grid's BPM is the felt-beat BPM
+        assert (std::fabs (quarterBpm (54.0, true) - 81.0) < 1e-9);
+        assert (signatureText (4, true) == "12/8" && signatureText (2, true) == "6/8" && signatureText (3, true) == "9/8");
+        assert (displayNumerator (4, true) == 12 && displayDenominator (true) == 8 && displayDenominator (false) == 4);
+        // loop snapping works on the same bar: a 2-bar first loop in 12/8 infers 2 bars at the same BPM
+        assert (bpmFromLoop (2 * bar, 2, 4, 48000.0) > 53.99 && bpmFromLoop (2 * bar, 2, 4, 48000.0) < 54.01);
+        // 6/8 at 60 dotted quarters: bar = 2 s
+        assert (barSamplesForBpm (60.0, 2, 48000.0) == 96000);
+        // beat lattice across blocks for a compound bar (count-in positions are negative)
+        int clicks = 0;
+        for (int64_t base = -bar; base < bar; base += 1000)
+            forEachBeat (s, base, (int) std::min<int64_t> (1000, bar - base), [&] (int, int) { ++clicks; });
+        assert (clicks == 8);                                        // 1 bar of count-in + 1 bar = 8 felt beats
+
+        // state: JSON round trip, old files (no field) load as simple meters, compound caps at 4 beats
+        TempoState t;
+        t.mode = Mode::SetTempo; t.bpm = 54.0; t.beatsPerBar = 4; t.compound = true;
+        TempoState r;
+        assert (TempoState::fromJson (t.toJson(), r) && r == t && r.compound);
+        TempoState simple;
+        assert (TempoState::fromJson ("{\"mode\":\"set\",\"bpm\":100,\"beatsPerBar\":3}", simple) && ! simple.compound);
+        assert (simple.toJson().find ("compound") == std::string::npos);   // simple meters keep the old file shape
+        TempoState big;
+        assert (TempoState::fromJson ("{\"mode\":\"set\",\"beatsPerBar\":7,\"compound\":true}", big) && big.compound && big.beatsPerBar == 4);
+        TempoState bad;
+        assert (TempoState::fromJson ("{\"mode\":\"set\",\"compound\":\"yes\"}", bad) && ! bad.compound);
+        TempoState a = t, b = t;
+        b.compound = false;
+        assert (! (a == b));
+        // UI cycle
+        int bpb = 7; bool comp = false;
+        cycleSignature (bpb, comp);
+        assert (bpb == 2 && comp);       // 7/4 -> 6/8
+        cycleSignature (bpb, comp); cycleSignature (bpb, comp);
+        assert (bpb == 4 && comp);       // 12/8
+        cycleSignature (bpb, comp);
+        assert (bpb == 2 && ! comp);     // back to 2/4
+    }
+
     // ---- TempoState JSON ----
     {
         TempoState s;

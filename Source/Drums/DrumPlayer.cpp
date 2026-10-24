@@ -39,7 +39,10 @@ void DrumPatternPlayer::process (int blockOffset, int count, int64_t barSamples,
             {
                 const bool auto_ = fillEvery > 0 && (bar % fillEvery) == fillEvery - 1;
                 if (fillPending || auto_)
+                {
                     curIsFill = true;
+                    fillIndex = fillCounter++ % g->numFills();
+                }
             }
             fillPending = false;   // consumed (a request on a fill-less groove is dropped)
         }
@@ -51,7 +54,7 @@ void DrumPatternPlayer::process (int blockOffset, int count, int64_t barSamples,
             if (curIsFill)
             {
                 if (justEntered)
-                    for (const auto& e : g->fill.pickups)
+                    for (const auto& e : g->fillAt (fillIndex).pickups)
                         sink.trigger (offset, e.note, e.velocity);
             }
             else if (pickupsPending)
@@ -65,7 +68,9 @@ void DrumPatternPlayer::process (int blockOffset, int count, int64_t barSamples,
 
         if (g != nullptr)
         {
-            const Pattern& pat = curIsFill ? g->fill : g->beat;
+            const bool useVariation = ! curIsFill && g->hasVariation && g->variation.numBars() == g->beat.numBars()
+                                      && g->beat.numBars() > 0 && ((bar / g->beat.numBars()) & 1) == 1;
+            const Pattern& pat = curIsFill ? g->fillAt (fillIndex) : (useVariation ? g->variation : g->beat);
             if (pat.numBars() > 0)
             {
                 const auto& events = pat.bars[(size_t) (curIsFill ? 0 : bar % pat.numBars())];

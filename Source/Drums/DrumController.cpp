@@ -86,16 +86,16 @@ bool DrumController::setGroove (const juce::String& id, bool adoptGrooveBpm)
     }
     if (host.tempoLocked())
     {
-        if (host.gridBeatsPerBar() != g->beatsPerBar)
+        if (! grooveFitsGrid (*g, host.gridBeatsPerBar(), host.gridCompound()))
         {
-            host.notice (juce::String (g->beatsPerBar) + "/4 groove doesn't fit the loops (" + juce::String (host.gridBeatsPerBar())
-                         + "/4) - clear all first");
+            host.notice (juce::String (tempo::signatureText (g->beatsPerBar, g->compound)) + " groove doesn't fit the loops ("
+                         + juce::String (tempo::signatureText (host.gridBeatsPerBar(), host.gridCompound())) + ") - clear all first");
             return false;
         }
     }
     else
     {
-        host.setDrumTempo (adoptGrooveBpm ? (double) g->bpm : 0.0, g->beatsPerBar);   // the drum clock owns the grid
+        host.setDrumTempo (adoptGrooveBpm ? (double) g->bpm : 0.0, g->beatsPerBar, g->compound);   // the drum clock owns the grid
     }
     publishGrooveToEngine (*g);
     current.grooveId = id;

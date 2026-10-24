@@ -605,7 +605,7 @@ public:
     {
         if (tempoLocked())
         {
-            if (tempoState.beatsPerBar != g.beatsPerBar)
+            if (tempoState.beatsPerBar != g.beatsPerBar || tempoState.compound != g.compound)
             {
                 showNotice ("groove doesn't fit the loops");
                 return false;
@@ -617,6 +617,7 @@ public:
             if (adoptBpm)
                 tempoState.bpm = tempo::clampBpm ((double) g.bpm);
             tempoState.beatsPerBar = g.beatsPerBar;
+            tempoState.compound = g.compound;
             applyTempoState();
         }
         eng.getDrums().publishGroove (std::make_unique<drums::Groove> (g));

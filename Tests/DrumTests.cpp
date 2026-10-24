@@ -7,6 +7,7 @@
 #include "Drums/DrumPlayer.h"
 #include "Drums/DrumSampler.h"
 #include "Drums/DrumSettings.h"
+#include "Audio/TempoGrid.h"
 #include "Songs/SongModel.h"
 #include "Session/SessionModel.h"
 
@@ -15,6 +16,7 @@
 #include <cstdio>
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <set>
 #include <vector>
 
@@ -1017,6 +1019,180 @@ void testLoopStartMakesBarsCountFromLoop()
     CHECK (inBar3 && ! inBar2 && ! inBar4);
 }
 
+// ---------------------------------------------------------------------------------------------- compound meters, variation, fills
+/** 12/8: 4 felt (dotted-quarter) beats, hats on all 12 eighths, kick on beats 1 and 3, snare on 2 and 4. Fill = 3 toms. */
+std::unique_ptr<Groove> compoundGroove()
+{
+    auto g = std::make_unique<Groove>();
+    g->id = "c-1"; g->name = "12/8"; g->bpm = 54; g->beatsPerBar = 4; g->compound = true; g->feel = FeelShuffle;
+    std::vector<Event> bar;
+    for (int i = 0; i < 12; ++i) bar.push_back (ev (i * 240, 42, i % 3 == 0 ? 100 : 60));
+    bar.push_back (ev (0, 36)); bar.push_back (ev (1440, 36));
+    bar.push_back (ev (720, 38)); bar.push_back (ev (2160, 38));
+    std::stable_sort (bar.begin(), bar.end(), [] (const Event& a, const Event& b) { return a.tick < b.tick; });
+    g->beat = makePattern ({ bar });
+    g->hasFill = true;
+    g->fill = makePattern ({ { ev (0, 43), ev (240, 43), ev (2400, 43) } });
+    return g;
+}
+
+void testCompoundMeterTiming()
+{
+    const int64_t bar = tempo::barSamplesForBpm (54.0, 4, SR);            // 4 dotted-quarter beats at 54/min
+    CHECK (bar == 213333);
+    auto g = compoundGroove();
+    CHECK (g->barTicks() == 2880 && g->beatTicks() == 720);
+
+    // every hit lands where the tick says, whatever the block size
+    std::vector<Hit> want;
+    for (int b = 0; b < 3; ++b)
+        for (const auto& e : g->beat.bars[0])
+            want.push_back ({ b * bar + tickToSample (e.tick, bar, g->barTicks()), e.note, e.velocity });
+    for (int block : { 1, 97, 480, 4096, 99999 })
+    {
+        DrumPatternPlayer p;
+        p.setGroove (g.get());
+        p.start (0);
+        const auto got = runPlayer (p, 3 * bar, block, bar);
+        CHECK (sameHits (got, want));
+    }
+    // eighth notes are exactly 1/12 of the bar apart; dotted-quarter beats sit on the grid's beat lattice
+    CHECK (std::llabs (tickToSample (240, bar, 2880) - bar / 12) <= 1);
+    tempo::GridShape shape;
+    shape.periodSamples = bar; shape.beatsPerPeriod = 4; shape.beatsPerBar = 4;
+    for (int k = 0; k < 4; ++k)
+        CHECK (std::llabs (tickToSample (720 * k, bar, 2880) - tempo::beatPos (shape, k)) <= 1);
+
+    // fill replaces the whole 12/8 bar
+    DrumPatternPlayer p;
+    p.setGroove (g.get());
+    p.start (0);
+    const auto got = runPlayer (p, 3 * bar, 1000, bar, bar / 3);       // requested in bar 0
+    int fillHits = 0, hatsInFillBar = 0;
+    for (auto& h : got)
+        if (h.sample >= bar && h.sample < 2 * bar) { fillHits += h.note == 43; hatsInFillBar += h.note == 42; }
+    CHECK (fillHits == 3 && hatsInFillBar == 0);
+
+    // a 6/8 groove (2 felt beats) and its grid: one bar = 2 beats
+    CHECK (tempo::barSamplesForBpm (60.0, 2, SR) == 2 * 48000);
+}
+
+void testLockedGridFit()
+{
+    Groove g68;  g68.beatsPerBar = 2; g68.compound = true;      // 6/8
+    Groove g24;  g24.beatsPerBar = 2; g24.compound = false;     // 2/4
+    Groove g98;  g98.beatsPerBar = 3; g98.compound = true;      // 9/8
+    Groove g34;  g34.beatsPerBar = 3; g34.compound = false;     // 3/4
+    Groove g128; g128.beatsPerBar = 4; g128.compound = true;    // 12/8
+    CHECK (grooveFitsGrid (g68, 2, true) && ! grooveFitsGrid (g68, 2, false));   // 6/8 groove refused on 2/4 loops
+    CHECK (grooveFitsGrid (g24, 2, false) && ! grooveFitsGrid (g24, 2, true));
+    CHECK (! grooveFitsGrid (g98, 3, false) && ! grooveFitsGrid (g34, 3, true) && grooveFitsGrid (g98, 3, true));
+    CHECK (grooveFitsGrid (g128, 4, true) && ! grooveFitsGrid (g128, 4, false) && ! grooveFitsGrid (g128, 3, true));
+    CHECK (tempo::signatureText (g98.beatsPerBar, g98.compound) == "9/8" && tempo::signatureText (3, false) == "3/4");
+}
+
+void testTempoSignatureHelpers()
+{
+    CHECK (tempo::signatureText (4, false) == "4/4" && tempo::signatureText (4, true) == "12/8"
+           && tempo::signatureText (2, true) == "6/8" && tempo::signatureText (3, true) == "9/8" && tempo::signatureText (3, false) == "3/4");
+    CHECK (tempo::beatTicks (false) == 480 && tempo::beatTicks (true) == 720);
+    CHECK (std::fabs (tempo::quarterBpm (60.0, true) - 90.0) < 1e-9 && std::fabs (tempo::quarterBpm (60.0, false) - 60.0) < 1e-9);
+    // the UI cycle visits 2/4..7/4, 6/8, 9/8, 12/8 and wraps
+    int beats = 2; bool comp = false;
+    std::vector<std::string> seen;
+    for (int i = 0; i < 9; ++i)
+    {
+        seen.push_back (tempo::signatureText (beats, comp));
+        tempo::cycleSignature (beats, comp);
+    }
+    CHECK ((seen == std::vector<std::string> { "2/4", "3/4", "4/4", "5/4", "6/4", "7/4", "6/8", "9/8", "12/8" }));
+    CHECK (beats == 2 && ! comp);
+    // flipping the meter while keeping the BPM keeps the real speed: 12/8 at 52 dotted quarters = 78 BPM in 4/4
+    CHECK (std::fabs (tempo::retargetBpmForMeter (52.0, true, false) - 78.0) < 1e-9);
+    CHECK (std::fabs (tempo::retargetBpmForMeter (78.0, false, true) - 52.0) < 1e-9);
+    CHECK (tempo::retargetBpmForMeter (90.0, false, false) == 90.0 && tempo::retargetBpmForMeter (60.0, true, true) == 60.0);
+}
+
+void testVariationAndFillRotation()
+{
+    // beat: 2 bars (kick @0 / kick @480), variation: 2 bars (hat only), fills: three single-tom fills
+    Groove g;
+    g.id = "v"; g.beatsPerBar = 4;
+    g.beat = makePattern ({ { ev (0, 36) }, { ev (480, 36) } });
+    g.hasVariation = true;
+    g.variation = makePattern ({ { ev (0, 42) }, { ev (480, 42) } });
+    g.hasFill = true;
+    g.fill = makePattern ({ { ev (0, 43) } });
+    g.extraFills = { makePattern ({ { ev (0, 47) } }), makePattern ({ { ev (0, 50) } }) };
+    CHECK (g.numFills() == 3 && g.fillAt (0).bars[0][0].note == 43 && g.fillAt (1).bars[0][0].note == 47 && g.fillAt (2).bars[0][0].note == 50);
+
+    DrumPatternPlayer p;
+    p.setGroove (&g);
+    p.start (0);
+    Recorder rec;
+    auto runBars = [&] (int bars) { for (int i = 0; i < bars; ++i) { rec.blockStart = p.position(); p.process (0, (int) BAR, BAR, rec); } };
+    runBars (6);                                                   // beat, beat, variation, variation, beat, beat
+    std::vector<int> notes;
+    for (auto& h : rec.hits) notes.push_back (h.note);
+    CHECK ((notes == std::vector<int> { 36, 36, 42, 42, 36, 36 }));
+
+    // fills rotate 43 -> 47 -> 50 -> 43 on successive fill bars
+    DrumPatternPlayer q;
+    q.setGroove (&g);
+    q.start (0);
+    Recorder r2;
+    for (int i = 0; i < 8; ++i)
+    {
+        if (i % 2 == 0 && i > 0) q.requestFill();                  // a fill in bars 3, 5, 7 (requested in the bar before)
+        r2.blockStart = q.position();
+        q.process (0, (int) BAR, BAR, r2);
+    }
+    std::vector<int> fillNotes;
+    for (auto& h : r2.hits) if (h.note == 43 || h.note == 47 || h.note == 50) fillNotes.push_back (h.note);
+    CHECK ((fillNotes == std::vector<int> { 43, 47, 50 }));
+}
+
+void testNewGrooveFieldsParse()
+{
+    Groove g;
+    juce::String err;
+    CHECK (parseGroove (R"({"format":"stackr-groove","version":1,"id":"c","beatsPerBar":4,"compound":true,"bars":1,"bpm":54,
+        "bpmMin":80,"bpmMax":30,"feel":["Shuffle","swing","nonsense"],"style":"slow blues",
+        "events":[[0,36,100],[2400,42,80]],
+        "variation":{"bars":2,"events":[[0,42,80]]},
+        "fills":[{"bars":1,"events":[[0,38,90]]},5,{"bars":1,"events":"bad"},{"bars":1,"events":[[100,43,90]]}],
+        "source":{"authored":true}})", g, &err));
+    CHECK (g.compound && g.barTicks() == 2880 && g.beatTicks() == 720);
+    CHECK (g.beat.bars[0].size() == 2 && g.beat.bars[0][1].tick == 2400);             // valid in 12/8 (would wrap in 4/4)
+    CHECK ((g.feel == (FeelShuffle | FeelSwing)));                                      // unknown names ignored, case-insensitive
+    CHECK (g.bpmMin <= g.bpm && g.bpm <= g.bpmMax && g.bpmMin >= 40 && g.bpmMax <= 240);   // reversed range repaired
+    CHECK (! g.hasVariation);                                                          // bar count mismatch -> ignored
+    CHECK (g.hasFill && g.numFills() == 2);                                            // junk entries skipped
+    CHECK (g.authored && g.style == "slow blues");
+    CHECK (feelText (g.feel) == "shuffle + swing");
+
+    // defaults for older files
+    Groove old;
+    CHECK (parseGroove (R"({"format":"stackr-groove","version":1,"id":"o","beatsPerBar":4,"bars":1,"events":[[0,36,100]],
+        "fill":{"bars":1,"events":[[0,38,90]]}})", old));
+    CHECK (! old.compound && old.feel == FeelStraight && old.bpmMin == 40 && old.bpmMax == 240 && old.numFills() == 1 && ! old.authored);
+
+    // a valid variation of matching length is kept and parsed with the (compound) bar length
+    Groove v;
+    CHECK (parseGroove (R"({"format":"stackr-groove","version":1,"id":"v","beatsPerBar":2,"compound":true,"bars":2,
+        "events":[[0,36,100],[1500,38,100]],"variation":{"bars":2,"events":[[0,42,90],[1440,42,90]]}})", v));
+    CHECK (v.hasVariation && v.variation.bars[1].size() == 1 && v.variation.bars[1][0].tick == 0 && v.beat.bars[1][0].tick == 60);
+
+    std::vector<GrooveInfo> rows;
+    CHECK (parseIndex (R"({"format":"stackr-groove-index","version":1,"grooves":[
+        {"id":"a","file":"a.json","bpm":54,"bpmMin":900,"bpmMax":10,"beatsPerBar":4,"compound":true,"feel":["shuffle","half-time"],
+         "numFills":3,"hasFill":true,"hasVariation":true,"authored":true,"style":"x","genre":"blues","genreName":"Blues"},
+        {"id":"b","file":"b.json"}]})", rows));
+    CHECK (rows.size() == 2 && rows[0].compound && rows[0].numFills == 3 && rows[0].hasVariation && rows[0].authored);
+    CHECK ((rows[0].feel == (FeelShuffle | FeelHalfTime)) && rows[0].bpmMin <= 54 && rows[0].bpmMax >= 54 && rows[0].bpmMin >= 40);
+    CHECK (rows[1].feel == FeelStraight && ! rows[1].compound && rows[1].numFills == 0);
+}
+
 // ---------------------------------------------------------------------------------------------- JSON
 juce::String validGrooveJson()
 {
@@ -1164,31 +1340,80 @@ void testShippedAssets()
     DrumLibrary lib { juce::File (juce::String (STACKR_DRUMS_DIR)) };
     juce::String err;
     CHECK (lib.reload (&err));
-    CHECK (lib.grooves().size() >= 24);
-    int fills = 0, waltz = 0;
-    std::set<juce::String> genres;
+    CHECK (lib.grooves().size() >= 40 && lib.grooves().size() <= 60);
+    int waltz = 0, compound = 0, variations = 0, authored = 0, gmd = 0;
+    unsigned feelsSeen = 0;
+    std::map<juce::String, int> perGenre;
+    std::vector<juce::String> genreOrder;
     for (const auto& info : lib.grooves())
     {
         auto g = lib.loadGroove (info.id, &err);
         if (g == nullptr) std::printf ("groove %s: %s\n", info.id.toRawUTF8(), err.toRawUTF8());
         CHECK (g != nullptr);
         CHECK (g->beat.numBars() == info.bars && g->beatsPerBar == info.beatsPerBar && g->hasFill == info.hasFill);
-        CHECK (g->drummer.isNotEmpty());                         // attribution data travels with the pattern
+        CHECK (g->compound == info.compound && g->feel == info.feel && g->authored == info.authored);
+        CHECK (g->hasFill && g->numFills() == info.numFills && info.numFills >= 1);   // every groove has at least one fill
+        CHECK (g->hasVariation == info.hasVariation);
+        CHECK (g->bpmMin <= g->bpm && g->bpm <= g->bpmMax && g->bpmMin >= 40 && g->bpmMax <= 240);
+        CHECK (g->bpm >= 40 && g->bpm <= 240);
+        CHECK (g->feel != 0);
+        CHECK (g->beatsPerBar >= 2 && g->beatsPerBar <= (g->compound ? 4 : 7));
+        if (g->authored)
+            CHECK (g->drummer.isEmpty());                         // self-authored: no dataset drummer
+        else
+            CHECK (g->drummer.isNotEmpty());                      // GMD-derived: attribution data travels with the pattern
         CHECK (g->beat.numEvents() >= 10);
-        fills += g->hasFill ? 1 : 0;
-        waltz += g->beatsPerBar == 3 ? 1 : 0;
-        genres.insert (g->genre);
-        for (const auto& b : g->beat.bars)
-            for (const auto& e : b)
-                CHECK (e.note == 36 || e.note == 37 || e.note == 38 || e.note == 42 || e.note == 43 || e.note == 44
-                       || e.note == 46 || e.note == 47 || e.note == 49 || e.note == 50 || e.note == 51);
-        if (g->hasFill)
-            CHECK (g->fill.numBars() == 1);
+        waltz += g->beatsPerBar == 3 && ! g->compound ? 1 : 0;
+        compound += g->compound ? 1 : 0;
+        variations += g->hasVariation ? 1 : 0;
+        authored += g->authored ? 1 : 0;
+        gmd += g->authored ? 0 : 1;
+        feelsSeen |= g->feel;
+        perGenre[g->genre]++;
+        if (std::find (genreOrder.begin(), genreOrder.end(), g->genre) == genreOrder.end())
+            genreOrder.push_back (g->genre);
+        auto checkPattern = [&] (const Pattern& p)
+        {
+            for (const auto& b : p.bars)
+                for (const auto& e : b)
+                {
+                    CHECK (e.note == 36 || e.note == 37 || e.note == 38 || e.note == 42 || e.note == 43 || e.note == 44
+                           || e.note == 46 || e.note == 47 || e.note == 49 || e.note == 50 || e.note == 51);
+                    CHECK (e.tick >= 0 && e.tick < g->barTicks());
+                }
+        };
+        checkPattern (g->beat);
+        if (g->hasVariation)
+        {
+            CHECK (g->variation.numBars() == g->beat.numBars());
+            checkPattern (g->variation);
+        }
+        for (int f = 0; f < g->numFills(); ++f)
+        {
+            CHECK (g->fillAt (f).numBars() == 1 && g->fillAt (f).numEvents() >= 3);
+            checkPattern (g->fillAt (f));
+        }
     }
-    CHECK (fills >= 18);
-    CHECK (waltz >= 3);
-    for (const char* want : { "rock", "funk", "hiphop", "jazz", "latin", "reggae", "soul", "pop" })
-        CHECK (genres.count (want) == 1);
+    CHECK (waltz >= 2 && compound >= 5 && variations >= 20);
+    CHECK (authored >= 20 && gmd >= 20);
+    CHECK ((feelsSeen & FeelStraight) && (feelsSeen & FeelShuffle) && (feelsSeen & FeelSwing) && (feelsSeen & FeelHalfTime));
+    // browser order: Rock, Indie, Blues, Jazz, More; each of the four styles is well covered
+    CHECK (genreOrder == std::vector<juce::String> ({ "rock", "indie", "blues", "jazz", "more" }));
+    for (const char* key : { "rock", "indie", "blues", "jazz" })
+        CHECK (perGenre[key] >= 8);
+    CHECK (perGenre["more"] >= 10);
+    // the requested archetypes exist
+    for (const char* id : { "rock-drive16", "rock-halftime", "rock-4floor", "rock-tomgroove", "rock-ballad-6-8", "indie-motorik",
+                            "indie-floortom", "indie-dancepunk", "indie-shuffle", "indie-halftime", "indie-sparse-ride",
+                            "blues-slow-12-8", "blues-texas", "blues-chicago", "blues-boogie", "blues-ballad",
+                            "jazz-medium-swing", "jazz-upswing", "jazz-brush-ballad", "jazz-waltz", "jazz-bossa", "jazz-latin" })
+        CHECK (lib.findInfo (id) != nullptr);
+    {
+        auto bl = lib.loadGroove ("blues-slow-12-8");
+        CHECK (bl->compound && bl->beatsPerBar == 4 && (bl->feel & FeelShuffle) && bl->barTicks() == 2880);
+        auto jw = lib.loadGroove ("jazz-waltz");
+        CHECK (jw->beatsPerBar == 3 && ! jw->compound && (jw->feel & FeelSwing));
+    }
     CHECK (lib.loadGroove ("nope") == nullptr);
 
     // kits: both load at 44.1 and 48 kHz and cover the whole GM map the patterns use
@@ -1362,6 +1587,11 @@ int main()
     testHandoffDefersStartAndPreview();
     testCancelArm();
     testLoopStartMakesBarsCountFromLoop();
+    testCompoundMeterTiming();
+    testTempoSignatureHelpers();
+    testLockedGridFit();
+    testVariationAndFillRotation();
+    testNewGrooveFieldsParse();
     testHatChoke();
     testHandoff();
     testKitSwap();

@@ -28,6 +28,7 @@ public:
         double bpm = 0.0;            ///< 0 = unknown (Free mode, no loop yet)
         int    bars = 0;             ///< bars-per-loop of the master loop, 0 = none
         int    beatsPerBar = 4;
+        bool   compound = false;     ///< 6/8, 9/8, 12/8: beats are dotted quarters
         int    countInBars = 1;
         bool   metronomeOn = false;
         float  clickLevel = 0.6f;
@@ -38,7 +39,7 @@ public:
         int    beat = 0;             ///< 0-based
         bool operator== (const View& o) const noexcept
         {
-            return mode == o.mode && tempo::same (bpm, o.bpm) && bars == o.bars && beatsPerBar == o.beatsPerBar
+            return mode == o.mode && tempo::same (bpm, o.bpm) && bars == o.bars && beatsPerBar == o.beatsPerBar && compound == o.compound
                 && countInBars == o.countInBars && metronomeOn == o.metronomeOn && tempo::same (clickLevel, o.clickLevel)
                 && locked == o.locked && posValid == o.posValid && inCountIn == o.inCountIn
                 && bar == o.bar && beat == o.beat;
@@ -62,7 +63,7 @@ public:
         if (v == view)
             return;
         const bool relayout = v.mode != view.mode || v.bars != view.bars || v.locked != view.locked
-                              || v.beatsPerBar != view.beatsPerBar;
+                              || v.beatsPerBar != view.beatsPerBar || v.compound != view.compound;
         view = v;
         bpmField.setEditable (false, v.mode == tempo::Mode::SetTempo && ! v.locked, false);
         if (! bpmField.isBeingEdited())
@@ -223,7 +224,7 @@ private:
             case Chip::BpmDown:    return juce::String (juce::CharPointer_UTF8 ("\xe2\x88\x92"));
             case Chip::BpmUp:      return "+";
             case Chip::Tap:        return "TAP";
-            case Chip::Signature:  return juce::String (view.beatsPerBar) + "/4";
+            case Chip::Signature:  return tempo::signatureText (view.beatsPerBar, view.compound);
             case Chip::BarsHalve:  return juce::String (juce::CharPointer_UTF8 ("\xc3\xb7")) + "2";
             case Chip::BarsDouble: return juce::String (juce::CharPointer_UTF8 ("\xc3\x97")) + "2";
             case Chip::CountIn:    return "COUNT-IN " + (view.countInBars == 0 ? juce::String ("OFF") : juce::String (view.countInBars));

@@ -144,9 +144,10 @@ private:
 
     // drums::DrumHost
     int gridBeatsPerBar() override { return tempoState.beatsPerBar; }
+    bool gridCompound() override { return tempoState.compound; }
     int64_t gridBarSamples() override { return publishedShape.barSamples(); }
     double sampleRate() override { return audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed); }
-    void setDrumTempo (double bpm, int beatsPerBar) override;
+    void setDrumTempo (double bpm, int beatsPerBar, bool compound) override;
 
     //==========================================================================
     // Sessions (M6; docs/superpowers/specs/2026-10-24-sessions-design.md)

@@ -1144,7 +1144,7 @@ drums::Groove gigGroove (int beatsPerBar = 4)
 
 /** Set tempo 120 4/4 + a selected groove (the drum clock owns the grid), as the Drums page does. */
 void drumSetup (GigRig& r, int countInBars, drums::StartMode mode = drums::StartMode::AfterCountIn, int fillEvery = 0,
-                bool countInOnly = false)
+                bool countInOnly = false, const drums::Groove* groove = nullptr)
 {
     r.ctl->tempoState.mode = tempo::Mode::SetTempo;
     r.ctl->tempoState.bpm = 100.0;
@@ -1152,7 +1152,7 @@ void drumSetup (GigRig& r, int countInBars, drums::StartMode mode = drums::Start
     r.ctl->tempoState.countInBars = countInBars;
     r.ctl->tempoState.metronomeOn = false;
     r.ctl->applyTempoState();
-    const auto g = gigGroove();
+    const auto g = groove != nullptr ? *groove : gigGroove();
     r.expectTrue (r.ctl->selectGroove (g), "groove selected");            // adopts the groove's 120 bpm
     r.ctl->drumSettings.start = mode;
     r.ctl->drumSettings.countInOnly = countInOnly;
@@ -1367,6 +1367,84 @@ bool drumsJoinAndFill()
     return r.finish();
 }
 
+
+/** Slow 12/8 blues (4 dotted-quarter beats of 3 eighths, felt BPM 54): hats on all 12 eighths, kick on 1 and 3, snare on 2 and 4. */
+drums::Groove gigGroove12_8()
+{
+    drums::Groove g;
+    g.id = "gig-12-8"; g.name = "Gig 12/8"; g.bpm = 54; g.beatsPerBar = 4; g.compound = true; g.feel = drums::FeelShuffle;
+    std::vector<drums::Event> a, b;
+    for (int i = 0; i < 12; ++i) { a.push_back (dEv (i * 240, 42, i % 3 == 0 ? 100 : 60)); b.push_back (dEv (i * 240, 42, i % 3 == 0 ? 96 : 58)); }
+    for (auto* bar : { &a, &b })
+    {
+        bar->push_back (dEv (0, 36)); bar->push_back (dEv (1440, 36));
+        bar->push_back (dEv (720, 38)); bar->push_back (dEv (2160, 38));
+        std::stable_sort (bar->begin(), bar->end(), [] (const drums::Event& x, const drums::Event& y) { return x.tick < y.tick; });
+    }
+    g.beat.bars = { a, b };
+    g.hasFill = true;
+    g.fill.bars = { { dEv (0, 43), dEv (240, 43), dEv (2400, 43) } };
+    return g;
+}
+
+// E: 12/8 groove: the grid counts felt beats (BAR = 4 dotted quarters), the drums count in one 12/8 bar, loop snaps to
+// whole 12/8 bars, every eighth lands on its sample, fills (every 4 bars) replace a whole 12/8 bar, loops stay drum-free
+bool drums12_8CountInFills()
+{
+    GigConfig c; c.blockSize = 256; c.discontinuity = false; c.drums = true;
+    GigRig r ("drums_12_8_count_in_fills", c);
+    const auto g = gigGroove12_8();
+    drumSetup (r, 1, drums::StartMode::AfterCountIn, 4, false, &g);
+    r.guitar.silence();
+    r.trackOutput = true;
+    r.run (777);
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    r.expectTrue (r.ctl->tempoState.compound && r.ctl->tempoState.beatsPerBar == 4 && r.ctl->tempoState.mode == tempo::Mode::SetTempo,
+                  "the 12/8 groove put the grid in compound Set tempo");
+    r.expectNear ((double) BAR, 213333.0, 1.0, "12/8 bar = 4 felt beats at 54 BPM");
+    r.expectNear (r.ctl->publishedShape.bpm (SR), 54.0, 0.01, "grid BPM is the dotted-quarter BPM");
+
+    const int64_t press = r.pos;
+    r.tap (0);
+    const int64_t recStart = press + BAR;
+    r.runUntil (1000.0 * (double) (recStart + 2 * BAR) / SR + 80.0);
+    r.expectNear ((double) r.eng.getTrackState (0).recordPos.load(), (double) (r.pos - recStart), 1.0, "loop started on the drums' downbeat", 0);
+    r.tap (0);
+    r.run (700);
+    r.expectNear ((double) r.masterLen(), (double) (2 * BAR), 1.0, "first loop snapped to 2 whole 12/8 bars");
+    r.run (8.0 * (double) BAR / kMs);
+    const int64_t end = r.pos;
+
+    auto expected = drumHits (g, BAR, press, recStart, 0);
+    const auto loopPart = drumHits (g, BAR, recStart, end, 0, {}, 4);
+    expected.insert (loopPart.begin (), loopPart.end ());
+    const auto onsets = onsetsOf (r.outNonZero);
+    bool allExpected = true;
+    for (auto o : onsets)
+        if (expected.count (o) == 0) { allExpected = false; std::printf ("  unexpected onset at loop%+lld\n", (long long) (o - recStart)); break; }
+    r.expectTrue (allExpected, "every drum onset is a 12/8 groove hit at its exact sample (no click in the count-in)");
+    bool allPresent = true;
+    for (auto h : expected)
+        if (h < end - 3000 && std::find (onsets.begin (), onsets.end (), h) == onsets.end ())
+        {
+            if (allPresent) std::printf ("  missing hit at loop%+lld (bar %lld)\n", (long long) (h - recStart), (long long) ((h - recStart) / BAR));
+            allPresent = false;
+        }
+    r.expectTrue (allPresent, "every 12/8 hit sounded");
+    // the fill replaced loop bar 4 (index 3): toms at 0, 1/12 and 10/12 of the bar, no hats in it
+    const int64_t fillBar = recStart + 3 * BAR;
+    r.expectTrue (std::find (onsets.begin (), onsets.end (), fillBar + drums::tickToSample (2400, BAR, g.barTicks ())) != onsets.end (),
+                  "12/8 fill lands in loop bar 4");
+    r.expectTrue (std::find (onsets.begin (), onsets.end (), fillBar + drums::tickToSample (480, BAR, g.barTicks ())) == onsets.end (),
+                  "no groove hat inside the fill bar");
+    const auto& buf = r.eng.getLoopEngine (0).getLoopBuffer ();
+    float maxAbs = 0.0f;
+    for (int64_t i = 0; i < 2 * BAR; ++i) maxAbs = std::max (maxAbs, std::fabs (buf.getSample (0, (int) i)));
+    r.expectTrue (maxAbs < 0.002f, "the 12/8 loop contains no drums");
+    r.expectSettled ("end of 12/8 drums");
+    return r.finish ();
+}
+
 struct Scenario { const char* name; bool (*fn)(); const char* disabledBecause; };
 
 #define S(name, expr) { name, [] { return (expr); }, nullptr }
@@ -1384,6 +1462,7 @@ const Scenario kScenarios[] = {
     S ("drums_locked_fills",                  drumsLockedFills()),
     S ("drums_tempo_lock",                    drumsTempoLock()),
     S ("drums_join_and_fill",                 drumsJoinAndFill()),
+    S ("drums_12_8_count_in_fills",           drums12_8CountInFills()),
     S ("groups_exclusive_switching",        groupsExclusive (128)),
     S ("groups_rapid_toggle",               groupsRapidToggle()),
     S ("groups_exclusive_loop_end_cut",       groupsExclusiveMatrix ("groups_exclusive_loop_end_cut", groups::Outgoing::Cut, groups::Timing::LoopEnd, 256)),

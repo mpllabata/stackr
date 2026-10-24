@@ -9,7 +9,7 @@ namespace
 {
 constexpr int kCardHeight = 138;
 constexpr int kCardGap = 12;
-constexpr int kMaxSteps = 21;   // 7 beats x 4
+constexpr int kMaxSteps = 28;   // 7 beats x 4
 
 const juce::String kFavKey = "*fav";
 
@@ -18,7 +18,7 @@ struct StepRow
     float v[kMaxSteps] {};     // 0 = no hit, else velocity 0.2..1
 };
 
-juce::String sigText (int beats) { return juce::String (beats) + "/4"; }
+juce::String sigText (int beats, bool compound = false) { return juce::String (tempo::signatureText (beats, compound)); }
 }
 
 //==============================================================================
@@ -27,6 +27,7 @@ struct DrumsPage::Card
     drums::GrooveInfo info;
     std::shared_ptr<const drums::Groove> groove;
     int stepsPerBar = 16;
+    int stepsPerBeat = 4;        ///< 4 = 16th grid, 3 = triplet / compound grid (shuffle, swing, 6/8, 12/8)
     std::vector<std::array<StepRow, 3>> bars;   // per bar: KICK, SNR, HAT
     juce::Rectangle<int> bounds;
 };
@@ -193,8 +194,9 @@ public:
         g.drawText (c.info.name, textX, b.getY() + 10, std::max (40, tagRight - textX), 22, juce::Justification::centredLeft, true);
         g.setColour (th::fgSecondary);
         g.setFont (th::numericFont (12.0f));
-        g.drawText (juce::String (c.info.bpm) + " BPM " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7 ")) + sigText (c.info.beatsPerBar)
-                        + " " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7 ")) + juce::String (c.info.bars) + " bars",
+        const auto dotSep = juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 "));
+        g.drawText (juce::String (c.info.bpm) + " BPM" + dotSep + sigText (c.info.beatsPerBar, c.info.compound) + dotSep
+                        + drums::feelText (c.info.feel) + (c.info.authored ? juce::String() : juce::String ("  (GMD)")),
                     textX, b.getY() + 32, b.getRight() - textX - 10, 16, juce::Justification::centredLeft, true);
 
         // step rows
@@ -205,7 +207,8 @@ public:
         const int labelW = 34;
         const int x0 = b.getX() + 16 + labelW;
         const int availW = b.getWidth() - 32 - labelW;
-        const int groups = (steps + 3) / 4;
+        const int perBeat = std::max (1, c.stepsPerBeat);
+        const int groups = (steps + perBeat - 1) / perBeat;
         const float gap = 2.0f, groupGap = 6.0f;
         const float cellW = ((float) availW - gap * (float) (steps - groups) - groupGap * (float) (groups - 1)) / (float) steps;
         for (int row = 0; row < 3; ++row)
@@ -242,7 +245,7 @@ public:
                     col = th::lineStrong;
                 g.setColour (col);
                 g.fillRoundedRectangle (x, cy + 5.0f - h * 0.5f, cellW, h, 2.0f);
-                x += cellW + (((s + 1) % 4 == 0) ? groupGap : gap);
+                x += cellW + (((s + 1) % perBeat == 0) ? groupGap : gap);
             }
         }
     }
@@ -454,6 +457,25 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
     search.setColour (juce::TextEditor::focusedOutlineColourId, th::statePlay);
     search.onTextChange = [this] { rebuildCards(); };
 
+    {
+        static const char* names[5] = { "All feels", "Straight", "Shuffle", "Swing", "Half-time" };
+        static const unsigned masks[5] = { 0u, drums::FeelStraight, drums::FeelShuffle, drums::FeelSwing, drums::FeelHalfTime };
+        for (int i = 0; i < 5; ++i)
+        {
+            feelButtons[i] = std::make_unique<miggy::PillButton> (names[i]);
+            const unsigned m = masks[i];
+            feelButtons[i]->onClick = [this, m]
+            {
+                feelFilter = m;
+                for (int k = 0; k < 5; ++k)
+                    feelButtons[k]->setToggleState (masks[k] == feelFilter, juce::dontSendNotification);
+                rebuildCards();
+            };
+            feelButtons[i]->setToggleState (i == 0, juce::dontSendNotification);
+            addAndMakeVisible (*feelButtons[i]);
+        }
+    }
+
     genres = std::make_unique<GenreList>();
     genres->onSelect = [this] (const juce::String& key)
     {
@@ -560,14 +582,18 @@ void DrumsPage::rebuildCards()
         }
         else if (selectedGenre == kFavKey ? ! ctl.isFavourite (info.id) : info.genre != selectedGenre)
             continue;
+        if (feelFilter != 0 && (info.feel & feelFilter) == 0)
+            continue;
 
         Card c;
         c.info = info;
         c.groove = ctl.library().loadGroove (info.id);
         if (c.groove == nullptr)
             continue;
-        c.stepsPerBar = std::min (kMaxSteps, c.groove->beatsPerBar * 4);
-        const int stepTicks = drums::PPQ / 4;
+        // 16th grid for straight feels; triplet grid for shuffle / swing / compound meters (12/8: 12 eighths)
+        c.stepsPerBeat = (c.groove->compound || (c.groove->feel & (drums::FeelShuffle | drums::FeelSwing)) != 0) ? 3 : 4;
+        c.stepsPerBar = std::min (kMaxSteps, c.groove->beatsPerBar * c.stepsPerBeat);
+        const int stepTicks = c.groove->beatTicks() / c.stepsPerBeat;
         for (const auto& bar : c.groove->beat.bars)
         {
             std::array<StepRow, 3> rowsForBar;
@@ -644,7 +670,7 @@ void DrumsPage::refresh()
 
     if (const auto* info = ctl.library().findInfo (s.grooveId); info != nullptr && s.hasGroove())
         dropZone->setContent (info->name, juce::String (info->bpm) + " BPM " + juce::String (juce::CharPointer_UTF8 ("\xc2\xb7 "))
-                                              + sigText (info->beatsPerBar)
+                                              + sigText (info->beatsPerBar, info->compound) + juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 ")) + drums::feelText (info->feel)
                                               + (info->hasFill ? juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 has fill")) : juce::String()));
     else
         dropZone->setContent ({}, {});
@@ -761,7 +787,13 @@ void DrumsPage::resized()
     genreColumn = r.removeFromLeft (128);
     genres->setBounds (genreColumn.reduced (8, 14).withHeight (genres->preferredHeight()));
 
-    viewport.setBounds (r.reduced (14, 14));
+    {
+        auto feelRow = r.removeFromTop (44).reduced (14, 8);
+        for (auto& b : feelButtons)
+            if (b != nullptr)
+                b->setBounds (feelRow.removeFromLeft (92).reduced (2, 0));
+    }
+    viewport.setBounds (r.reduced (14, 8));
     grid->layoutCards (std::max (200, viewport.getMaximumVisibleWidth()));
 
     // right panel

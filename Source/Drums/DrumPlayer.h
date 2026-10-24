@@ -20,7 +20,8 @@ public:
 
     Pure and allocation-free: the audio thread owns it, tests drive it directly. The position `pos` counts
     samples since the start (bar index = pos / barSamples). For every bar it plays either the groove's bar
-    (index % bars, so a 2-bar beat loops) or the one-bar FILL: on request (requestFill(): the fill replaces
+    (index % bars, so a 2-bar beat loops; a groove with a `variation` plays it on every other pass of the beat)
+    or a one-bar FILL (a groove with several fills rotates through them): on request (requestFill(): the fill replaces
     the NEXT bar to begin) or automatically every `fillEvery` bars (the fill replaces the last bar of each
     group of N, counted from the start). A groove without a fill ignores fill requests.
     Event time inside a bar = tickToSample(tick), so human microtiming survives and a tempo change only
@@ -37,7 +38,7 @@ public:
     /** Start with `pos` samples already elapsed (0 = on the downbeat). */
     void start (int64_t startPos = 0) noexcept
     {
-        running = true; pos = startPos; curBar = -1; lastBarSamples = 0;
+        running = true; pos = startPos; curBar = -1; lastBarSamples = 0; fillCounter = 0;
         pickupsPending = startPos == 0;   // first pass: no previous bar to carry the early downbeat hits
     }
     void stop() noexcept { running = false; curBar = -1; }
@@ -72,5 +73,7 @@ private:
     bool fillPending = false;
     bool pickupsPending = false;
     int fillEvery = 0;
+    int fillCounter = 0;       ///< fills played since start: the groove's fills are used in rotation
+    int fillIndex = 0;         ///< the fill of the bar being played
 };
 } // namespace drums

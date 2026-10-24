@@ -5,6 +5,35 @@
 
 namespace drums
 {
+const char* feelName (unsigned bit)
+{
+    switch (bit)
+    {
+        case FeelStraight: return "straight";
+        case FeelShuffle:  return "shuffle";
+        case FeelSwing:    return "swing";
+        case FeelHalfTime: return "half-time";
+        default:           return "";
+    }
+}
+
+unsigned feelFromName (const juce::String& n)
+{
+    for (unsigned bit : { (unsigned) FeelStraight, (unsigned) FeelShuffle, (unsigned) FeelSwing, (unsigned) FeelHalfTime })
+        if (n.trim().equalsIgnoreCase (feelName (bit)))
+            return bit;
+    return 0;
+}
+
+juce::String feelText (unsigned mask)
+{
+    juce::StringArray a;
+    for (unsigned bit : { (unsigned) FeelStraight, (unsigned) FeelShuffle, (unsigned) FeelSwing, (unsigned) FeelHalfTime })
+        if ((mask & bit) != 0)
+            a.add (feelName (bit));
+    return a.joinIntoString (" + ");
+}
+
 namespace
 {
     bool isNumber (const juce::var& v) { return v.isInt() || v.isInt64() || v.isDouble(); }
@@ -104,18 +133,62 @@ bool parseGroove (const juce::String& json, Groove& out, juce::String* error)
     if (! readInt (root["bars"], bars) || bars < 1 || bars > MAX_BARS)
         return fail (error, "bad bars");
 
+    // compound meter: beatsPerBar counts dotted-quarter beats
+    g.compound = root["compound"].isBool() && (bool) root["compound"];
+    g.style = root["style"].toString();
+    g.authored = root["source"]["authored"].isBool() && (bool) root["source"]["authored"];
+
+    // feel tags (array of names; missing = straight), tempo range (clamped, ordered, contains bpm)
+    g.feel = 0;
+    if (const auto* fa = root["feel"].getArray())
+        for (const auto& f : *fa)
+            g.feel |= feelFromName (f.toString());
+    if (g.feel == 0)
+        g.feel = FeelStraight;
+    int lo = 0, hi = 0;
+    g.bpmMin = readInt (root["bpmMin"], lo) ? juce::jlimit (40, 240, lo) : 40;
+    g.bpmMax = readInt (root["bpmMax"], hi) ? juce::jlimit (40, 240, hi) : 240;
+    if (g.bpmMin > g.bpmMax)
+        std::swap (g.bpmMin, g.bpmMax);
+    g.bpmMin = std::min (g.bpmMin, g.bpm);
+    g.bpmMax = std::max (g.bpmMax, g.bpm);
+
+    // The bar length depends on the (compound) beat: re-read the beat events now that it is known.
     if (! readEvents (root["events"], bars, g.barTicks(), g.beat) || g.beat.numEvents() == 0)
         return fail (error, "no events");
 
-    const auto& fill = root["fill"];
-    if (fill.isObject())
+    // optional variation: same bar count as the beat, played on alternate passes
+    const auto& var = root["variation"];
+    if (var.isObject())
     {
-        Pattern f;
-        if (readEvents (fill["events"], 1, g.barTicks(), f) && f.numEvents() > 0)
+        Pattern v;
+        int vb = 0;
+        if (readInt (var["bars"], vb) && vb == bars && readEvents (var["events"], bars, g.barTicks(), v) && v.numEvents() > 0)
         {
-            g.fill = std::move (f);
-            g.hasFill = true;
+            g.variation = std::move (v);
+            g.hasVariation = true;
         }
+    }
+
+    // fills: "fills": [{bars:1, events}, ...] (new) or a single "fill" (older files); each exactly one bar
+    std::vector<Pattern> fills;
+    auto addFill = [&] (const juce::var& f)
+    {
+        Pattern p;
+        if (f.isObject() && readEvents (f["events"], 1, g.barTicks(), p) && p.numEvents() > 0 && fills.size() < 8)
+            fills.push_back (std::move (p));
+    };
+    if (const auto* fa = root["fills"].getArray())
+        for (const auto& f : *fa)
+            addFill (f);
+    if (fills.empty())
+        addFill (root["fill"]);
+    if (! fills.empty())
+    {
+        g.hasFill = true;
+        g.fill = std::move (fills.front());
+        for (size_t i = 1; i < fills.size(); ++i)
+            g.extraFills.push_back (std::move (fills[i]));
     }
     out = std::move (g);
     return true;
@@ -143,11 +216,28 @@ bool parseIndex (const juce::String& json, std::vector<GrooveInfo>& out, juce::S
         gi.genre = r["genre"].toString();
         gi.genreName = r["genreName"].toString().isNotEmpty() ? r["genreName"].toString() : gi.genre;
         gi.drummer = r["drummer"].toString();
+        gi.style = r["style"].toString();
+        gi.compound = r["compound"].isBool() && (bool) r["compound"];
+        gi.authored = r["authored"].isBool() && (bool) r["authored"];
+        gi.hasVariation = r["hasVariation"].isBool() && (bool) r["hasVariation"];
+        gi.feel = 0;
+        if (const auto* fa = r["feel"].getArray())
+            for (const auto& f : *fa)
+                gi.feel |= feelFromName (f.toString());
+        if (gi.feel == 0)
+            gi.feel = FeelStraight;
         int v = 0;
         gi.bpm = readInt (r["bpm"], v) ? juce::jlimit (40, 240, v) : 120;
         gi.beatsPerBar = readInt (r["beatsPerBar"], v) ? juce::jlimit (2, 7, v) : 4;
         gi.bars = readInt (r["bars"], v) ? juce::jlimit (1, MAX_BARS, v) : 2;
         gi.hasFill = r["hasFill"].isBool() && (bool) r["hasFill"];
+        gi.numFills = readInt (r["numFills"], v) ? juce::jlimit (0, 8, v) : (gi.hasFill ? 1 : 0);
+        gi.bpmMin = readInt (r["bpmMin"], v) ? juce::jlimit (40, 240, v) : 40;
+        gi.bpmMax = readInt (r["bpmMax"], v) ? juce::jlimit (40, 240, v) : 240;
+        if (gi.bpmMin > gi.bpmMax)
+            std::swap (gi.bpmMin, gi.bpmMax);
+        gi.bpmMin = std::min (gi.bpmMin, gi.bpm);
+        gi.bpmMax = std::max (gi.bpmMax, gi.bpm);
         rows.push_back (std::move (gi));
     }
     out = std::move (rows);

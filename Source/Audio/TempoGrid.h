@@ -49,7 +49,8 @@ struct TempoState
 {
     Mode  mode = Mode::Free;
     double bpm = DEFAULT_BPM;       ///< Set-tempo BPM (Free mode derives its BPM from the loop)
-    int   beatsPerBar = 4;          ///< time-signature numerator (beat = quarter note)
+    int   beatsPerBar = 4;          ///< FELT beats per bar: simple meters = quarter notes, compound meters = dotted quarters
+    bool  compound = false;         ///< compound meter (6/8, 9/8, 12/8): the beat is a dotted quarter and the BPM counts those
     int   countInBars = 1;          ///< 0, 1 or 2 bars before the FIRST loop (Set-tempo only)
     bool  metronomeOn = false;
     float clickLevel = 0.6f;        ///< 0..1
@@ -63,12 +64,53 @@ struct TempoState
 
     bool operator== (const TempoState& o) const noexcept
     {
-        return mode == o.mode && same (bpm, o.bpm) && beatsPerBar == o.beatsPerBar
+        return mode == o.mode && same (bpm, o.bpm) && beatsPerBar == o.beatsPerBar && compound == o.compound
             && countInBars == o.countInBars && metronomeOn == o.metronomeOn && same (clickLevel, o.clickLevel);
     }
 };
 
 //==============================================================================
+// Time signature helpers. The grid only ever counts FELT beats (GridShape::beatsPerBar): a simple meter has
+// `beatsPerBar` quarter-note beats (4/4 = 4), a compound meter has `beatsPerBar` dotted-quarter beats of three
+// eighths each (12/8 = 4 beats, 6/8 = 2, 9/8 = 3), and the BPM is the felt-beat BPM (a slow 12/8 blues at
+// "52 BPM" is 52 dotted quarters per minute). Bars, loop snapping, count-in and the click therefore need no
+// special cases: they all work on felt beats.
+
+/** Ticks (PPQ 480 per quarter) in one felt beat. */
+constexpr int beatTicks (bool compound) noexcept { return compound ? 720 : 480; }
+/** Eighth-note count over the bar for the numerator shown to the user (12 for 12/8, 4 for 4/4 as a quarter count). */
+inline int displayNumerator (int beatsPerBar, bool compound) noexcept { return compound ? beatsPerBar * 3 : beatsPerBar; }
+inline int displayDenominator (bool compound) noexcept { return compound ? 8 : 4; }
+/** "4/4", "6/8", "12/8". */
+inline std::string signatureText (int beatsPerBar, bool compound)
+{
+    return std::to_string (displayNumerator (beatsPerBar, compound)) + "/" + std::to_string (displayDenominator (compound));
+}
+/** Quarter-note BPM equivalent of the felt-beat BPM (x1.5 for compound meters). */
+inline double quarterBpm (double feltBpm, bool compound) noexcept { return compound ? feltBpm * 1.5 : feltBpm; }
+/** BPM that keeps the same real speed when the meter flips between simple and compound: the felt beat of a compound
+    meter is a dotted quarter (1.5 quarters), so 12/8 at 52 felt BPM is 78 quarters/min = 78 BPM in 4/4. */
+inline double retargetBpmForMeter (double bpm, bool fromCompound, bool toCompound) noexcept
+{
+    if (fromCompound == toCompound) return bpm;
+    return toCompound ? bpm / 1.5 : bpm * 1.5;
+}
+
+/** Next signature in the UI cycle: 2/4 .. 7/4, then 6/8, 9/8, 12/8, then back to 2/4. */
+inline void cycleSignature (int& beatsPerBar, bool& compound) noexcept
+{
+    if (! compound)
+    {
+        if (beatsPerBar < MAX_BEATS_PER_BAR) { ++beatsPerBar; return; }
+        compound = true;
+        beatsPerBar = 2;
+        return;
+    }
+    if (beatsPerBar < 4) { ++beatsPerBar; return; }   // 6/8 -> 9/8 -> 12/8
+    compound = false;
+    beatsPerBar = MIN_BEATS_PER_BAR;
+}
+
 struct GridShape
 {
     int64_t periodSamples = 0;   ///< 0 = no grid (Free mode before the first loop)

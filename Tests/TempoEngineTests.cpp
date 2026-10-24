@@ -186,6 +186,78 @@ void firstLoopScenario (int64_t recordLength, int64_t expectedBars)
     assert ((int64_t) r.onsets.size() >= 3 * len / 24000 - 1);
 }
 
+
+// Compound meters through the real callback. The grid counts FELT beats: a 12/8 bar is 4 dotted-quarter beats, a 6/8 bar 2.
+// `bar` = samples per bar, `beats` = felt beats per bar. Click = one per felt beat (accent on beat 1), count-in = one bar of those
+// clicks, the first loop snaps to whole bars.
+void compoundMeterScenario (int64_t bar, int beats, double feltBpm)
+{
+    const int64_t beatLen = bar / beats;
+    assert (std::llabs (bar - (int64_t) std::llround (60.0 / feltBpm * beats * SR)) <= 1);   // bar length from the felt-beat BPM
+
+    auto setShape = [&] (Rig& r, bool metronome)
+    {
+        tempo::GridShape s;
+        s.periodSamples = bar; s.beatsPerPeriod = beats; s.beatsPerBar = beats;
+        r.eng.getTempo().publishShape (s);
+        r.eng.getTempo().metronomeOn.store (metronome);
+        r.eng.getTempo().clickLevel.store (1.0f);
+    };
+    auto peakAfter = [] (const Rig& r, int64_t onset)
+    {
+        float p = 0.0f;
+        for (int64_t i = onset; i < onset + 1200 && i < (int64_t) r.outputAll.size(); ++i)
+            p = std::max (p, std::fabs (r.outputAll[(size_t) i]));
+        return p;
+    };
+
+    // idle click: `beats` clicks per bar, evenly spaced on the felt beats, beat 1 accented, no subdivision clicks
+    {
+        Rig r;
+        setShape (r, true);
+        r.run (2 * bar, 480);
+        assert ((int) r.onsets.size() == 2 * beats);
+        for (size_t i = 1; i < r.onsets.size(); ++i)
+            assert (std::llabs ((r.onsets[i] - r.onsets[i - 1]) - beatLen) <= 1);
+        const float accent = peakAfter (r, r.onsets[0]), normal = peakAfter (r, r.onsets[1]);
+        assert (accent > normal * 1.2f);                                         // beat 1 louder than the others
+        for (int b = 0; b < 2; ++b)
+            assert (peakAfter (r, r.onsets[(size_t) (b * beats)]) > normal * 1.2f);   // and again on the next bar's beat 1
+        for (int k = 1; k < beats; ++k)
+            assert (std::fabs (peakAfter (r, r.onsets[(size_t) k]) - normal) < 0.05f);
+    }
+
+    // count-in: one bar = `beats` clicks plus the downbeat, the loop starts exactly one bar after the press
+    {
+        Rig r;
+        setShape (r, false);
+        r.run (3 * 777, 512);
+        const int64_t press = r.pos;
+        r.onsets.clear();
+        r.eng.getLoopEngine (0).armRecordingForCountIn();
+        r.eng.getTempo().requestCountIn (0, 1);
+        r.run (bar + 3000, 512);
+        assert (r.state (0) == LoopState::Recording);
+        assert (r.eng.getTrackState (0).recordPos.load() == r.pos - (press + bar));
+        assert ((int) r.onsets.size() >= beats + 1);
+        for (int k = 0; k <= beats; ++k)
+            assert (std::llabs (r.onsets[(size_t) k] - (press + k * beatLen)) <= 1);
+    }
+
+    // first loop snaps to whole bars: 2.4 bars -> 3, 2.1 bars -> 2, a short one -> 1
+    for (auto [len, want] : { std::pair<int64_t, int64_t> { bar * 24 / 10, 3 }, { bar * 21 / 10, 2 }, { bar / 3, 1 } })
+    {
+        Rig r;
+        setShape (r, false);
+        r.run (5000, 480);
+        r.eng.getLoopEngine (0).startRecording();
+        r.run (len, 480);
+        auto& le = r.eng.getLoopEngine (0);
+        le.stopRecordingToGrid (bar, 64);
+        assert (le.getLoopLengthSamples() == want * bar);
+    }
+}
+
 // Any device restart (prepareAudio) must bump prepareEpoch so the UI resets its mirror of the cleared loops.
 void prepareEpochScenario()
 {
@@ -202,6 +274,8 @@ int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
     prepareEpochScenario();
+    compoundMeterScenario (213333, 4, 54.0);   // 12/8 slow blues: 4 dotted-quarter beats at 54/min
+    compoundMeterScenario (96000, 2, 60.0);    // 6/8 at 60 dotted quarters: 2 beats
     // Count-in: a block size that divides the bar, one that does not, and a tiny one.
     countInScenario (480, false);
     countInScenario (512, true);

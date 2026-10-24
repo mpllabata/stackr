@@ -8,6 +8,8 @@ void TempoState::sanitise() noexcept
 {
     bpm = clampBpm (bpm);
     beatsPerBar = std::clamp (beatsPerBar, MIN_BEATS_PER_BAR, MAX_BEATS_PER_BAR);
+    if (compound)
+        beatsPerBar = std::min (beatsPerBar, 4);   // 6/8, 9/8, 12/8
     countInBars = std::clamp (countInBars, 0, MAX_COUNT_IN_BARS);
     clickLevel = std::clamp (clickLevel, 0.0f, 1.0f);
 }
@@ -19,6 +21,8 @@ std::string TempoState::toJson() const
     o->setProperty ("mode", mode == Mode::SetTempo ? "set" : "free");
     o->setProperty ("bpm", bpm);
     o->setProperty ("beatsPerBar", beatsPerBar);
+    if (compound)
+        o->setProperty ("compound", true);   // omitted for simple meters: files stay identical to older builds
     o->setProperty ("countInBars", countInBars);
     o->setProperty ("metronomeOn", metronomeOn);
     o->setProperty ("clickLevel", (double) clickLevel);
@@ -39,6 +43,7 @@ bool TempoState::fromJson (const std::string& text, TempoState& out)
 
     if (root.hasProperty ("bpm"))          s.bpm = (double) root["bpm"];
     if (root.hasProperty ("beatsPerBar"))  s.beatsPerBar = (int) root["beatsPerBar"];
+    if (root.hasProperty ("compound"))     s.compound = root["compound"].isBool() && (bool) root["compound"];
     if (root.hasProperty ("countInBars"))  s.countInBars = (int) root["countInBars"];
     if (root.hasProperty ("metronomeOn"))  s.metronomeOn = (bool) root["metronomeOn"];
     if (root.hasProperty ("clickLevel"))   s.clickLevel = (float) (double) root["clickLevel"];
