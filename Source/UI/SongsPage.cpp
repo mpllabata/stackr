@@ -268,7 +268,7 @@ void SongsPage::refresh()
             const auto n = toneName (id);
             toneItems.push_back ({ n.isNotEmpty() ? n : juce::String ("(missing tone)"), n.isEmpty(), false });
         }
-        detailInfo.setText ("Sections: " + juce::String (song->hasSections() ? "saved layout" : "default")
+        detailInfo.setText ("Groups: " + juce::String (song->hasGroups() ? "saved config" : "default")
                             + "   |   Pedal: " + juce::String (song->hasPedalOverride() ? "song override" : "default layout")
                             + "   |   Tempo: " + juce::String (song->tempo.isObject() ? "set" : "-"),
                             juce::dontSendNotification);

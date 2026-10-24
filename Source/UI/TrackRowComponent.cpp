@@ -5,9 +5,16 @@ TrackRowComponent::TrackRowComponent (int idx)
     : trackIndex (idx), reelPlayhead (idx + 1)
 {
     // ------------------------------------------------------------------
-    // Section grip (drag-to-split)
-    sectionGrip.onMove = [this] (int dir) { if (onSectionDrag) onSectionDrag (dir); };
-    addAndMakeVisible (sectionGrip);
+    // Group grip (drag the row onto another group)
+    groupGrip.onGesture = [this] (GroupGrip::Phase ph, juce::Point<int> pos)
+    {
+        if (ph == GroupGrip::Phase::Click) { if (onContextMenu) onContextMenu(); }
+        else if (onGripGesture) onGripGesture (ph, pos);
+    };
+    addAndMakeVisible (groupGrip);
+
+    // Right-click anywhere on the row (also over the child widgets) opens the track menu.
+    addMouseListener (this, true);
 
     // Reel playhead: shows track number, state colour, and sweep progress
     addAndMakeVisible (reelPlayhead);
@@ -89,18 +96,50 @@ void TrackRowComponent::paint (juce::Graphics& g)
 
 void TrackRowComponent::paintOverChildren (juce::Graphics& g)
 {
-    if (! sectionDimmed)
-        return;
-    g.setColour (miggy::theme::bgApp.withAlpha (0.45f));
-    g.fillRect (getLocalBounds().withTrimmedLeft (20));   // leave the grip fully visible
+    if (dimAlpha > 0.001f)
+    {
+        g.setColour (miggy::theme::bgApp.withAlpha (0.45f * dimAlpha));
+        g.fillRect (getLocalBounds().withTrimmedLeft (20));   // leave the grip fully visible
+    }
+    if (lifted)
+    {
+        g.setColour (miggy::theme::stateArmed.withAlpha (0.9f));
+        g.drawRect (getLocalBounds(), 2);
+    }
 }
 
-void TrackRowComponent::setSectionDimmed (bool dimmed)
+void TrackRowComponent::setGroupDimmed (bool dimmed)
 {
-    if (sectionDimmed == dimmed)
+    if (groupDimmed == dimmed)
         return;
-    sectionDimmed = dimmed;
+    groupDimmed = dimmed;
+    const float start = dimAlpha;
+    const float target = dimmed ? 1.0f : 0.0f;
+    dimAnimator = juce::ValueAnimatorBuilder{}
+        .withEasing (juce::Easings::createEaseOut())
+        .withDurationMs (200.0)
+        .withValueChangedCallback ([this, start, target] (float t)
+        {
+            dimAlpha = start + (target - start) * t;
+            repaint();
+        })
+        .build();
+    dimAnimatorUpdater.addAnimator (dimAnimator);
+    dimAnimator.start();
+}
+
+void TrackRowComponent::setLifted (bool shouldLift)
+{
+    if (lifted == shouldLift)
+        return;
+    lifted = shouldLift;
     repaint();
+}
+
+void TrackRowComponent::mouseDown (const juce::MouseEvent& e)
+{
+    if (e.mods.isPopupMenu() && onContextMenu)
+        onContextMenu();
 }
 
 //==============================================================================
@@ -122,7 +161,7 @@ void TrackRowComponent::resized()
     fb.alignItems = juce::FlexBox::AlignItems::center;
     fb.justifyContent = juce::FlexBox::JustifyContent::flexStart;
 
-    fb.items.add (juce::FlexItem (sectionGrip).withWidth (16.0f).withHeight ((float) h)
+    fb.items.add (juce::FlexItem (groupGrip).withWidth (16.0f).withHeight ((float) h)
                       .withMargin (juce::FlexItem::Margin (0, 2, 0, 0)));
     fb.items.add (juce::FlexItem (reelPlayhead).withWidth ((float) reelSize).withHeight ((float) reelSize)
                       .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));

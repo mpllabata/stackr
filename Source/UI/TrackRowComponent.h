@@ -80,70 +80,58 @@ public:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SoloIconButton)
     };
 
-    /** Left-edge handle for drag-to-split sections: drag the row down past its block edge to split it
-        into a new section below, drag it up to merge it into the section above. A plain click opens
-        the same two choices as a menu (fallback for fiddly drags). */
-    class SectionGrip : public juce::Component
+    /** Left-edge handle: drag the row onto another group block (or the "+ new group" zone) to move the track
+        there. A plain click opens the track menu (Move to group ...). Reports raw gestures; MainComponent
+        owns the drag logic (it knows the lane layout). */
+    class GroupGrip : public juce::Component
     {
     public:
-        std::function<void (int)> onMove;          ///< +1 = down (split / move below), -1 = up (merge)
+        enum class Phase { Begin, Drag, End, Click };
+        std::function<void (Phase, juce::Point<int> screenPos)> onGesture;
 
         void paint (juce::Graphics& g) override
         {
             namespace th = miggy::theme;
-            const auto c = (dragDir != 0 ? th::stateArmed : th::fgTertiary);
-            g.setColour (c);
+            const bool hot = dragging || isMouseOver();
+            g.setColour (hot ? th::stateArmed : th::fgTertiary);
             const auto b = getLocalBounds().toFloat();
             for (int r = 0; r < 3; ++r)
                 for (int col = 0; col < 2; ++col)
                     g.fillEllipse (b.getCentreX() - 5.0f + (float) col * 6.0f, b.getCentreY() - 8.0f + (float) r * 7.0f, 3.0f, 3.0f);
-            if (dragDir != 0)
-            {
-                g.setFont (th::labelFont (11.0f, true));
-                g.drawText (dragDir > 0 ? juce::CharPointer_UTF8 ("\xe2\x96\xbc") : juce::CharPointer_UTF8 ("\xe2\x96\xb2"),
-                            getLocalBounds().removeFromTop (14), juce::Justification::centred);
-            }
         }
 
-        void mouseEnter (const juce::MouseEvent&) override { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); }
+        void mouseEnter (const juce::MouseEvent&) override { setMouseCursor (juce::MouseCursor::DraggingHandCursor); repaint(); }
+        void mouseExit (const juce::MouseEvent&) override { repaint(); }
+
+        void mouseDown (const juce::MouseEvent&) override { dragging = false; }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
-            const int dir = directionFor (e.getDistanceFromDragStartY());
-            if (dir != dragDir) { dragDir = dir; repaint(); }
+            if (e.mods.isPopupMenu())
+                return;
+            if (! dragging)
+            {
+                if (e.getDistanceFromDragStart() < 4)
+                    return;
+                dragging = true;
+                if (onGesture) onGesture (Phase::Begin, e.getScreenPosition());
+                repaint();
+            }
+            if (onGesture) onGesture (Phase::Drag, e.getScreenPosition());
         }
 
         void mouseUp (const juce::MouseEvent& e) override
         {
-            const int dir = e.mouseWasDraggedSinceMouseDown() ? directionFor (e.getDistanceFromDragStartY()) : 0;
-            dragDir = 0;
+            if (e.mods.isPopupMenu())
+                return;
+            const bool wasDragging = dragging;
+            dragging = false;
             repaint();
-            if (dir != 0)
-            {
-                if (onMove) onMove (dir);
-                return;
-            }
-            if (e.mouseWasDraggedSinceMouseDown())
-                return;
-
-            juce::PopupMenu m;
-            m.addItem (1, "Split into new section below");
-            m.addItem (2, "Merge into section above");
-            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                             [safe = juce::Component::SafePointer<SectionGrip> (this)] (int r)
-                             {
-                                 if (safe != nullptr && safe->onMove && r != 0)
-                                     safe->onMove (r == 1 ? 1 : -1);
-                             });
+            if (onGesture) onGesture (wasDragging ? Phase::End : Phase::Click, e.getScreenPosition());
         }
 
     private:
-        int directionFor (int dy) const
-        {
-            const int threshold = juce::jmax (30, (getParentComponent() != nullptr ? getParentComponent()->getHeight() : 60) * 6 / 10);
-            return dy >= threshold ? 1 : (dy <= -threshold ? -1 : 0);
-        }
-        int dragDir = 0;
+        bool dragging = false;
     };
 
     //==========================================================================
@@ -153,6 +141,7 @@ public:
     void paint (juce::Graphics& g) override;
     void paintOverChildren (juce::Graphics& g) override;
     void resized() override;
+    void mouseDown (const juce::MouseEvent& e) override;
 
     //==========================================================================
     // State setters
@@ -161,8 +150,10 @@ public:
     void setSoloed (bool soloed);
     void setVolume (float vol);
     void setMultiplierVisible (bool visible);
-    /** Dim the row when its (switching) section is not the one currently sounding. */
-    void setSectionDimmed (bool dimmed);
+    /** Dim the row (animated, ~200 ms) when its exclusive/step group is not the live one. */
+    void setGroupDimmed (bool dimmed);
+    /** Draw the row as picked up while it is being dragged to another group. */
+    void setLifted (bool lifted);
 
     //==========================================================================
     // Delegate methods to LoopTrackComponent
@@ -180,15 +171,20 @@ public:
     std::function<void()>       onMuteToggled;
     std::function<void()>       onSoloToggled;
     std::function<void (int)>   onMultiplierChanged;
-    std::function<void (int)>   onSectionDrag;     ///< +1 split/move down, -1 merge/move up
+    std::function<void (GroupGrip::Phase, juce::Point<int>)> onGripGesture;   ///< drag-to-group gestures (screen coordinates)
+    std::function<void()>       onContextMenu;     ///< right-click anywhere on the row, or a click on the grip
 
 private:
     int trackIndex;
     bool isActive = false;
     int currentMultiplier = 1;
 
-    bool sectionDimmed = false;
-    SectionGrip        sectionGrip;
+    bool groupDimmed = false;
+    bool lifted = false;
+    float dimAlpha = 0.0f;
+    juce::VBlankAnimatorUpdater dimAnimatorUpdater { this };
+    juce::Animator dimAnimator { juce::ValueAnimatorBuilder{}.build() };
+    GroupGrip          groupGrip;
     ReelPlayhead       reelPlayhead;
     LoopTrackComponent loopTrack;
     juce::Slider       volumeSlider;

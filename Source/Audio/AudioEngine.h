@@ -6,7 +6,7 @@
 #include "TrackState.h"
 #include "LoopEngine.h"
 #include "InputPluginChain.h"
-#include "Sections.h"
+#include "Groups.h"
 #include "TempoControl.h"
 #include "Metronome.h"
 
@@ -96,9 +96,10 @@ public:
         return masterSamplesToBoundary.load (std::memory_order_relaxed);
     }
 
-    /** Track sections (see Sections.h): layout publication + queued switch. Message thread writes,
-        audio thread executes the switch on the master-loop boundary. */
-    sections::SectionControl& getSections() { return sectionControl; }
+    /** Track groups (see Groups.h, M12; replaces the M4 sections): config publication + queued change.
+        Message thread writes, the audio thread executes changes sample-accurately at loop end / bar / now.
+        (Was getSections() returning sections::SectionControl.) */
+    groups::GroupControl& getGroups() { return groupControl; }
 
     /** Tempo grid / metronome / count-in control atomics (see TempoControl.h, M8). Message thread writes,
         audio thread reads; displayPos flows back. The click is added to the OUTPUT only. */
@@ -189,8 +190,9 @@ private:
     void renderClick (float* const* out, int numOutputChannels, int numSamples,
                       int64_t masterLen, bool timelineRan, int64_t clockAtStart) noexcept;
 
-    sections::SectionControl sectionControl;
-    void executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept;
+    groups::GroupControl groupControl;
+    groups::GroupRuntime groupRuntime;     // audio thread only
+    void executeGroupEvent (const groups::Event& e, int64_t clockAt, bool timelineActive) noexcept;
 
     // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
     juce::AudioBuffer<float> scratchOutput;

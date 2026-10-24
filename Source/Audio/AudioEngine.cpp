@@ -1,6 +1,6 @@
 #include "AudioEngine.h"
 
-static_assert (AudioEngine::NUM_TRACKS == sections::MAX_TRACKS, "sections assume 4 tracks");
+static_assert (AudioEngine::NUM_TRACKS == groups::MAX_TRACKS, "groups assume 4 tracks");
 
 #include <cmath>
 
@@ -323,16 +323,33 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         return tl;
     };
 
-    // Track sections: a queued switch executes on the master boundary, sample-accurately. If the
-    // boundary falls inside this block the block is processed in two parts around it.
-    const auto sectionLayout = sectionControl.layout();
-    int     switchTarget = -1;
-    int64_t switchAt = 0;
-    if (sectionControl.queued() >= 0)
-        switchTarget = sectionControl.takeDue (makeTimeline (0), rcsync::graceSamples (sampleRateNow),
-                                               numSamples, switchAt);
+    // Track groups (M12): queued changes, repeat counting, auto-advance and "let it finish" stops are planned
+    // per block (pure logic in Groups.h) and executed sample-accurately: the block is processed in parts
+    // around the planned events.
+    groups::BlockPlan groupPlan;
+    {
+        groups::BlockCtx gctx;
+        gctx.numSamples = numSamples;
+        gctx.tl = makeTimeline (0);
+        gctx.grace = rcsync::graceSamples (sampleRateNow);
+        gctx.sampleRate = sampleRateNow;
+        const auto shape = tempoControl.loadShape();
+        gctx.barSamples = shape.barSamples();
+        gctx.beatSamples = shape.valid() ? shape.periodSamples / shape.beatsPerPeriod : 0;
+        for (int t = 0; t < NUM_TRACKS; ++t)
+        {
+            auto& v = gctx.tracks[(size_t) t];
+            v.state = static_cast<LoopState> (trackStates[t].loopState.load (std::memory_order_acquire));
+            v.length = trackStates[t].loopLength.load (std::memory_order_relaxed);
+            v.pos = trackStates[t].playbackPos.load (std::memory_order_relaxed);
+        }
+        groupPlan = groupRuntime.plan (groupControl, gctx);
+    }
+    int64_t groupOffsets[groups::MAX_EVENTS];
+    for (int i = 0; i < groupPlan.count; ++i)
+        groupOffsets[i] = groupPlan.ev[(size_t) i].offset;
 
-    constexpr int kMaxCh = sections::MAX_SPLIT_CHANNELS;
+    constexpr int kMaxCh = groups::MAX_SPLIT_CHANNELS;
 
     // Mixes samples [offset, offset + count) of the block through all tracks.
     // Monitoring is heard exactly once (not 4x): the first contributing track
@@ -343,7 +360,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         float* offScratch[2] = { scratchPtrs[0] != nullptr ? scratchPtrs[0] + offset : nullptr,
                                  scratchPtrs[1] != nullptr ? scratchPtrs[1] + offset : nullptr };
         // Unsplit block: use the device's own channel array (any channel count). A split part
-        // (offset > 0) needs offset pointers; runBlockWithSwitch only splits when <= kMaxCh channels.
+        // (offset > 0) needs offset pointers; runBlockWithEvents only splits when <= kMaxCh channels.
         const int nCh = offset == 0 ? numOutputChannels : std::min (numOutputChannels, kMaxCh);
         for (int ch = 0; ch < std::min (nCh, kMaxCh); ++ch)
             offOut[ch] = outputChannelData[ch] != nullptr ? outputChannelData[ch] + offset : nullptr;
@@ -389,10 +406,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     };
 
     const auto fullTimeline = [&] (int offset) { return makeTimeline (offset); };
-    sections::runBlockWithSwitch (
-        numSamples, numOutputChannels, switchTarget, switchAt,
+    groups::runBlockWithEvents (
+        numSamples, numOutputChannels, groupOffsets, groupPlan.count,
         [&] (int offset, int count) { runTracks (offset, count, fullTimeline (offset)); },
-        [&] { executeSectionSwitch (switchTarget, sectionLayout); });
+        [&] (int i)
+        {
+            const auto& ev = groupPlan.ev[(size_t) i];
+            const auto tl = makeTimeline (ev.offset);
+            executeGroupEvent (ev, tl.clock, tl.isActive() && tl.running);
+        });
 
     // Advance the master clock by this block (evaluated after the tracks ran, so a
     // recording that just started from an idle timeline counts).
@@ -548,32 +570,29 @@ void AudioEngine::renderClickTail (float* const* out, int numOutputChannels, int
 }
 
 //==============================================================================
-// Audio thread. Applies a queued section switch at (or right before) the sample where it is due.
-void AudioEngine::executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept
+// Audio thread. Applies one planned group event at (or right before) the sample where it is due.
+void AudioEngine::executeGroupEvent (const groups::Event& e, int64_t clockAt, bool timelineActive) noexcept
 {
-    sections::TrackStates states {};
-    for (int t = 0; t < NUM_TRACKS; ++t)
-        states[(size_t) t] = static_cast<LoopState> (trackStates[t].loopState.load (std::memory_order_acquire));
-
-    const auto plan = sections::planSwitch (layout, target, states);
-    const double sr = audioState.currentSampleRate.load (std::memory_order_relaxed);
+    if (e.kind == groups::Event::Kind::TrackStop)
+    {
+        loopEngines[e.track]->sectionStopNow();     // at its own loop end: the seam fade already silenced the tail
+        return;
+    }
 
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
-        switch (plan[(size_t) t])
+        const auto& cmd = e.cmd[(size_t) t];
+        switch (cmd.action)
         {
-            case sections::TrackAction::FadeOut:
-                loopEngines[t]->sectionFadeOutAndStop (
-                    sections::fadeSamples (layout.tailMs (layout.sectionForTrack (t)), sr));
-                break;
-            case sections::TrackAction::Resume:
-                loopEngines[t]->sectionResume (sections::fadeSamples (layout.tailMs (target), sr));
-                break;
-            case sections::TrackAction::CancelArm:
-                loopEngines[t]->sectionCancelArm();
-                break;
-            case sections::TrackAction::None:
-                break;
+            case groups::TrackAction::FadeOut:     loopEngines[t]->sectionFadeOutAndStop (cmd.fade); break;
+            case groups::TrackAction::LetFinish:   loopEngines[t]->sectionEndOverdub(); break;
+            case groups::TrackAction::StartTop:    loopEngines[t]->sectionStartFromTop (cmd.fade, clockAt, timelineActive); break;
+            case groups::TrackAction::StartRejoin:
+            case groups::TrackAction::Resume:      loopEngines[t]->sectionResume (cmd.fade); break;
+            case groups::TrackAction::CancelArm:   loopEngines[t]->sectionCancelArm(); break;
+            case groups::TrackAction::StopNow:     loopEngines[t]->sectionStopNow(); break;
+            case groups::TrackAction::ArmWrapFade: loopEngines[t]->sectionArmWrapFade (cmd.fade); break;
+            case groups::TrackAction::None:        break;
         }
     }
 }
@@ -602,7 +621,8 @@ void AudioEngine::prepareForTesting (double sampleRate, int bufferSize)
 }
 
 void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency)
-{
+{    groupControl.requestRuntimeReset();   // loops are cleared: the audio thread forgets any "let it finish" marks
+
     audioState.currentSampleRate.store  (sampleRate,  std::memory_order_relaxed);
     audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
 

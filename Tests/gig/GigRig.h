@@ -1,4 +1,4 @@
-// GigRig -- runs the REAL AudioEngine (4 LoopEngines, RC-sync master clock, sections, tempo/click, tone chain with a
+// GigRig -- runs the REAL AudioEngine (4 LoopEngines, RC-sync master clock, groups, tempo/click, tone chain with a
 // fake plugin) offline at 48 kHz, drives it with a synthetic guitar and a GigController (the pedal/keyboard side),
 // and runs the checkers on every rendered block. See docs/testing/virtual-gig.md.
 #pragma once
@@ -314,7 +314,7 @@ public:
         return "?";
     }
 
-    /** All tracks quiet: nothing Armed/Recording, no queued section, controller mirror consistent with the engine. */
+    /** All tracks quiet: nothing Armed/Recording, no queued group change, controller mirror consistent with the engine. */
     void expectSettled (const char* what)
     {
         bool anyContent = false;
@@ -325,8 +325,8 @@ public:
                 fail ("state", t, std::string (what) + ": track stuck " + stateName (s));
             anyContent = anyContent || s != LoopState::Empty;
         }
-        if (eng.getSections().queued() >= 0)
-            fail ("state", -1, std::string (what) + ": section switch still queued");
+        if (eng.getGroups().queued() >= 0)
+            fail ("state", -1, std::string (what) + ": group change still queued");
         if (! anyContent && ctl->masterLoopLength != 0)
             fail ("state", -1, std::string (what) + ": all tracks empty but master length is " + std::to_string (ctl->masterLoopLength));
         if (anyContent && ctl->masterLoopLength == 0)
@@ -394,7 +394,9 @@ public:
                 for (int i = 0; i < n; ++i) { x.pre[(size_t) i] = d[p]; if (++p >= L) p = 0; }
             }
         }
-        const int secBefore = eng.getSections().current();
+        const int grpBefore = eng.getGroups().current();
+        const int queuedBefore = eng.getGroups().queued();
+        const int serialBefore = eng.getGroups().changeSerial();
 
         for (int i = 0; i < n; ++i)
         {
@@ -417,14 +419,26 @@ public:
             x.after = state (t);
             x.posAfter = eng.getTrackState (t).playbackPos.load();
         }
-        if (eng.getSections().current() != secBefore)
         {
-            trail.push_back ({ ms(), "SECTION SWITCH executed: " + std::to_string (secBefore + 1) + " -> " + std::to_string (eng.getSections().current() + 1) });
-            if (trail.size() > 8) trail.erase (trail.begin());
-            int tail = 0;   // outgoing tracks fade out and incoming ones fade in, each with their own section's tail: wait for the longest
-            for (int sct = 0; sct < sections::MAX_SECTIONS; ++sct)
-                tail = std::max (tail, sections::fadeSamples (ctl->sectionLayout.tailMs (sct), SR));
-            for (auto& x : w) x.unstableUntil = pos + n + tail + 4800;
+            const int grpAfter = eng.getGroups().current();
+            if (eng.getGroups().changeSerial() != serialBefore)
+            {
+                trail.push_back ({ ms(), "GROUP CHANGE executed: " + std::to_string (grpBefore + 1) + " -> " + std::to_string (grpAfter + 1) });
+                if (trail.size() > 8) trail.erase (trail.begin());
+                const auto sh = ctl->publishedShape;
+                const int64_t beat = sh.valid() ? sh.periodSamples / sh.beatsPerPeriod : 0;
+                const int tail = groups::fadeSamplesFor (ctl->groupsConfig, beat, SR);   // outgoing fade-out / incoming fade-in
+                for (auto& x : w) x.unstableUntil = pos + n + tail + 4800;
+            }
+            // A track of a non-live exclusive/step group that is still sounding is fading out or letting its loop finish.
+            for (int t = 0; t < NT; ++t)
+            {
+                const int g = ctl->groupsConfig.groupForTrack (t);
+                // (a queued change arms a fade that ends at the live group's loop end: its tracks are not steady either)
+                const bool leaving = (queuedBefore >= 0 || eng.getGroups().queued() >= 0) && (g == grpBefore || g == grpAfter);
+                if (ctl->groupsConfig.inSet (g) && (g != grpBefore || g != grpAfter || leaving))
+                    w[(size_t) t].unstableUntil = std::max (w[(size_t) t].unstableUntil, pos + n + 4800);
+            }
         }
 
         runCheckers (n);
@@ -443,7 +457,7 @@ public:
         model->sampleRate = SR;
         model->masterLoopLength = ctl->masterLoopLength;
         model->masterTrack = ctl->masterTrackIndex;
-        model->sections = juce::JSON::parse (juce::String (ctl->sectionLayout.toJson()));
+        model->groups = juce::JSON::parse (juce::String (ctl->groupsConfig.toJson()));
         {
             auto* o = new juce::DynamicObject();
             o->setProperty ("state", juce::JSON::parse (juce::String (ctl->tempoState.toJson())));
@@ -604,13 +618,13 @@ public:
             else if (keep.isNotEmpty() && rig.toneList.contains (keep)) rig.toneList.goToId (keep);
             else rig.toneList.clearCurrent();
         }
-        void applySections (const juce::var& v) override
+        void applyGroups (const juce::var& v) override
         {
-            sections::SectionLayout l;
-            if (v.isObject() && sections::SectionLayout::fromJson (juce::JSON::toString (v).toStdString(), l))
-                rig.ctl->applySectionLayout (l);
+            groups::GroupsConfig l;
+            if (v.isObject() && groups::GroupsConfig::fromJson (juce::JSON::toString (v).toStdString(), l))
+                rig.ctl->applyGroupsConfig (l);
             else
-                rig.ctl->applySectionLayout (sections::SectionLayout::makeDefault());
+                rig.ctl->applyGroupsConfig (groups::GroupsConfig::makeDefault());
         }
         void applyPedal (const juce::var&) override {}
         void applyTempo (const juce::var&) override {}
@@ -814,7 +828,7 @@ private:
                     e[(size_t) i] += vol * x.pre[(size_t) i];
                     tr += (double) vol * x.pre[(size_t) i] * vol * x.pre[(size_t) i];
                 }
-                contribution += " t" + std::to_string (t + 1) + "(" + stateName (x.after) + ",sec" + std::to_string (ctl->sectionLayout.sectionForTrack (t) + 1)
+                contribution += " t" + std::to_string (t + 1) + "(" + stateName (x.after) + ",grp" + std::to_string (ctl->groupsConfig.groupForTrack (t) + 1)
                               + ",rms " + std::to_string (std::sqrt (tr / n)) + ")";
                 any = true;
             }
@@ -842,7 +856,7 @@ private:
                     else
                         fail ("output-mismatch", -1, "output differs from the playing loops by up to " + std::to_string (maxErr)
                                                       + " (expected rms " + std::to_string (eRms) + ", got " + std::to_string (oRms) + ") modelled:" + contribution
-                                                      + " (out-expected)/input=" + std::to_string (diffVsInput) + " currentSection=" + std::to_string (eng.getSections().current() + 1));
+                                                      + " (out-expected)/input=" + std::to_string (diffVsInput) + " currentGroup=" + std::to_string (eng.getGroups().current() + 1));
                 }
             }
         }
@@ -863,9 +877,11 @@ private:
                     fail ("stuck", t, "track has been Recording for more than " + std::to_string (cfg.maxRecordingMs) + " ms"); }
                 else x.recSince = -1;
             }
-            const int q = eng.getSections().queued();
-            if (q >= 0) { if (queuedSince < 0) queuedSince = pos; else if (pos - queuedSince > std::max<int64_t> (M, 0) + samplesOf (700.0))
-                fail ("stuck", -1, "section switch has been queued for longer than a master loop"); }
+            const int q = eng.getGroups().queued();
+            if (q >= 0) { if (queuedSince < 0) queuedSince = pos; else if (pos - queuedSince > 8 * std::max<int64_t> (M, 0) + samplesOf (700.0))   // Loop end = the live group's LONGEST loop (up to 8x master)
+                { std::string d = "group change (target " + std::to_string (q + 1) + ") has been queued for longer than a master loop; live group " + std::to_string (eng.getGroups().current() + 1) + ";";
+                for (int t = 0; t < NT; ++t) d += " t" + std::to_string (t + 1) + "=" + stateName (state (t)) + "@" + std::to_string (eng.getTrackState (t).playbackPos.load()) + "/" + std::to_string (eng.getTrackState (t).loopLength.load());
+                fail ("stuck", -1, d); } }
             else queuedSince = -1;
         }
 

@@ -7,6 +7,7 @@ const std::array<Sidebar::Entry, (size_t) Page::Count>& Sidebar::entries()
 {
     static const std::array<Entry, (size_t) Page::Count> e {{
         { "Play",              "P", true  },
+        { "Groups",            "G", true  },
         { "Songs & Set Lists", "S", true  },
         { "Tones",             "T", true  },
         { "Pedal Setup",       "M", true  },
