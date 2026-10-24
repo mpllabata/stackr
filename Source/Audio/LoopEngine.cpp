@@ -281,6 +281,8 @@ void LoopEngine::recordInto (const float* input, int numSamples, float inputGain
         // A synced recording keeps its timeline phase: next block aligns the playhead.
         if (syncedPhase)
             trackState.alignAfterRecord.store (true, std::memory_order_release);
+        // Auto-close also needs its seam fades (applied on the next block / by startOverdub).
+        seamFadesPending.store (true, std::memory_order_release);
         trackState.loopState.store (static_cast<int> (LoopState::Playing), std::memory_order_release);
     }
 }
@@ -652,6 +654,10 @@ void LoopEngine::startOverdub()
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
         // The audio thread may not have run its first post-record block yet; apply the
         // seam fades now so the undo snapshot is the faded loop (else undo clicks at the seam).
+        // This writes loopBuf from the message thread. Under bufferSwapLock the audio thread's
+        // try-lock fails this block and it plays loopBuf lock-free while we write: a benign,
+        // one-time race (a few samples at the very head/tail of a loop that was just closed),
+        // same trade-off as the undo/redo copies below.
         if (seamFadesPending.exchange (false, std::memory_order_acq_rel))
             applySeamFades();
         undoBuf.copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));

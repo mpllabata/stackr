@@ -430,6 +430,26 @@ int main()
         assert (std::fabs (buf.getSample (0, 0) - buf.getSample (0, N - 1)) < 0.02f);
     }
 
+    // ---- Seam fades also apply when the recording auto-closes at the max length. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (1000.0, 512);   // tiny rate => tiny max length
+        engine.startRecording();
+
+        std::vector<float> ones (1000, 1.0f);
+        StereoOutput out (1000);
+        for (int i = 0; i < 400 && state.loopState.load() == static_cast<int> (LoopState::Recording); ++i)
+            engine.processBlock (ones.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f);
+        assert (state.loopState.load() == static_cast<int> (LoopState::Playing));
+
+        StereoOutput out2 (64);
+        engine.processBlock (nullptr, out2.ptrs, 2, 64, 1.0f, 1.0f, 0.0f);   // first post-record block
+        const auto& buf = engine.getLoopBuffer();
+        assert (nearlyEqual (buf.getSample (0, 0), 0.0f));
+        assert (buf.getSample (0, 1) < 0.9f);   // head is ramping, not a hard 1.0
+    }
+
     // ---- Overdub punch ramps: input ramps in over ~5 ms on punch-in and out
     // on punch-out instead of stepping. ----
     {

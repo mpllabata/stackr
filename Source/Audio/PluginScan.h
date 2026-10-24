@@ -50,13 +50,15 @@ namespace pluginscan
     class Blacklist
     {
     public:
-        struct Entry { juce::String path; juce::String reason; };
+        /** `aliases`: other names for the same plugin (e.g. the AU identifier of a .component path),
+            so a description's fileOrIdentifier matches however it was blacklisted. */
+        struct Entry { juce::String path; juce::String reason; juce::StringArray aliases; };
 
         /** Empty file => in-memory only. Loads existing contents. */
         void setFile (const juce::File& file);
 
         bool contains (const juce::String& path) const;
-        void add (const juce::String& path, const juce::String& reason);
+        void add (const juce::String& path, const juce::String& reason, const juce::StringArray& aliases = {});
         bool remove (const juce::String& path);   // "retry"
         void clear();
         std::vector<Entry> getEntries() const;
@@ -75,6 +77,8 @@ namespace pluginscan
     {
         bool ok = false;               // child exited cleanly with a valid result
         bool timedOut = false;
+        bool crashed = false;          // died/produced nothing (signal, hang, garbage): blacklist-worthy.
+                                       // !ok && !timedOut && !crashed => transient (not persisted).
         juce::String error;
         juce::OwnedArray<juce::PluginDescription> types;
     };
@@ -140,11 +144,12 @@ namespace pluginscan
         juce::KnownPluginList& knownList;
         Blacklist& blacklist;
         ChildScanner scanner;
-        int timeoutMs = 45000;
+        int timeoutMs = 120000;   // generous: a cold first scan of a big plugin can be slow
         std::atomic<bool> busy { false };
         std::unique_ptr<Job> job;
         std::atomic<bool> cancelFlag { false };
         juce::StringArray knownSnapshot;   // fileOrIdentifier of already-known types (set on message thread)
+        std::vector<std::pair<juce::String, juce::String>> knownNames;   // name, fileOrIdentifier
         bool scanAll = false;
         juce::AudioPluginFormatManager* formatManager = nullptr;
 

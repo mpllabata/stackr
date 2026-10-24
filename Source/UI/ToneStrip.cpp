@@ -187,11 +187,12 @@ void ToneStrip::loadGuitarRig()
     loading = true;
     showMessage ("Scanning Guitar Rig 7 (safe mode)...", false);
     refresh();
-    probeCandidate (std::make_shared<std::vector<juce::File>> (std::move (candidates)), 0);
+    probeCandidate (std::make_shared<std::vector<juce::File>> (std::move (candidates)), 0, {});
 }
 
 // Probes candidates[index] in a child process; falls through to the next on failure/no effect type.
-void ToneStrip::probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index)
+void ToneStrip::probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index,
+                                const juce::String& lastError)
 {
     auto& chain = audioEngine.getInputPluginChain();
 
@@ -200,7 +201,8 @@ void ToneStrip::probeCandidate (std::shared_ptr<std::vector<juce::File>> candida
         loading = false;
         const bool blocked = chain.getBlacklist().contains ((*candidates)[0].getFullPathName());
         showMessage (blocked ? "Guitar Rig 7 crashed the plugin scanner and was blocked - press Retry to try again"
-                             : "Guitar Rig 7 found, but no usable effect type could be read from it", true);
+                  : lastError.isNotEmpty() ? "Could not scan Guitar Rig 7 (" + lastError + ") - press Load to try again"
+                                           : "Guitar Rig 7 found, but no usable effect type could be read from it", true);
         retryButton.setVisible (blocked);
         resized();
         refresh();
@@ -210,7 +212,7 @@ void ToneStrip::probeCandidate (std::shared_ptr<std::vector<juce::File>> candida
     juce::WeakReference<ToneStrip> weakSelf (this);
     chain.scanFileAsync ((*candidates)[index],
         [weakSelf, candidates, index] (std::shared_ptr<juce::OwnedArray<juce::PluginDescription>> types,
-                                       const juce::String&)
+                                       const juce::String& error)
         {
             auto* self = weakSelf.get();
             if (self == nullptr)
@@ -219,7 +221,7 @@ void ToneStrip::probeCandidate (std::shared_ptr<std::vector<juce::File>> candida
             const auto* description = pickEffect (*types);
             if (description == nullptr)
             {
-                self->probeCandidate (candidates, index + 1);
+                self->probeCandidate (candidates, index + 1, error);
                 return;
             }
 
@@ -388,8 +390,18 @@ void ToneStrip::restoreFromSettings()
 
             self->loading = false;
             self->audioEngine.setToneChainEnabled (loaded > 0 && ! self->bypassed);
-            self->showMessage (loaded > 0 ? juce::String() : juce::String ("Saved plugin not found"),
+            auto& bl = self->audioEngine.getInputPluginChain().getBlacklist();
+            const bool blocked = loaded == 0 && (bl.contains (juce::File (gr7Component).getFullPathName())
+                                                 || bl.contains (juce::File (gr7Vst3).getFullPathName()));
+            self->showMessage (loaded > 0 ? juce::String()
+                               : blocked ? juce::String ("Saved plugin is blocked (it crashed the scanner) - press Retry")
+                                         : juce::String ("Saved plugin not found"),
                                loaded == 0);
+            if (blocked)
+            {
+                self->retryButton.setVisible (true);
+                self->resized();
+            }
             if (loaded == 0)
                 self->bypassed = false;
             self->refresh();

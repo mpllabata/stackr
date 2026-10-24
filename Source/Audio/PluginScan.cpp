@@ -120,7 +120,8 @@ void Blacklist::load()
     if (auto xml = juce::XmlDocument::parse (file))
         if (xml->hasTagName ("BLACKLIST"))
             for (auto* e : xml->getChildWithTagNameIterator ("PLUGIN"))
-                entries.push_back ({ e->getStringAttribute ("path"), e->getStringAttribute ("reason") });
+                entries.push_back ({ e->getStringAttribute ("path"), e->getStringAttribute ("reason"),
+                                     juce::StringArray::fromTokens (e->getStringAttribute ("aliases"), "|", "") });
 }
 
 void Blacklist::save() const
@@ -134,6 +135,7 @@ void Blacklist::save() const
         auto* p = root.createNewChildElement ("PLUGIN");
         p->setAttribute ("path", e.path);
         p->setAttribute ("reason", e.reason);
+        p->setAttribute ("aliases", e.aliases.joinIntoString ("|"));
     }
     file.getParentDirectory().createDirectory();
     root.writeTo (file);
@@ -143,22 +145,24 @@ bool Blacklist::contains (const juce::String& path) const
 {
     std::lock_guard<std::mutex> lock (mutex);
     for (auto& e : entries)
-        if (e.path == path)
+        if (e.path == path || e.aliases.contains (path))
             return true;
     return false;
 }
 
-void Blacklist::add (const juce::String& path, const juce::String& reason)
+void Blacklist::add (const juce::String& path, const juce::String& reason, const juce::StringArray& aliases)
 {
     std::lock_guard<std::mutex> lock (mutex);
     for (auto& e : entries)
         if (e.path == path)
         {
             e.reason = reason;
+            e.aliases.addArray (aliases);
+            e.aliases.removeDuplicates (false);
             save();
             return;
         }
-    entries.push_back ({ path, reason });
+    entries.push_back ({ path, reason, aliases });
     save();
 }
 
@@ -167,7 +171,7 @@ bool Blacklist::remove (const juce::String& path)
     std::lock_guard<std::mutex> lock (mutex);
     const auto before = entries.size();
     entries.erase (std::remove_if (entries.begin(), entries.end(),
-                                   [&] (const Entry& e) { return e.path == path; }),
+                                   [&] (const Entry& e) { return e.path == path || e.aliases.contains (path); }),
                    entries.end());
     if (entries.size() == before)
         return false;
@@ -240,6 +244,7 @@ ScanOutcome ChildScanner::scan (const ScanArgs& argsIn, int timeoutMs, const std
         child.kill();
         tmp.deleteFile();
         outcome.error = outcome.timedOut ? "timed out" : "cancelled";
+        outcome.crashed = outcome.timedOut;
         return outcome;
     }
 
@@ -247,15 +252,22 @@ ScanOutcome ChildScanner::scan (const ScanArgs& argsIn, int timeoutMs, const std
     const auto text = tmp.loadFileAsString();
     tmp.deleteFile();
 
+    // runScanChild codes 3/4/5 (unknown format, not a plugin, write failed) and 255 (_exit(-1) when
+    // exec fails) are ordinary errors, not evidence the plugin crashed. A child killed by a signal
+    // looks like exit 0 with no result (JUCE does not expose the signal).
+    const bool transientCode = exitCode == 3 || exitCode == 4 || exitCode == 5 || exitCode == 255;
+
     if (exitCode != 0)
     {
         outcome.error = "scanner exited with code " + juce::String ((int) exitCode);
+        outcome.crashed = ! transientCode;
         return outcome;
     }
 
     if (! parseResult (text, outcome.types))
     {
-        outcome.error = "scanner produced no valid result";
+        outcome.error = "scanner produced no valid result (crashed?)";
+        outcome.crashed = true;
         return outcome;
     }
 
@@ -291,14 +303,22 @@ void Scanner::scanAllAsync (juce::AudioPluginFormatManager& formats, bool retryB
     if (retryBlacklisted)
         blacklist.clear();
 
+    // The previous run posted its completion as its last act; wait for the thread to really
+    // finish so startThread() below can't no-op (chained scans start from the completion callback).
+    waitForThreadToExit (5000);
+
     job = std::make_unique<Job>();
     job->progress = std::move (progress);
     job->done = std::move (done);
     scanAll = true;
     formatManager = &formats;
     knownSnapshot.clear();
+    knownNames.clear();
     for (auto& t : knownList.getTypes())
+    {
         knownSnapshot.add (t.fileOrIdentifier);
+        knownNames.emplace_back (t.name, t.fileOrIdentifier);
+    }
 
     cancelFlag = false;
     startThread();
@@ -314,10 +334,15 @@ void Scanner::scanFileAsync (juce::AudioPluginFormatManager& formats, const juce
         return;
     }
 
+    waitForThreadToExit (5000);
+
     job = std::make_unique<Job>();
     job->fileDone = std::move (done);
     scanAll = false;
     formatManager = &formats;
+    knownNames.clear();
+    for (auto& t : knownList.getTypes())
+        knownNames.emplace_back (t.name, t.fileOrIdentifier);
     for (auto* f : formats.getFormats())
         if (f->fileMightContainThisPluginType (file.getFullPathName()))
             job->items.emplace_back (f->getName(), file.getFullPathName());
@@ -363,9 +388,19 @@ void Scanner::run()
         {
             if (cancelFlag.load())
                 break;
-            blacklist.add (item.second, outcome.error);
-            ++blacklisted;
             fileError = outcome.error;
+            if (outcome.crashed || outcome.timedOut)
+            {
+                // Aliases: identifiers of known plugins whose name matches this bundle's name
+                // (an AU's fileOrIdentifier is "AudioUnit:..." not the .component path).
+                juce::StringArray aliases;
+                const auto stem = juce::File (item.second).getFileNameWithoutExtension();
+                for (auto& n : knownNames)
+                    if (n.second != item.second && stem.isNotEmpty() && n.first.equalsIgnoreCase (stem))
+                        aliases.add (n.second);
+                blacklist.add (item.second, outcome.error, aliases);
+                ++blacklisted;
+            }
             continue;
         }
 

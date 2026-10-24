@@ -29,7 +29,10 @@ Decisions (conservative / stage-safe):
 - A failed probe blacklists immediately, no automatic retry; the user retries explicitly.
 - Already-known plugins are not re-probed on a scan (a rescan only looks for new ones). Blacklist by path.
 - Zero types with a clean exit is NOT blacklisted (not a plugin of that format).
-- Per-plugin timeout 45 s (GR7 probes in ~8 s cold).
+- Per-plugin timeout 120 s (GR7 probes in ~8 s warm; cold may be slower).
+- Only crash/hang/garbage (signal => exit 0 with no result; JUCE hides the signal) or unexpected exit codes blacklist. Exit 3/4/5 and exec failure (255) are transient: reported, never persisted.
+- Blacklist entries carry aliases (AU identifiers whose name matches the bundle) so `fileOrIdentifier` checks match path-blacklisted AUs.
+- Restore at launch with a blacklisted plugin shows the blocked message + Retry.
 
 Follow-ups: a full "Plugins" UI page listing the blacklist and a scan-all button (API
 `InputPluginChain::scanForPluginsAsync` exists, only ToneStrip's single-file path is wired);

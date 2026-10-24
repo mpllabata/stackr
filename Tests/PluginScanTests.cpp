@@ -96,6 +96,19 @@ void testBlacklist()
     }
     file.deleteFile();
 
+    // Aliases: an AU identifier matches an entry blacklisted by its .component path (and persists).
+    {
+        Blacklist b;
+        b.setFile (file);
+        b.add ("/C/Guitar Rig 7.component", "crashed", { "AudioUnit:Effects/aufx,GR7_,-NI-" });
+        assert (b.contains ("AudioUnit:Effects/aufx,GR7_,-NI-") && b.contains ("/C/Guitar Rig 7.component"));
+        Blacklist again;
+        again.setFile (file);
+        assert (again.contains ("AudioUnit:Effects/aufx,GR7_,-NI-"));
+        assert (again.remove ("AudioUnit:Effects/aufx,GR7_,-NI-") && ! again.contains ("/C/Guitar Rig 7.component"));
+        file.deleteFile();
+    }
+
     Blacklist mem;   // no file => in-memory, no crash
     mem.add ("x", "y");
     assert (mem.contains ("x"));
@@ -130,13 +143,20 @@ void testChildScanner()
 
     // Crash (killed by signal => non-zero).
     ChildScanner crash ([] (const ScanArgs&) { return juce::StringArray { "/bin/sh", "-c", "kill -SEGV $$" }; });
-    assert (! crash.scan ({ "VST3", "/x", {} }, 20000).ok);
+    auto crashed = crash.scan ({ "VST3", "/x", {} }, 20000);
+    assert (! crashed.ok && crashed.crashed);
+
+    // Ordinary errors (exit 4 = not a plugin) are transient: not flagged as crashes.
+    ChildScanner notPlugin ([] (const ScanArgs&) { return juce::StringArray { "/bin/sh", "-c", "exit 4" }; });
+    auto np = notPlugin.scan ({ "VST3", "/x", {} }, 20000);
+    assert (! np.ok && ! np.crashed && ! np.timedOut);
+    assert (! bad.crashed);   // real child, invalid path => exit 4
 
     // Hang -> timeout, child killed.
     ChildScanner hang ([] (const ScanArgs&) { return juce::StringArray { "/bin/sleep", "30" }; });
     const auto t0 = juce::Time::getMillisecondCounter();
     auto to = hang.scan ({ "VST3", "/x", {} }, 300);
-    assert (to.timedOut && ! to.ok);
+    assert (to.timedOut && to.crashed && ! to.ok);
     assert (juce::Time::getMillisecondCounter() - t0 < 5000);
 
     // Missing executable.
@@ -204,6 +224,54 @@ void testScannerBlacklistsFailure()
         scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String& e) { err = e; done = true; });
         pump (done, 20000);
         assert (done && launches == 2 && ! blacklist.contains (fake.getFullPathName()));
+
+        // Transient failure (exit 4): reported, NOT blacklisted.
+        scanner.setCommandBuilder ([&launches] (const ScanArgs&)
+        {
+            ++launches;
+            return juce::StringArray { "/bin/sh", "-c", "exit 4" };
+        });
+        done = false;
+        scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String& e) { err = e; done = true; });
+        pump (done, 20000);
+        assert (done && err.isNotEmpty() && ! blacklist.contains (fake.getFullPathName()));
+
+        // Chained scans: starting the next probe from the completion callback must really run.
+        scanner.setCommandBuilder ([&launches] (const ScanArgs& a)
+        {
+            ++launches;
+            return juce::StringArray { "/bin/sh", "-c", "printf '<STACKR_SCAN/>' > \"$0\"", a.outFile };
+        });
+        const int before = launches;
+        bool second = false, third = false;
+        scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String&)
+        {
+            scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String&)
+            {
+                second = true;
+                scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String&) { third = true; });
+            });
+        });
+        pump (third, 30000);
+        assert (second && third && launches == before + 3);
+    }
+
+    // Crash-blacklisted by file path => the AU-style identifier of the same plugin is blocked too.
+    {
+        Blacklist bl2;
+        juce::KnownPluginList list2;
+        juce::PluginDescription known;
+        known.name = fake.getFileNameWithoutExtension();
+        known.pluginFormatName = "AudioUnit";
+        known.fileOrIdentifier = "AudioUnit:Effects/aufx,fake,Stkr";
+        known.uniqueId = 7;
+        list2.addType (known);
+        Scanner s2 (list2, bl2);
+        s2.setCommandBuilder ([] (const ScanArgs&) { return juce::StringArray { "/bin/sh", "-c", "kill -SEGV $$" }; });
+        bool d2 = false;
+        s2.scanFileAsync (formats, fake, [&] (auto, const juce::String&) { d2 = true; });
+        pump (d2, 20000);
+        assert (d2 && bl2.contains (fake.getFullPathName()) && bl2.contains (known.fileOrIdentifier));
     }
 
     fake.deleteRecursively();

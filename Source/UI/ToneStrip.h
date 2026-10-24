@@ -43,7 +43,8 @@ private:
     class EditorWindow;
 
     void loadGuitarRig();
-    void probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index);
+    void probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index,
+                        const juce::String& lastError);
     void loadProbed (const juce::PluginDescription& probed);
     void retryScan();
     void removePlugin();
