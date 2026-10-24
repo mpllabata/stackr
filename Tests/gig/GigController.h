@@ -56,9 +56,6 @@ public:
     std::function<void (int)> touch = [] (int) {};                  // "a message-thread op changed track t"
     std::function<void()> onNextTone, onPrevTone, onFirstTone;      // tone switching lives in the rig (needs the pump)
     std::function<void (int)> onStepSong;                           // +1 / -1
-    /** Known-issue hook: the call that follows starts/stops/swaps a loop under the playhead with no fade (see
-        docs/testing/virtual-gig.md, "Known issues"). The rig mutes the click detector for the next block(s) and counts what it saw. */
-    std::function<void (const char*)> transition = [] (const char*) {};
     std::function<void (const std::string&)> log = [] (const std::string&) {};   // action trail for failure messages
 
     //==========================================================================
@@ -140,7 +137,6 @@ public:
         }
         else if (state == LoopState::Recording)
         {
-            transition ("loop close (playback joins mid-waveform)");
             if (masterLoopLength == 0)
             {
                 const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
@@ -170,7 +166,6 @@ public:
         }
         else if (state == LoopState::Stopped)
         {
-            transition ("resume (hard start)");
             le.resume();
         }
 
@@ -191,7 +186,6 @@ public:
     {
         log ("clear track " + std::to_string (trackIndex + 1));
         touch (trackIndex);
-        transition ("clear (hard stop)");
         eng.getLoopEngine (trackIndex).clear();
         bool anyTrackHasContent = false;
         for (int t = 0; t < N; ++t)
@@ -213,7 +207,6 @@ public:
         for (int t = 0; t < N; ++t)
         {
             touch (t);
-            transition ("clear (hard stop)");
             eng.getLoopEngine (t).clear();
         }
         ++loopEpochCounter;
@@ -231,7 +224,6 @@ public:
             return;
         touch (activeTrack);
         log ("undo track " + std::to_string (activeTrack + 1));
-        transition ("undo");
         le.undoOverdub();
     }
 
@@ -242,7 +234,6 @@ public:
             return;
         touch (activeTrack);
         log ("redo track " + std::to_string (activeTrack + 1));
-        transition ("redo");
         le.redoOverdub();
     }
 
@@ -257,12 +248,10 @@ public:
             touch (t);
             if (state == LoopState::Playing || state == LoopState::Overdubbing)
             {
-                transition ("stop (hard cut)");
                 le.stop();
             }
             else if (state == LoopState::Stopped && trackMayPlayNow (t))
             {
-                transition ("resume (hard start)");
                 le.resume();
             }
             else if (state == LoopState::Armed)
@@ -376,11 +365,14 @@ public:
         lastTapQueuedGroup[(size_t) trackIndex] = false;
 
 
+        if (revertsFirstTap && eng.getGroups().queued() >= 0
+            && eng.getGroups().queued() == groupsConfig.groupForTrack (trackIndex))
+            eng.getGroups().cancelSwitch();
+
         if (! revertsFirstTap)
         {
             if (live == LoopState::Playing || live == LoopState::Overdubbing)
             {
-                transition ("stop (hard cut)");
                 le.stop();
             }
             return;
@@ -397,7 +389,6 @@ public:
 
         if (plan.revert == PedalDoubleTapPlan::Revert::CancelOverdub && live == LoopState::Overdubbing)
         {
-            transition ("revert overdub (hard swap)");
             le.cancelOverdub();
             live = le.getState();
         }
@@ -405,7 +396,6 @@ public:
         if (plan.stopAfter && (live == LoopState::Playing || live == LoopState::Overdubbing
                                || live == LoopState::Stopped))
         {
-            transition ("stop (hard cut)");
             le.stop();
         }
     }
@@ -419,7 +409,6 @@ public:
             if (s == LoopState::Playing || s == LoopState::Overdubbing)
             {
                 touch (t);
-                transition ("stop (hard cut)");
                 le.stop();
             }
         }
@@ -433,7 +422,6 @@ public:
             if (le.getState() == LoopState::Stopped && trackMayPlayNow (t))
             {
                 touch (t);
-                transition ("resume (hard start)");
                 le.resume();
             }
         }

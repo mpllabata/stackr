@@ -753,6 +753,15 @@ void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture, int bu
     }
     lastTapQueuedGroup[(size_t) trackIndex] = false;
 
+    // The first tap may have queued a group change together with a record start (Empty track in another set group):
+    // the revert takes that back too.
+    if (revertsFirstTap)
+    {
+        auto& groupCtl = audioEngine.getGroups();
+        if (groupCtl.queued() >= 0 && groupCtl.queued() == groupsConfig.groupForTrack (trackIndex))
+            groupCtl.cancelSwitch();
+    }
+
     if (! revertsFirstTap)
     {
         if (live == LoopState::Playing || live == LoopState::Overdubbing)
