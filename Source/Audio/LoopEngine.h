@@ -142,6 +142,7 @@ public:
     //==========================================================================
     // Read-only accessors for UI (message thread)
     LoopState getState() const;
+    const TrackState& getTrackState() const noexcept { return trackState; }
     const juce::AudioBuffer<float>& getLoopBuffer() const { return loopBuf; }
     int64_t getLoopLengthSamples() const { return loopLengthSamples; }
     double getCurrentSampleRate() const { return currentSampleRate; }

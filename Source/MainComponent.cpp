@@ -203,14 +203,12 @@ MainComponent::MainComponent()
 
     undoButton.onClick = [this]()
     {
-        audioEngine.getLoopEngine (activeTrack).undoOverdub();
-        rebuildLayerThumbnails (activeTrack);
+        undoActiveTrack();
     };
 
     redoButton.onClick = [this]()
     {
-        audioEngine.getLoopEngine (activeTrack).redoOverdub();
-        rebuildLayerThumbnails (activeTrack);
+        redoActiveTrack();
     };
 
     stopButton.onClick = [this]()
@@ -276,6 +274,7 @@ MainComponent::MainComponent()
     setupSongs();
 
     // Poll audio state at 60 fps for smooth UI updates
+    lastPrepareEpoch = audioEngine.getAudioState().prepareEpoch.load (std::memory_order_relaxed);
     startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
@@ -355,6 +354,18 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         }
         else if (tempoState.mode == tempo::Mode::SetTempo && tempoState.countInBars > 0)
         {
+            // One count-in at a time: a second request would overwrite countInTrack and leave the
+            // first track Armed with holdArm set forever.
+            for (int t = 0; t < NUM_TRACKS; ++t)
+            {
+                const auto other = audioEngine.getLoopEngine (t).getState();
+                if (other == LoopState::Armed || other == LoopState::Recording)
+                {
+                    showNotice ("Finish the current count-in / recording first");
+                    return;
+                }
+            }
+
             // Count-in: arm-and-hold, then tell the audio thread. It plays the click for N bars and
             // starts the recording on the downbeat, sample-accurately (see TempoControl.h).
             publishTempoShape();
@@ -478,16 +489,14 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
     if (key.getModifiers().isCommandDown() && key.getModifiers().isShiftDown()
         && key.getKeyCode() == 'Z')
     {
-        audioEngine.getLoopEngine (activeTrack).redoOverdub();
-        rebuildLayerThumbnails (activeTrack);
+        redoActiveTrack();
         return true;
     }
 
     // Cmd+Z = undo on active track
     if (key.getModifiers().isCommandDown() && key.getKeyCode() == 'Z')
     {
-        audioEngine.getLoopEngine (activeTrack).undoOverdub();
-        rebuildLayerThumbnails (activeTrack);
+        undoActiveTrack();
         return true;
     }
 
@@ -631,13 +640,11 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             break;
 
         case PedalActionId::Undo:
-            audioEngine.getLoopEngine (activeTrack).undoOverdub();
-            rebuildLayerThumbnails (activeTrack);
+            undoActiveTrack();
             break;
 
         case PedalActionId::Redo:
-            audioEngine.getLoopEngine (activeTrack).redoOverdub();
-            rebuildLayerThumbnails (activeTrack);
+            redoActiveTrack();
             break;
 
         case PedalActionId::StopAll:
@@ -774,6 +781,26 @@ void MainComponent::applyPedalLayout (const PedalLayout& layout)
 }
 
 //==============================================================================
+// Undo/redo of the active track's last overdub. LoopEngine ignores calls without history or in an
+// unsuitable state (Empty/Armed/Recording); guard here too so we only rebuild thumbnails on a real change.
+void MainComponent::undoActiveTrack()
+{
+    auto& le = audioEngine.getLoopEngine (activeTrack);
+    if (! le.getTrackState().undoAvailable.load (std::memory_order_relaxed))
+        return;
+    le.undoOverdub();
+    rebuildLayerThumbnails (activeTrack);
+}
+
+void MainComponent::redoActiveTrack()
+{
+    auto& le = audioEngine.getLoopEngine (activeTrack);
+    if (! le.getTrackState().redoAvailable.load (std::memory_order_relaxed))
+        return;
+    le.redoOverdub();
+    rebuildLayerThumbnails (activeTrack);
+}
+
 void MainComponent::clearAllTracks()
 {
     for (int t = 0; t < NUM_TRACKS; ++t)
@@ -1106,12 +1133,21 @@ void MainComponent::timerCallback()
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
     auto& audioState = audioEngine.getAudioState();
 
-    if (audioState.sampleRateChanged.exchange (false, std::memory_order_relaxed))
+    // prepareAudio() resets every LoopEngine and the master clock on ANY device (re)start, so the UI
+    // mirror (master length, tempo lock, sections, thumbnails) must reset with it.
+    const auto epoch = audioState.prepareEpoch.load (std::memory_order_relaxed);
+    const bool restarted = epoch != lastPrepareEpoch;
+    lastPrepareEpoch = epoch;
+    const bool rateChanged = audioState.sampleRateChanged.exchange (false, std::memory_order_relaxed);
+
+    if (rateChanged || restarted)
     {
+        const bool hadLoops = masterLoopLength > 0 || tempoLocked();
         clearAllTracks();
-        sampleRateNoticeLabel.setText ("Sample rate changed - loops cleared",
-                                       juce::dontSendNotification);
-        sampleRateNoticeEndMs = nowMs + 3000.0;
+        if (rateChanged)
+            showNotice ("Sample rate changed - loops cleared");
+        else if (hadLoops)
+            showNotice ("Audio device restarted - loops cleared");
     }
 
     sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
@@ -1725,7 +1761,7 @@ void MainComponent::applySections (const juce::var& v)
         else
             showNotice ("The song's section layout is invalid - using the default");
     }
-    applySectionLayout (layout, true);
+    applySectionLayout (layout, false);   // per-song layout: must not overwrite the global setting
 }
 
 void MainComponent::applyPedal (const juce::var&)

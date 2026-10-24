@@ -658,6 +658,7 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     masterLength.store (0, std::memory_order_relaxed);
 
     lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);
+    audioState.prepareEpoch.fetch_add (1, std::memory_order_release);
 }
 
 //==============================================================================

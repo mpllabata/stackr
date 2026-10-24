@@ -102,6 +102,13 @@ private:
     void setBypassed (bool shouldBypass);
     void restoreFromSettings();
     void saveToSettings();
+    /** Debounced (2 s idle) saveToSettings(); the tone-apply path uses this so it never blocks the message thread. */
+    void scheduleSave();
+    struct SaveTimer final : juce::Timer
+    {
+        ToneStrip* owner = nullptr;
+        void timerCallback() override { stopTimer(); if (owner != nullptr) owner->saveToSettings(); }
+    } saveTimer;
     void refresh();
     void showMessage (const juce::String& text, bool isError);
 

@@ -805,6 +805,57 @@ int main()
         }
     }
 
+    // ---- undo/redo guards: no history / wrong state = no-op, never starts playback ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+
+        engine.undoOverdub();                       // Empty
+        engine.redoOverdub();
+        assert (engine.getState() == LoopState::Empty);
+
+        engine.startRecording();
+        std::vector<float> base = { 5.0f, 6.0f, 7.0f, 8.0f };
+        StereoOutput recOut (4);
+        engine.processBlock (base.data(), recOut.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        engine.undoOverdub();                       // Recording
+        engine.redoOverdub();
+        assert (engine.getState() == LoopState::Recording);
+        engine.stopRecordingAndPlay();
+
+        engine.redoOverdub();                       // Playing, no redo history: loop untouched
+        engine.undoOverdub();                       // Playing, no undo history
+        assert (engine.getState() == LoopState::Playing);
+        for (int i = 0; i < 4; ++i)
+            assert (nearlyEqual (engine.getLoopBuffer().getSample (0, i), base[(size_t) i]));
+
+        engine.startOverdub();
+        settleOverdubRamp (engine);
+        std::vector<float> od = { 1.0f, 1.0f, 1.0f, 1.0f };
+        StereoOutput odOut (4);
+        engine.processBlock (od.data(), odOut.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        engine.stopOverdub();
+        engine.stop();
+        assert (engine.getState() == LoopState::Stopped);
+        engine.undoOverdub();                       // Stopped: restores but stays Stopped
+        assert (engine.getState() == LoopState::Stopped);
+        assert (nearlyEqual (engine.getLoopBuffer().getSample (0, 0), 5.0f));
+        engine.redoOverdub();
+        assert (engine.getState() == LoopState::Stopped);
+        assert (nearlyEqual (engine.getLoopBuffer().getSample (0, 0), 6.0f));
+    }
+
+    // ---- clear() resets alignOnResume ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        state.alignOnResume.store (true);
+        engine.clear();
+        assert (! state.alignOnResume.load());
+    }
+
     std::printf ("LoopEngineTests: all checks passed\n");
     return 0;
 }

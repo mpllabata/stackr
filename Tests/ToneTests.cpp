@@ -197,6 +197,8 @@ struct FakeBackend : ToneSwitchBackend
         else        done (true, 25.0);
     }
     double msToMasterBoundary() const override { return boundaryMs; }
+    bool recording = false;
+    bool recordingActive() const override { return recording; }
 };
 
 struct SwitcherFixture
@@ -671,6 +673,19 @@ void testToneDeletionFollowsWithSwitch()
     f.sw.requestCurrent();                         // empty list: nothing to apply, not stuck
     assert (! f.sw.isBusy() && ! f.sw.hasPending());
 }
+
+void testSwitcherDefersWhileRecording()
+{
+    SwitcherFixture f;
+    f.backend.recording = true;
+    f.sw.next();
+    assert (f.backend.applied.empty() && f.sw.hasPending() && f.sw.isDeferred());
+    f.sw.tick();
+    assert (f.backend.applied.empty());            // still held
+    f.backend.recording = false;
+    f.sw.tick();
+    assert (f.backend.applied == std::vector<juce::String> { "Two" } && ! f.sw.isDeferred() && ! f.sw.hasPending());
+}
 } // namespace
 
 int main()
@@ -698,6 +713,7 @@ int main()
     testSwitcherWatchdogUnblocks();
     testSwitcherQuantizeMissedBoundaryFiresAfterWrap();
     testToneDeletionFollowsWithSwitch();
+    testSwitcherDefersWhileRecording();
 
     std::printf ("ToneTests: all passed\n");
     return 0;

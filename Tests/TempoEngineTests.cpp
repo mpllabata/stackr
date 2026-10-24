@@ -185,11 +185,23 @@ void firstLoopScenario (int64_t recordLength, int64_t expectedBars)
     }
     assert ((int64_t) r.onsets.size() >= 3 * len / 24000 - 1);
 }
+
+// Any device restart (prepareAudio) must bump prepareEpoch so the UI resets its mirror of the cleared loops.
+void prepareEpochScenario()
+{
+    Rig r;
+    auto& st = sharedEngine().getAudioState();
+    const auto before = st.prepareEpoch.load();
+    sharedEngine().prepareForTesting (SR, 256);   // same rate, new buffer size
+    assert (st.prepareEpoch.load() != before);
+    assert (sharedEngine().getMasterSamplesToBoundary() < 0);
+}
 } // namespace
 
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
+    prepareEpochScenario();
     // Count-in: a block size that divides the bar, one that does not, and a tiny one.
     countInScenario (480, false);
     countInScenario (512, true);

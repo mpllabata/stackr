@@ -910,6 +910,7 @@ void LoopEngine::clear()
     syncedRecording   = false;
     trackState.holdArm.store (false, std::memory_order_relaxed);
     trackState.alignToRecorded.store (false, std::memory_order_relaxed);
+    trackState.alignOnResume.store   (false, std::memory_order_relaxed);
 
     // Signal audio thread to reset position
     trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
@@ -930,11 +931,19 @@ void LoopEngine::undoOverdub()
 {
     // Leave Overdubbing (and drop its punch-out ramp) BEFORE taking the lock, as
     // in cancelOverdub, so the audio thread cannot write into the restored loop.
-    const bool wasOverdubbing = getState() == LoopState::Overdubbing;
-    trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                std::memory_order_release);
+    const auto st = getState();
+    if (! trackState.undoAvailable.load (std::memory_order_relaxed) || loopLengthSamples <= 0
+        || (st != LoopState::Playing && st != LoopState::Overdubbing && st != LoopState::Stopped))
+        return;                                  // nothing to undo / state can't take it
+
+    const bool wasOverdubbing = st == LoopState::Overdubbing;
     if (wasOverdubbing)
+    {
+        trackState.loopState.store (static_cast<int> (LoopState::Playing),
+                                    std::memory_order_release);
         trackState.discardOverdubRamp.store (true, std::memory_order_release);
+    }
+    // Playing stays Playing, Stopped stays Stopped (undo never starts playback).
 
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
@@ -957,6 +966,11 @@ void LoopEngine::undoOverdub()
 
 void LoopEngine::redoOverdub()
 {
+    const auto st = getState();
+    if (! trackState.redoAvailable.load (std::memory_order_relaxed) || loopLengthSamples <= 0
+        || (st != LoopState::Playing && st != LoopState::Stopped))
+        return;                                  // no redo history / state can't take it
+
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
         // Restore post-overdub state from redoBuf
@@ -968,9 +982,7 @@ void LoopEngine::redoOverdub()
 
     trackState.undoAvailable.store (true,  std::memory_order_relaxed);
     trackState.redoAvailable.store (false, std::memory_order_relaxed);
-
-    trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                std::memory_order_release);
+    // State unchanged: redo never starts playback.
 }
 
 //==============================================================================
