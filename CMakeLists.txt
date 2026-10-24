@@ -94,6 +94,11 @@ target_include_directories(LoopEngineTests PRIVATE Source/Audio)
 target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
 
+add_executable(RcSyncTests Tests/RcSyncTests.cpp)
+target_compile_options(RcSyncTests PRIVATE -UNDEBUG)
+target_compile_features(RcSyncTests PRIVATE cxx_std_17)
+add_test(NAME RcSyncTests COMMAND RcSyncTests)
+
 add_executable(MidiPedalTests
     Tests/MidiPedalTests.cpp
     Source/Midi/PedalGestureRecognizer.cpp

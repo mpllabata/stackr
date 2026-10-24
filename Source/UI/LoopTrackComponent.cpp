@@ -17,7 +17,7 @@ void LoopTrackComponent::updateState (LoopState state, float playbackFraction,
     progressFraction = playbackFraction;
 
     // Advance pulse animation during recording
-    if (currentState == LoopState::Recording)
+    if (currentState == LoopState::Recording || currentState == LoopState::Armed)
     {
         if (lastPulseUpdateMs <= 0.0)
             lastPulseUpdateMs = nowMs;
@@ -153,7 +153,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
     g.drawRect (bounds, 2);
 
     // 3. Layered waveform area (~70% of height, centered)
-    const bool shouldDrawWaveform = (currentState != LoopState::Recording)
+    const bool shouldDrawWaveform = (currentState != LoopState::Recording && currentState != LoopState::Armed)
                                     && !layerThumbnails.empty();
     if (shouldDrawWaveform)
     {
@@ -198,7 +198,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
     }
 
     // 5. Recording pulse overlay
-    if (currentState == LoopState::Recording)
+    if (currentState == LoopState::Recording || currentState == LoopState::Armed)
     {
         g.setColour (getStateColour().withAlpha (pulseAlpha));
         g.fillRect (bounds);
@@ -220,6 +220,7 @@ void LoopTrackComponent::paint (juce::Graphics& g)
             case LoopState::Playing:     stateText = "PLAYING";    break;
             case LoopState::Overdubbing: stateText = "OVERDUB";    break;
             case LoopState::Stopped:     stateText = "STOPPED";    break;
+            case LoopState::Armed:       stateText = "WAITING";    break;
             case LoopState::Empty:
             default:                     stateText = "";           break;
         }

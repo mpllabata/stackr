@@ -213,10 +213,22 @@ void MainComponent::handleMainButtonTap (int trackIndex)
 
     if (state == LoopState::Empty)
     {
-        // Always free-length recording -- quantization happens on stop
-        le.startRecording();
+        // Free-length recording; quantization happens on stop. With a master loop the start is
+        // queued for the next master boundary (Boss RC style, sample-accurate in the audio thread).
+        if (masterLoopLength > 0)
+            le.armRecordingAtBoundary();
+        else
+            le.startRecording();
         trackRows[trackIndex]->startThumbnailRecording (
             audioEngine.getAudioState().currentSampleRate.load());
+        lastThumbnailFeedPos[trackIndex] = 0;
+    }
+    else if (state == LoopState::Armed)
+    {
+        // A second press cancels the queued start. If the audio thread won the race and is
+        // already recording, treat the press as the stop it now is.
+        if (! le.cancelArm())
+            handleMainButtonTap (trackIndex);
         lastThumbnailFeedPos[trackIndex] = 0;
     }
     else if (state == LoopState::Recording)
@@ -226,6 +238,7 @@ void MainComponent::handleMainButtonTap (int trackIndex)
             // First track defines master loop length
             le.stopRecordingAndPlay();
             masterLoopLength = le.getLoopLengthSamples();
+            audioEngine.setMasterLength (masterLoopLength, trackIndex);
         }
         else
         {
@@ -334,6 +347,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
                 le.stop();
             else if (state == LoopState::Stopped)
                 le.resume();
+            else if (state == LoopState::Armed)
+                le.cancelArm();
         }
         return true;
     }
@@ -382,7 +397,10 @@ void MainComponent::clearTrack (int trackIndex)
         if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
             anyTrackHasContent = true;
     if (!anyTrackHasContent)
+    {
         masterLoopLength = 0;
+        audioEngine.setMasterLength (0, 0);
+    }
 
     updateTrackVisibility();
 }
@@ -426,7 +444,8 @@ void MainComponent::onPedalDoubleTap (int trackIndex)
     const auto plan = PedalDoubleTapPlan::forStateBeforeFirstTap (stateBeforeLastPedalTap[(size_t) trackIndex]);
     auto live = le.getState();
 
-    if (plan.revert == PedalDoubleTapPlan::Revert::CancelRecording && live == LoopState::Recording)
+    if (plan.revert == PedalDoubleTapPlan::Revert::CancelRecording
+        && (live == LoopState::Recording || live == LoopState::Armed))
     {
         clearTrack (trackIndex);   // back to Empty (also resets master length if nothing else has content)
         return;
@@ -454,6 +473,7 @@ void MainComponent::clearAllTracks()
         lastThumbnailFeedPos[t] = 0;
     }
     masterLoopLength = 0;
+    audioEngine.setMasterLength (0, 0);
     updateTrackVisibility();
 }
 
@@ -563,6 +583,7 @@ void MainComponent::timerCallback()
     redoButton .setEnabled (activeTs.redoAvailable.load (std::memory_order_relaxed));
     clearButton.setEnabled (activeState != LoopState::Empty);
     stopButton .setEnabled (activeState == LoopState::Playing
+                            || activeState == LoopState::Armed
                             || activeState == LoopState::Overdubbing
                             || activeState == LoopState::Stopped);
 

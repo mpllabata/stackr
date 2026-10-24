@@ -53,6 +53,15 @@ struct TrackState
     // few ms of live input into the buffer that was just restored.
     std::atomic<bool> discardOverdubRamp { false };
 
+    // Message thread -> audio thread (RC sync, see RcSync.h).
+    // armSerial bumps on every queued record start so the audio thread resolves it exactly once.
+    std::atomic<int>  armSerial { 0 };
+    // Set when a synced (queued-start) recording closes: audio thread sets the playhead to
+    // recordedSamples % loopLength instead of 0, keeping the loop on the master timeline.
+    std::atomic<bool> alignAfterRecord { false };
+    // Set by resume(): audio thread rejoins the master timeline (clock % loopLength).
+    std::atomic<bool> alignOnResume { false };
+
     // Layer count for UI (written by message thread; read by UI)
     std::atomic<int> layerCount { 0 };
 

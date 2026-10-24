@@ -234,6 +234,39 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         }
     }
 
+    // RC sync master timeline: resync the clock to the master track's playhead when the master
+    // length changes, park it at 0 while nothing is playing, and hand a snapshot to each track.
+    const int64_t masterLen = masterLength.load (std::memory_order_acquire);
+    if (masterLen != rtMasterLength)
+    {
+        rtMasterLength = masterLen;
+        const int mt = juce::jlimit (0, NUM_TRACKS - 1, masterTrack.load (std::memory_order_relaxed));
+        rtClock = masterLen > 0 ? trackStates[mt].playbackPos.load (std::memory_order_relaxed) : 0;
+    }
+
+    const auto timelineRunning = [this]
+    {
+        for (int t = 0; t < NUM_TRACKS; ++t)
+        {
+            const auto st = static_cast<LoopState> (trackStates[t].loopState.load (std::memory_order_acquire));
+            if (st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+                return true;
+        }
+        return false;
+    };
+
+    MasterTimeline timeline;
+    timeline.masterLength = masterLen;
+    timeline.running = masterLen > 0 && timelineRunning();
+    if (! timeline.running)
+        rtClock = 0;
+    timeline.clock = rtClock;
+    if (masterLen > 0)
+        timeline.compensationSamples = rcsync::compensationSamples (
+            audioState.measuredLatencySamples.load (std::memory_order_relaxed),
+            audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
+            audioState.currentSampleRate.load (std::memory_order_relaxed));
+
     // Main mixing loop: iterate all 4 tracks
     // Monitoring is heard exactly once (not 4x): the first contributing track
     // gets the real monitorGain; all others get 0.0f.
@@ -257,8 +290,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
             monitorDone = true;
 
         loopEngines[t]->processBlock (loopInput, outBufs, numOutputChannels,
-                                      numSamples, inputGainValue, vol, thisMonitorGain);
+                                      numSamples, inputGainValue, vol, thisMonitorGain, timeline);
     }
+
+    // Advance the master clock by this block (evaluated after the tracks ran, so a
+    // recording that just started from an idle timeline counts).
+    if (masterLen > 0 && timelineRunning())
+        rtClock += numSamples;
+    else
+        rtClock = 0;
 
     // If NO track contributed (all muted, no solo), add input monitoring manually
     // so the player always hears themselves.
