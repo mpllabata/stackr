@@ -19,6 +19,7 @@
 #include "UI/PedalSetupPanel.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
+#include "Session/SessionController.h"
 #include "Midi/MidiPedalController.h"
 #include "Midi/PedalLayout.h"
 #include "Midi/PedalDoubleTapPlan.h"
@@ -40,7 +41,8 @@
 class MainComponent final : public juce::Component,
                             public juce::Timer,
                             public juce::KeyListener,
-                            public MidiPedalController::Listener
+                            public MidiPedalController::Listener,
+                            public juce::MenuBarModel
 {
 public:
     //==========================================================================
@@ -57,6 +59,14 @@ public:
     // Expose Component's overloads to avoid [-Woverloaded-virtual] warnings
     using juce::Component::keyPressed;
     using juce::Component::keyStateChanged;
+
+    /** Quit gate used by the application (asks about unsaved session changes, async). */
+    void requestQuit();
+
+    // juce::MenuBarModel -- File menu (New / Open / Save / Save As), also used by the FILE button
+    juce::StringArray getMenuBarNames() override;
+    juce::PopupMenu getMenuForIndex (int menuIndex, const juce::String& menuName) override;
+    void menuItemSelected (int menuItemID, int topLevelMenuIndex) override;
 
     // juce::KeyListener -- handles number keys 1-4, spacebar, Delete/Backspace,
     // Cmd+Z, Cmd+Shift+Z, and Cmd+Shift+Backspace (clear all)
@@ -91,6 +101,14 @@ private:
     void switchToNextSection();
     void showNotice (const juce::String& text);
     int  defaultCurrentSection() const;
+
+    //==========================================================================
+    // Sessions (M6; docs/superpowers/specs/2026-10-24-sessions-design.md)
+    void setupSessions();
+    void applyLoadedSession (const session::SessionModel& model, const std::array<bool, AudioEngine::NUM_TRACKS>& installed);
+    void resetMixer();
+    void updateWindowTitle();
+    void showFileMenu();
 
     //==========================================================================
     // MidiPedalController::Listener
@@ -182,6 +200,9 @@ private:
         (multiplied by their trackMultiplier). */
     int64_t masterLoopLength = 0;
 
+    /** Track that defined the master loop (for the engine clock and session save). */
+    int masterTrackIndex = 0;
+
     /** Per-track length multiplier (1, 2, or 4). */
     int trackMultiplier[NUM_TRACKS] = { 1, 1, 1, 1 };
 
@@ -205,6 +226,12 @@ private:
     std::unique_ptr<MidiPedalController> midiPedalController;
     std::unique_ptr<PedalSetupWindow> pedalSetupWindow;
     juce::TextButton pedalSetupButton { "PEDAL" };
+
+    // Session save/load (M6)
+    std::unique_ptr<SessionController> sessionController;
+    juce::TextButton fileButton { "FILE" };
+    int sessionTickCounter = 0;
+    juce::String lastWindowTitle;
     // State of each track BEFORE its last pedal Tap (act-on-press): lets a
     // following DoubleTap revert that tap. See PedalDoubleTapPlan.
     std::array<LoopState, NUM_TRACKS> stateBeforeLastPedalTap {};

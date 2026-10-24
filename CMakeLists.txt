@@ -36,6 +36,9 @@ target_sources(MiggyLoops PRIVATE
     Source/Audio/AudioEngine.cpp
     Source/Audio/Sections.cpp
     Source/Audio/LoopEngine.cpp
+    Source/Session/SessionModel.cpp
+    Source/Session/SessionIO.cpp
+    Source/Session/SessionController.cpp
     Source/Midi/PedalGestureRecognizer.cpp
     Source/Midi/PedalMidiParser.cpp
     Source/Midi/PedalLayout.cpp
@@ -181,3 +184,24 @@ if(APPLE)
     target_link_libraries(PluginScanTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME PluginScanTests COMMAND PluginScanTests)
+
+add_executable(SessionTests
+    Tests/SessionTests.cpp
+    Source/Session/SessionModel.cpp
+    Source/Session/SessionIO.cpp
+)
+target_compile_options(SessionTests PRIVATE -UNDEBUG)
+target_include_directories(SessionTests PRIVATE Source/Session)
+target_link_libraries(SessionTests PRIVATE juce::juce_audio_basics juce::juce_audio_formats juce::juce_core)
+add_test(NAME SessionTests COMMAND SessionTests)
+
+add_executable(SessionEngineTests
+    Tests/SessionEngineTests.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Session/SessionModel.cpp
+    Source/Session/SessionIO.cpp
+)
+target_compile_options(SessionEngineTests PRIVATE -UNDEBUG)
+target_include_directories(SessionEngineTests PRIVATE Source/Audio Source/Session)
+target_link_libraries(SessionEngineTests PRIVATE juce::juce_audio_basics juce::juce_audio_formats juce::juce_core)
+add_test(NAME SessionEngineTests COMMAND SessionEngineTests)

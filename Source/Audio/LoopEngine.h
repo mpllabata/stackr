@@ -100,6 +100,27 @@ public:
     void sectionResume (int fadeSamples) noexcept;
     /** Armed -> Empty (CAS only; leaves the message-thread-owned bookkeeping alone). */
     void sectionCancelArm() noexcept;
+    //==========================================================================
+    // Session save/load (M6) -- MESSAGE THREAD ONLY. See docs/superpowers/specs/2026-10-24-sessions-design.md.
+    struct SaveSnapshot
+    {
+        std::vector<float> loop;      ///< loopBuf[0, length)
+        std::vector<float> undo;      ///< undoBuf[0, length) when undo is available, else empty
+        int64_t phaseOrigin = 0;      ///< RC-sync origin reduced modulo length
+    };
+    /** Copies the loop (and undo layer) for saving. Buffers are copied under bufferSwapLock like
+        undo/redo (the audio thread only tryLocks: it keeps playing, never blocks). Returns false if
+        the track is Recording (loop not final); an Empty/Armed track yields an empty snapshot. */
+    bool captureForSave (SaveSnapshot& out);
+    /** Installs a loaded loop into an EMPTY track and leaves it Stopped at position 0 (resume rejoins
+        the master timeline). `undo` may be null. Returns false (track untouched) if the track is not
+        Empty, the length is 0 or exceeds the buffer. */
+    bool installLoop (const float* loop, int64_t length, const float* undo, int64_t phaseOriginIn);
+    /** Bumped on every message-thread change of the recorded content (record/overdub close,
+        undo, redo, clear, install). Used for the "unsaved changes" signature. */
+    uint32_t getContentRevision() const noexcept { return contentRevision; }
+    int64_t getBufferCapacity() const noexcept { return (int64_t) loopBuf.getNumSamples(); }
+
     /** Message thread: refresh the overdub layer thumbnail after TrackState::overdubEndedByAudio. */
     void refreshOverdubSnapshot() { captureOverdubLayerSnapshot(); }
 
@@ -206,9 +227,11 @@ private:
     int64_t historyValid = 0;
     int     lastArmSerial = 0;
     int64_t armedBoundary = 0;     // nominal master boundary clock the pending start refers to
-    int64_t phaseOrigin   = 0;     // loop index i plays at clock == phaseOrigin + i (mod length); 0 = free/master
+    std::atomic<int64_t> phaseOrigin { 0 }; // (relaxed atomic: read by the message thread for session save)
+    // loop index i plays at clock == phaseOrigin + i (mod length); 0 = free/master
     bool    syncedPhase   = false; // audio-thread view of 'this recording began via arm'
     int64_t armedStartIn  = 0;     // samples from current block start until recording begins
+    uint32_t contentRevision = 0;    // message thread (see getContentRevision)
     bool    syncedRecording = false; // message thread: current/last recording began via arm
 
     // Section fade (audio thread only): playback gain ramps towards sectionTarget by sectionStep per sample.
