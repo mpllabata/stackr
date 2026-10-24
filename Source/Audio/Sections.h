@@ -250,6 +250,32 @@ inline int64_t planSwitchOffset (const MasterTimeline& tl, int64_t grace) noexce
     return rcsync::samplesToNextBoundary (tl.clock, tl.masterLength);
 }
 
+/** Max output channels for which a block may be split around a switch. */
+constexpr int MAX_SPLIT_CHANNELS = 32;
+
+/** Runs one audio block with a due switch. run(offset, count) mixes a sub-range; exec() applies the switch.
+    switchAt == 0 (or too many channels to offset pointers safely): exec first, then one full run.
+    Otherwise: run [0,switchAt), exec, run [switchAt,n). target < 0: plain single run. */
+template <class Run, class Exec>
+void runBlockWithSwitch (int numSamples, int numOutputChannels, int target, int64_t switchAt, Run&& run, Exec&& exec)
+{
+    if (target < 0)
+    {
+        run (0, numSamples);
+        return;
+    }
+    if (switchAt <= 0 || switchAt >= numSamples || numOutputChannels > MAX_SPLIT_CHANNELS)
+    {
+        exec();
+        run (0, numSamples);
+        return;
+    }
+    const int k = static_cast<int> (switchAt);
+    run (0, k);
+    exec();
+    run (k, numSamples - k);
+}
+
 inline int fadeSamples (int tailMs, double sampleRate) noexcept
 {
     return std::max (1, (int) (sampleRate * (double) tailMs / 1000.0));

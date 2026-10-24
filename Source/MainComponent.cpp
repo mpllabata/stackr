@@ -691,25 +691,30 @@ int MainComponent::defaultCurrentSection() const
 
 void MainComponent::applySectionLayout (const sections::SectionLayout& l, bool persist)
 {
-    sectionLayout = l;
+    const auto old = sectionLayout;
     auto& ctl = audioEngine.getSections();
+    const int oldCur = ctl.current();
+    ctl.cancelSwitch();          // drop any queued switch BEFORE the new layout is visible (indices change)
+    sectionLayout = l;
     ctl.publish (l);
 
-    // Which switching section sounds now: whichever one has playing tracks, else keep/pick one.
-    int cur = ctl.current();
-    for (int t = 0; t < NUM_TRACKS; ++t)
-    {
-        const auto st = audioEngine.getLoopEngine (t).getState();
-        if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
-            && l.isSwitching (l.sectionForTrack (t)))
-        {
-            cur = l.sectionForTrack (t);
-            break;
-        }
-    }
+    // Keep "current" on the same TRACKS: remap through the old layout. Only fall back to
+    // playing-state / first switching section if that does not give a switching section.
+    int cur = l.sectionForTrack (old.firstTrack (oldCur));
     if (! l.isSwitching (cur))
-        cur = defaultCurrentSection();
-    ctl.setCurrent (cur);   // an edit also cancels any queued switch
+    {
+        cur = -1;
+        for (int t = 0; t < NUM_TRACKS && cur < 0; ++t)
+        {
+            const auto st = audioEngine.getLoopEngine (t).getState();
+            if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+                && l.isSwitching (l.sectionForTrack (t)))
+                cur = l.sectionForTrack (t);
+        }
+        if (cur < 0)
+            cur = defaultCurrentSection();
+    }
+    ctl.setCurrent (cur);
 
     if (persist)
         if (auto* settings = audioEngine.getUserSettings())

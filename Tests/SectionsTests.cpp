@@ -245,6 +245,52 @@ int main()
         assert (nextSwitchingSection (l, 0) == 1 && nextSwitchingSection (l, 1) == 0);
     }
 
+    // ---- Block split (runBlockWithSwitch) ----
+    {
+        std::vector<std::pair<int,int>> calls; int execAfter = -1;
+        auto run = [&] (int o, int c) { calls.push_back ({ o, c }); };
+        auto exec = [&] { execAfter = (int) calls.size(); };
+
+        runBlockWithSwitch (128, 2, 1, 50, run, exec);
+        assert (calls.size() == 2 && calls[0] == std::make_pair (0, 50) && calls[1] == std::make_pair (50, 78) && execAfter == 1);
+
+        calls.clear(); execAfter = -1;
+        runBlockWithSwitch (128, 2, 1, 0, run, exec);              // boundary at the block start
+        assert (calls.size() == 1 && calls[0] == std::make_pair (0, 128) && execAfter == 0);
+
+        calls.clear(); execAfter = -1;
+        runBlockWithSwitch (128, 40, 1, 50, run, exec);            // >32 channels: no split, exec first
+        assert (calls.size() == 1 && execAfter == 0);
+
+        calls.clear(); execAfter = -1;
+        runBlockWithSwitch (128, 2, -1, 0, run, exec);             // nothing due
+        assert (calls.size() == 1 && execAfter == -1);
+
+        // Real engines across a split: outgoing Armed track cancelled at the boundary;
+        // an Armed record start in the target lands exactly on the boundary sample.
+        TrackState sa, sb, sc;
+        LoopEngine a (sa), b (sb), c (sc);
+        for (auto* e : { &a, &b, &c }) e->prepare (48000.0, 512);
+        recordConstantLoop (a, 1000, 0.5f);
+        b.armRecordingAtBoundary();
+        c.armRecordingAtBoundary();
+        LoopEngine* eng[3] = { &a, &b, &c };
+        std::vector<float> in (128, 0.0f);
+        StereoOutput out (128);
+        auto part = [&] (int off, int cnt, int64_t clock)
+        {
+            float* ptrs[2] = { out.left.data() + off, out.right.data() + off };
+            MasterTimeline tl; tl.masterLength = 1000; tl.running = true; tl.clock = clock;
+            for (auto* e : eng) e->processBlock (in.data() + off, ptrs, 2, cnt, 1.0f, 1.0f, 0.0f, tl);
+        };
+        runBlockWithSwitch (128, 2, 1, 100, [&] (int o, int n) { part (o, n, 900 + o); },
+                            [&] { c.sectionCancelArm(); a.sectionFadeOutAndStop (64); });
+        assert (c.getState() == LoopState::Empty);                  // outgoing Armed cancelled
+        assert (b.getState() == LoopState::Recording);              // target start landed in the 2nd part
+        assert (sb.recordPos.load() == 28);                         // exactly 128 - 100 samples recorded
+        assert (a.getState() == LoopState::Playing);                // still fading, stops later
+    }
+
     // ---- Engine fade: out (click-free, ends Stopped) then in ----
     {
         TrackState st;

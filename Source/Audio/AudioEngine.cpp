@@ -285,15 +285,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         switchTarget = sectionControl.takeDue (makeTimeline (0), rcsync::graceSamples (sampleRateNow),
                                                numSamples, switchAt);
 
-    constexpr int kMaxCh = 32;
-    if (numOutputChannels > kMaxCh)          // absurd device: don't split, execute at the block start
-        switchAt = 0;
-
-    if (switchTarget >= 0 && switchAt == 0)
-    {
-        executeSectionSwitch (switchTarget, sectionLayout);
-        switchTarget = -1;
-    }
+    constexpr int kMaxCh = sections::MAX_SPLIT_CHANNELS;
 
     // Mixes samples [offset, offset + count) of the block through all tracks.
     // Monitoring is heard exactly once (not 4x): the first contributing track
@@ -303,9 +295,12 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         float* offOut[kMaxCh] = {};
         float* offScratch[2] = { scratchPtrs[0] != nullptr ? scratchPtrs[0] + offset : nullptr,
                                  scratchPtrs[1] != nullptr ? scratchPtrs[1] + offset : nullptr };
-        const int nCh = std::min (numOutputChannels, kMaxCh);
-        for (int ch = 0; ch < nCh; ++ch)
+        // Unsplit block: use the device's own channel array (any channel count). A split part
+        // (offset > 0) needs offset pointers; runBlockWithSwitch only splits when <= kMaxCh channels.
+        const int nCh = offset == 0 ? numOutputChannels : std::min (numOutputChannels, kMaxCh);
+        for (int ch = 0; ch < std::min (nCh, kMaxCh); ++ch)
             offOut[ch] = outputChannelData[ch] != nullptr ? outputChannelData[ch] + offset : nullptr;
+        float* const* mainOut = offset == 0 ? outputChannelData : offOut;
         const float* offInput = loopInput != nullptr ? loopInput + offset : nullptr;
 
         bool monitorDone = false;
@@ -320,14 +315,16 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
             // If no track is soloed: contribute unless muted.
             const bool contributes = soloed || (!muted && !anySoloed);
 
-            float* const* outBufs = contributes ? offOut : offScratch;
+            float* const* outBufs = contributes ? mainOut : offScratch;
 
             // First contributing track gets real monitoring; all others get 0
             const float thisMonitorGain = (contributes && !monitorDone) ? monitorGainValue : 0.0f;
             if (contributes && !monitorDone)
                 monitorDone = true;
 
-            loopEngines[t]->processBlock (offInput, outBufs, nCh,
+            // Muted/suppressed tracks write to the 2-channel scratch buffer: never pass it more channels.
+            const int trackCh = contributes ? nCh : std::min (nCh, 2);
+            loopEngines[t]->processBlock (offInput, outBufs, trackCh,
                                           count, inputGainValue, vol, thisMonitorGain, timeline);
         }
 
@@ -337,24 +334,18 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         {
             for (int ch = 0; ch < nCh; ++ch)
             {
-                if (offOut[ch] != nullptr)
+                if (mainOut[ch] != nullptr)
                     juce::FloatVectorOperations::addWithMultiply (
-                        offOut[ch], offInput, inputGainValue * monitorGainValue, count);
+                        mainOut[ch], offInput, inputGainValue * monitorGainValue, count);
             }
         }
     };
 
-    if (switchTarget >= 0)
-    {
-        const int k = static_cast<int> (switchAt);
-        runTracks (0, k, makeTimeline (0));
-        executeSectionSwitch (switchTarget, sectionLayout);
-        runTracks (k, numSamples - k, makeTimeline (k));
-    }
-    else
-    {
-        runTracks (0, numSamples, makeTimeline (0));
-    }
+    const auto fullTimeline = [&] (int offset) { return makeTimeline (offset); };
+    sections::runBlockWithSwitch (
+        numSamples, numOutputChannels, switchTarget, switchAt,
+        [&] (int offset, int count) { runTracks (offset, count, fullTimeline (offset)); },
+        [&] { executeSectionSwitch (switchTarget, sectionLayout); });
 
     // Advance the master clock by this block (evaluated after the tracks ran, so a
     // recording that just started from an idle timeline counts).

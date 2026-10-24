@@ -472,7 +472,11 @@ void LoopEngine::sectionResume (int fadeSamples) noexcept
         sectionGain   = 0.0f;
         sectionTarget = 1.0f;
         trackState.alignOnResume.store (true, std::memory_order_release);
-        trackState.loopState.store (static_cast<int> (LoopState::Playing), std::memory_order_release);
+        // CAS: a concurrent clear() (-> Empty) must not be overwritten by Playing.
+        int expected = static_cast<int> (LoopState::Stopped);
+        if (! trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                            std::memory_order_acq_rel, std::memory_order_acquire))
+            trackState.alignOnResume.store (false, std::memory_order_relaxed);
     }
     else if (state == LoopState::Playing && sectionTarget < 1.0f)
     {
