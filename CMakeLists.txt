@@ -376,6 +376,11 @@ set(VIRTUAL_GIG_SCENARIOS
     rc_sync_early_late_1x_2x_3x rc_sync_with_latency_compensation
     count_in_first_loop count_in_first_loop_odd_block
     groups_exclusive_switching groups_rapid_toggle
+    groups_exclusive_loop_end_cut groups_exclusive_loop_end_fade groups_exclusive_loop_end_finish
+    groups_exclusive_next_bar_cut groups_exclusive_next_bar_finish
+    groups_exclusive_immediate_cut groups_exclusive_immediate_fade groups_exclusive_immediate_finish
+    groups_let_finish_unequal groups_step_sequence groups_double_tap_immediate
+    groups_record_inactive groups_overdub_while_queued
     tone_switch_playback_overdub tone_switch_quantized
     session_save_while_playing_then_load song_switch_arm_confirm device_restart_mid_gig
     sweep_block_64 sweep_block_128 sweep_block_256 sweep_block_512 sweep_block_1024
