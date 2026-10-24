@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "Audio/PluginScan.h"
 
 //==============================================================================
 class MiggyLoopsApplication final : public juce::JUCEApplication
@@ -10,12 +11,28 @@ public:
     // Compile definitions from CMakeLists.txt supply these values
     const juce::String getApplicationName() override       { return JUCE_APPLICATION_NAME_STRING; }
     const juce::String getApplicationVersion() override    { return JUCE_APPLICATION_VERSION_STRING; }
-    bool moreThanOneInstanceAllowed() override             { return false; }
+    // A scan child is a second instance of this very executable; it must not be forwarded to
+    // (and swallowed by) the running app.
+    bool moreThanOneInstanceAllowed() override
+    {
+        pluginscan::ScanArgs ignored;
+        return pluginscan::parseScanArgs (getCommandLineParameters(), ignored);
+    }
 
     //==========================================================================
     void initialise (const juce::String& commandLine) override
     {
-        juce::ignoreUnused (commandLine);
+        // Plugin-scan child: probe one plugin and exit. Never touches audio devices or windows.
+        // Runs here, on the message thread, because AudioUnit scanning may need it.
+        pluginscan::ScanArgs scanArgs;
+        if (pluginscan::parseScanArgs (commandLine, scanArgs))
+        {
+            juce::Process::setDockIconVisible (false);
+            setApplicationReturnValue (pluginscan::runScanChild (scanArgs));
+            quit();
+            return;
+        }
+
         mainWindow.reset (new MainWindow (getApplicationName()));
     }
 

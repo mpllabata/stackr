@@ -146,25 +146,18 @@ void InputPluginChain::processChunk (const float* inputMono, float* outL, float*
 }
 
 //==============================================================================
-void InputPluginChain::scanForPlugins()
+void InputPluginChain::scanForPluginsAsync (bool retryBlacklisted,
+                                            std::function<void (const juce::String&)> progress,
+                                            std::function<void (int added, int blacklisted)> done)
 {
-    // NOTE: in-process scan for this first pass -- see class doc. A crashing
-    // plugin here can take down the app during discovery; that hardening
-    // (out-of-process scan, matching TONE-CHAIN-ARCHITECTURE.md §5) is tracked
-    // as follow-up work, not yet implemented.
-    for (auto* format : formatManager.getFormats())
-    {
-        juce::PluginDirectoryScanner scanner (knownPluginList, *format,
-                                              format->getDefaultLocationsToSearch(),
-                                              true, // recursive
-                                              juce::File(), // dead-man's-pedal file: none for now
-                                              true); // allow async
+    scanner.scanAllAsync (formatManager, retryBlacklisted, std::move (progress), std::move (done));
+}
 
-        juce::String pluginBeingScanned;
-        while (scanner.scanNextFile (true, pluginBeingScanned))
-        {
-        }
-    }
+void InputPluginChain::scanFileAsync (const juce::File& file,
+                                      std::function<void (std::shared_ptr<juce::OwnedArray<juce::PluginDescription>>,
+                                                          const juce::String&)> done)
+{
+    scanner.scanFileAsync (formatManager, file, std::move (done));
 }
 
 //==============================================================================
@@ -185,23 +178,15 @@ InputPluginChain::NodeID InputPluginChain::adoptInstance (std::unique_ptr<juce::
     return node->nodeID;
 }
 
-juce::OwnedArray<juce::PluginDescription> InputPluginChain::findPluginTypesInFile (const juce::File& file)
-{
-    juce::OwnedArray<juce::PluginDescription> found;
-
-    if (! file.exists())
-        return found;
-
-    for (auto* format : formatManager.getFormats())
-        if (format->fileMightContainThisPluginType (file.getFullPathName()))
-            format->findAllTypesForFile (found, file.getFullPathName());
-
-    return found;
-}
-
 void InputPluginChain::addPluginAsync (const juce::PluginDescription& description,
                                        std::function<void (NodeID, const juce::String&)> done)
 {
+    if (blacklist.contains (description.fileOrIdentifier))
+    {
+        if (done) done ({}, "Plugin is blacklisted (it crashed the scanner)");
+        return;
+    }
+
     juce::WeakReference<InputPluginChain> weakSelf (this);
 
     formatManager.createPluginInstanceAsync (description, currentSampleRate, currentBlockSize,
@@ -228,6 +213,12 @@ void InputPluginChain::addPluginAsync (const juce::PluginDescription& descriptio
 
 InputPluginChain::NodeID InputPluginChain::addPlugin (const juce::PluginDescription& description)
 {
+    if (blacklist.contains (description.fileOrIdentifier))
+    {
+        juce::Logger::writeToLog ("InputPluginChain: refusing blacklisted plugin '" + description.name + "'");
+        return {};
+    }
+
     juce::String errorMessage;
     auto instance = formatManager.createPluginInstance (description, currentSampleRate, currentBlockSize, errorMessage);
 
@@ -384,6 +375,9 @@ void InputPluginChain::loadPreset (const Preset& preset)
 
     for (const auto& slot : preset.slots)
     {
+        if (blacklist.contains (slot.description.fileOrIdentifier))
+            continue;
+
         juce::String errorMessage;
         auto instance = formatManager.createPluginInstance (slot.description, currentSampleRate,
                                                              currentBlockSize, errorMessage);
@@ -444,6 +438,14 @@ void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
     }
 
     const auto slot = load->preset.slots[load->index];
+
+    if (blacklist.contains (slot.description.fileOrIdentifier))
+    {
+        ++load->skipped;
+        ++load->index;
+        startAsyncSlot (load);
+        return;
+    }
 
     formatManager.createPluginInstanceAsync (slot.description, currentSampleRate, currentBlockSize,
         [load, slot] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
