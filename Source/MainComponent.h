@@ -16,6 +16,8 @@
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
 #include "UI/SectionHeader.h"
+#include "UI/TempoStrip.h"
+#include "Audio/TempoGrid.h"
 #include "UI/PedalSetupPanel.h"
 #include "UI/Sidebar.h"
 #include "UI/SongsPage.h"
@@ -107,6 +109,17 @@ private:
     void switchToSection (int section);
     void switchToNextSection();
     void showNotice (const juce::String& text, double durationMs = 2500.0);
+
+    // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
+    bool tempoLocked();
+    void applyTempoState (bool persist);
+    void publishTempoShape (bool forceRestartClick = false);
+    void onMasterChanged();
+    void setBpm (double bpm);
+    void tapTempoPressed();
+    void changeMode();
+    void changeBars (int factorUp, int factorDown);
+    void updateTempoStrip();
     int  defaultCurrentSection() const;
 
     //==========================================================================
@@ -207,6 +220,13 @@ private:
     /** Section layout (message-thread copy; the audio thread gets it via AudioEngine::getSections()). */
     sections::SectionLayout sectionLayout;
     std::unique_ptr<SectionHeader> sectionHeaders[sections::MAX_SECTIONS];
+
+    /** Tempo strip + message-thread tempo state (settings key "tempoState"). */
+    TempoStrip tempoStrip;
+    tempo::TempoState tempoState;
+    tempo::TapTempo tapTempo;
+    int masterBars = 0;                 ///< bars the master loop is taken to hold (0 = no master)
+    tempo::GridShape publishedShape;    ///< last shape given to the audio thread
 
     /** Main control button (R key / click). Heap-allocated so it can be
         dynamically repositioned inline with the active track row. */

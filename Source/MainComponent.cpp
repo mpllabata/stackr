@@ -50,6 +50,47 @@ MainComponent::MainComponent()
     toneStrip = std::make_unique<ToneStrip> (audioEngine);
     playContainer.addAndMakeVisible (*toneStrip);
 
+    // Tempo strip: restore the saved tempo settings (never the BPM of loops -- those aren't saved).
+    if (auto* settings = audioEngine.getUserSettings())
+        if (settings->containsKey ("tempoState"))
+        {
+            tempo::TempoState saved;
+            if (tempo::TempoState::fromJson (settings->getValue ("tempoState").toStdString(), saved))
+                tempoState = saved;
+        }
+    playContainer.addAndMakeVisible (tempoStrip);
+    tempoStrip.onToggleMode = [this] { changeMode(); };
+    tempoStrip.onBpmDown = [this] { setBpm (tempoState.bpm - 1.0); };
+    tempoStrip.onBpmUp = [this] { setBpm (tempoState.bpm + 1.0); };
+    tempoStrip.onBpmEntered = [this] (double v) { setBpm (v); };
+    tempoStrip.onTap = [this] { tapTempoPressed(); };
+    tempoStrip.onCycleSignature = [this]
+    {
+        if (tempoLocked()) { showNotice ("Tempo is locked while loops exist - clear all first"); return; }
+        tempoState.beatsPerBar = tempoState.beatsPerBar >= tempo::MAX_BEATS_PER_BAR ? tempo::MIN_BEATS_PER_BAR
+                                                                                    : tempoState.beatsPerBar + 1;
+        applyTempoState (true);
+    };
+    tempoStrip.onCycleCountIn = [this]
+    {
+        if (tempoLocked()) { showNotice ("Count-in only applies before the first loop"); return; }
+        tempoState.countInBars = (tempoState.countInBars + 1) % (tempo::MAX_COUNT_IN_BARS + 1);
+        applyTempoState (true);
+    };
+    tempoStrip.onToggleClick = [this]
+    {
+        tempoState.metronomeOn = ! tempoState.metronomeOn;
+        applyTempoState (true);
+    };
+    tempoStrip.onLevel = [this] (float v)
+    {
+        tempoState.clickLevel = v;
+        applyTempoState (true);
+    };
+    tempoStrip.onBarsHalve = [this] { changeBars (1, 2); };
+    tempoStrip.onBarsDouble = [this] { changeBars (2, 1); };
+    applyTempoState (false);
+
     // ------------------------------------------------------------------
     // "No device" message label
     noDeviceLabel.setText ("Connect an audio interface to get started (Audio page)",
@@ -238,7 +279,7 @@ MainComponent::MainComponent()
     startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
-    setSize (940, 820 + ToneStrip::preferredHeight);
+    setSize (940, 820 + ToneStrip::preferredHeight + TempoStrip::preferredHeight);
 
     // Offer (never force) the previous session once the window is up.
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
@@ -309,9 +350,21 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         // Free-length recording; quantization happens on stop. With a master loop the start is
         // queued for the next master boundary (Boss RC style, sample-accurate in the audio thread).
         if (masterLoopLength > 0)
+        {
             le.armRecordingAtBoundary();
+        }
+        else if (tempoState.mode == tempo::Mode::SetTempo && tempoState.countInBars > 0)
+        {
+            // Count-in: arm-and-hold, then tell the audio thread. It plays the click for N bars and
+            // starts the recording on the downbeat, sample-accurately (see TempoControl.h).
+            publishTempoShape();
+            le.armRecordingForCountIn();
+            audioEngine.getTempo().requestCountIn (trackIndex, tempoState.countInBars);
+        }
         else
+        {
             le.startRecording();
+        }
         trackRows[trackIndex]->startThumbnailRecording (
             audioEngine.getAudioState().currentSampleRate.load());
         lastThumbnailFeedPos[trackIndex] = 0;
@@ -328,11 +381,19 @@ void MainComponent::handleMainButtonTap (int trackIndex)
     {
         if (masterLoopLength == 0)
         {
-            // First track defines master loop length
-            le.stopRecordingAndPlay();
+            // First track defines master loop length. Set-tempo mode: whole bars, rounded like later
+            // loops; Free mode: exactly as long as the press-to-press time.
+            const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
+            if (onGrid)
+                le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
+            else
+                le.stopRecordingAndPlay();
             masterLoopLength = le.getLoopLengthSamples();
             masterTrackIndex = trackIndex;
-            audioEngine.setMasterLength (masterLoopLength, trackIndex);
+            audioEngine.setMasterLength (masterLoopLength, trackIndex);   // before the (allocating) snapshot
+            onMasterChanged();
+            if (onGrid)
+                le.captureSnapshotAfterGridStop();
         }
         else
         {
@@ -446,6 +507,19 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         return true;
     }
 
+    // T = tap tempo, M = metronome on/off (keyboard twins of the pedal action / strip chips)
+    if (kc == 'T' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        tapTempoPressed();
+        return true;
+    }
+    if (kc == 'M' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        tempoState.metronomeOn = ! tempoState.metronomeOn;
+        applyTempoState (true);
+        return true;
+    }
+
     // N = switch to the next section (keyboard twin of the pedal action)
     if (kc == 'N' && ! key.getModifiers().isAnyModifierKeyDown())
     {
@@ -518,6 +592,7 @@ void MainComponent::clearTrack (int trackIndex)
         masterLoopLength = 0;
         masterTrackIndex = 0;
         audioEngine.setMasterLength (0, 0);
+        onMasterChanged();
     }
 
     updateTrackVisibility();
@@ -601,7 +676,10 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
 
         // Reserved for later modules: defined in the layout format, no-ops for now.
         case PedalActionId::DrumsStartStop:
+            break;
+
         case PedalActionId::TapTempo:
+            tapTempoPressed();
             break;
     }
 }
@@ -706,6 +784,7 @@ void MainComponent::clearAllTracks()
     masterLoopLength = 0;
     masterTrackIndex = 0;
     audioEngine.setMasterLength (0, 0);
+    onMasterChanged();
     audioEngine.getSections().setCurrent (defaultCurrentSection());   // drops any queued switch
     updateTrackVisibility();
 }
@@ -845,6 +924,164 @@ void MainComponent::showNotice (const juce::String& text, double durationMs)
 }
 
 //==============================================================================
+// Tempo grid / metronome / count-in (M8)
+
+bool MainComponent::tempoLocked()
+{
+    if (masterLoopLength > 0)
+        return true;
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        if (audioEngine.getLoopEngine (t).getState() != LoopState::Empty)
+            return true;
+    return false;
+}
+
+void MainComponent::applyTempoState (bool persist)
+{
+    tempoState.sanitise();
+    auto& tc = audioEngine.getTempo();
+    const bool wasOn = tc.metronomeOn.load (std::memory_order_relaxed);
+    tc.metronomeOn.store (tempoState.metronomeOn, std::memory_order_relaxed);
+    tc.clickLevel.store (tempoState.clickLevel, std::memory_order_relaxed);
+    publishTempoShape (tempoState.metronomeOn && ! wasOn);   // a freshly enabled click starts on beat 1
+
+    if (persist)
+        if (auto* settings = audioEngine.getUserSettings())
+        {
+            settings->setValue ("tempoState", juce::String (tempoState.toJson()));
+            settings->saveIfNeeded();
+        }
+    updateTempoStrip();
+}
+
+void MainComponent::publishTempoShape (bool forceRestartClick)
+{
+    const double sr = audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+    const auto shape = tempo::makeShape (tempoState, masterLoopLength, masterBars, sr);
+    auto& tc = audioEngine.getTempo();
+    if (! (shape == publishedShape))
+    {
+        publishedShape = shape;
+        tc.publishShape (shape);
+        forceRestartClick = true;
+    }
+    if (forceRestartClick)
+        tc.idleResetSerial.fetch_add (1, std::memory_order_relaxed);
+}
+
+void MainComponent::onMasterChanged()
+{
+    const double sr = audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+    if (masterLoopLength <= 0)
+    {
+        masterBars = 0;
+    }
+    else if (tempoState.mode == tempo::Mode::SetTempo)
+    {
+        const auto bar = tempo::barSamplesForBpm (tempoState.bpm, tempoState.beatsPerBar, sr);
+        masterBars = bar > 0 ? (int) std::max<int64_t> (1, (masterLoopLength + bar / 2) / bar) : 1;
+    }
+    else
+    {
+        masterBars = tempo::inferBars (masterLoopLength, tempoState.beatsPerBar, sr);
+    }
+    publishTempoShape();
+    updateTempoStrip();
+}
+
+void MainComponent::setBpm (double bpm)
+{
+    if (tempoLocked())
+    {
+        showNotice ("Tempo is locked while loops exist - clear all first");
+        return;
+    }
+    if (tempoState.mode != tempo::Mode::SetTempo)
+    {
+        showNotice ("Switch to SET TEMPO to choose a BPM");
+        return;
+    }
+    tempoState.bpm = tempo::clampBpm (bpm);
+    applyTempoState (true);
+}
+
+void MainComponent::tapTempoPressed()
+{
+    // Taps only ever change the tempo before the first loop exists, in Set-tempo mode.
+    if (tempoLocked())
+    {
+        showNotice ("Tap tempo is ignored while loops exist - clear all first");
+        tapTempo.reset();
+        return;
+    }
+    if (tempoState.mode != tempo::Mode::SetTempo)
+    {
+        showNotice ("Switch to SET TEMPO to tap a tempo");
+        return;
+    }
+    const double bpm = tapTempo.tap (juce::Time::getMillisecondCounterHiRes());
+    if (bpm > 0.0)
+    {
+        tempoState.bpm = bpm;
+        applyTempoState (true);
+    }
+}
+
+void MainComponent::changeMode()
+{
+    if (tempoLocked())
+    {
+        showNotice ("Tempo mode is locked while loops exist - clear all first");
+        return;
+    }
+    tempoState.mode = tempoState.mode == tempo::Mode::Free ? tempo::Mode::SetTempo : tempo::Mode::Free;
+    tapTempo.reset();
+    applyTempoState (true);
+}
+
+// Free mode: reinterpret the master loop as `bars * up / down` bars (so x2 / /2 change the shown BPM).
+void MainComponent::changeBars (int factorUp, int factorDown)
+{
+    if (masterLoopLength <= 0 || tempoState.mode != tempo::Mode::Free)
+        return;
+    if ((masterBars * factorUp) % factorDown != 0)
+        return;
+    const int bars = masterBars * factorUp / factorDown;
+    if (bars < 1 || bars > tempo::MAX_BARS)
+        return;
+    masterBars = bars;
+    publishTempoShape();
+    updateTempoStrip();
+}
+
+void MainComponent::updateTempoStrip()
+{
+    const double sr = audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+    TempoStrip::View v;
+    v.mode = tempoState.mode;
+    v.beatsPerBar = tempoState.beatsPerBar;
+    v.countInBars = tempoState.countInBars;
+    v.metronomeOn = tempoState.metronomeOn;
+    v.clickLevel = tempoState.clickLevel;
+    v.locked = tempoLocked();
+    v.bars = masterLoopLength > 0 ? masterBars : 0;
+    v.bpm = tempoState.mode == tempo::Mode::SetTempo ? tempoState.bpm : publishedShape.bpm (sr);
+
+    const auto pos = audioEngine.getTempo().displayPos.load (std::memory_order_relaxed);
+    if (publishedShape.valid() && pos != TempoControl::kNoPos)
+    {
+        v.posValid = true;
+        v.inCountIn = pos < 0;
+        // Show the position inside the loop once there is one; the first loop counts up freely.
+        const auto p = (masterLoopLength > 0 && pos >= 0) ? pos % masterLoopLength : pos;
+        const auto bb = tempo::barBeatAt (publishedShape, p);
+        v.bar = bb.bar + 1;
+        v.beat = bb.beat;
+    }
+    tempoStrip.setView (v);
+}
+
+//==============================================================================
 void MainComponent::updateTrackVisibility()
 {
     // All 4 tracks always visible
@@ -954,6 +1191,8 @@ void MainComponent::timerCallback()
     }
 
     refreshSectionUi();
+    publishTempoShape();     // follows sample-rate changes; no-op when unchanged
+    updateTempoStrip();
 
     // Update MainButton display state from active track
     auto activeState = audioEngine.getLoopEngine (activeTrack).getState();
@@ -1024,6 +1263,9 @@ void MainComponent::resized()
     // ---- Tone strip: Guitar Rig 7 host, above track 1
     toneStrip->setBounds (bounds.removeFromTop (ToneStrip::preferredHeight).reduced (8, 2));
 
+    // ---- Tempo strip: mode / BPM / tap / metronome / count-in / bar:beat ----
+    tempoStrip.setBounds (bounds.removeFromTop (TempoStrip::preferredHeight).reduced (8, 0));
+
     // ---- Transport row: REC + input/monitor knobs + control buttons + latency ----
     // Height budget: 80px so the 72px-tall GainKnobs (18px label + 18px textbox
     // + ~28px rotary, per GainKnob::resized()) fit after the 8px vertical
@@ -1093,6 +1335,10 @@ void MainComponent::setupSessions()
         ui.masterLoopLength = masterLoopLength;
         ui.masterTrack = masterTrackIndex;
         ui.sections = juce::JSON::parse (juce::String (sectionLayout.toJson()));
+        auto* t = new juce::DynamicObject();
+        t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
+        t->setProperty ("masterBars", masterBars);
+        ui.tempo = juce::var (t);
         return ui;
     };
     host.clearAll = [this] { clearAllTracks(); };
@@ -1149,6 +1395,33 @@ void MainComponent::applyLoadedSession (const session::SessionModel& m, const st
     masterLoopLength = m.masterLoopLength;
     masterTrackIndex = m.masterLoopLength > 0 ? m.masterTrack : 0;
     audioEngine.setMasterLength (masterLoopLength, masterTrackIndex);
+
+    // Tempo: restore the session's mode/BPM/signature/click, then run the same hooks as a freshly
+    // recorded first loop (grid, lock, click follow the loaded master). Old sessions have no tempo
+    // object: with a master they are shown in Free mode with an inferred bars-per-loop.
+    {
+        int savedBars = 0;
+        tempo::TempoState ts = tempoState;
+        bool haveTempo = false;
+        if (m.tempo.isObject())
+        {
+            haveTempo = tempo::TempoState::fromJson (juce::JSON::toString (m.tempo["state"]).toStdString(), ts);
+            savedBars = (int) m.tempo["masterBars"];
+        }
+        if (haveTempo)
+            tempoState = ts;
+        else if (masterLoopLength > 0)
+            tempoState.mode = tempo::Mode::Free;
+        tapTempo.reset();
+        applyTempoState (false);
+        onMasterChanged();
+        if (haveTempo && masterLoopLength > 0 && savedBars >= 1 && savedBars <= tempo::MAX_BARS)
+        {
+            masterBars = savedBars;
+            publishTempoShape();
+            updateTempoStrip();
+        }
+    }
 
     if (m.sections.isObject())
     {
@@ -1258,7 +1531,10 @@ void MainComponent::setupSongs()
     {
         if (songController->captureLayout (id, parseJsonVar (sectionLayout.toJson()),
                                            parseJsonVar (midiPedalController->getLayout()->toJson())))
-            showNotice ("Captured the current sections and pedal layout");
+        {
+            songController->setSongTempo (id, parseJsonVar (tempoState.toJson()));
+            showNotice ("Captured the current sections, pedal layout and tempo");
+        }
     };
 
     for (juce::Component* page : { (juce::Component*) songsPage.get(), (juce::Component*) tonesPage.get(),
@@ -1449,9 +1725,25 @@ void MainComponent::applyPedal (const juce::var&)
     syncPedalLayout();   // the controller has already made the song active; this picks override vs default
 }
 
-void MainComponent::applyTempo (const juce::var&)
+void MainComponent::applyTempo (const juce::var& v)
 {
-    // Wired by the tempo module (mod/tempo): a song's optional "tempo" object is carried but not interpreted here.
+    // A song without tempo leaves the current tempo alone. SongController clears loops BEFORE applying,
+    // so the tempo lock only matters for restore-at-launch / a stale call: skip rather than fight it.
+    if (! v.isObject())
+        return;
+    tempo::TempoState parsed;
+    if (! tempo::TempoState::fromJson (juce::JSON::toString (v).toStdString(), parsed))
+    {
+        showNotice ("The song's tempo is invalid - keeping the current tempo");
+        return;
+    }
+    if (tempoLocked())
+    {
+        showNotice ("Tempo not applied: loops exist");
+        return;
+    }
+    tempoState = parsed;
+    applyTempoState (true);
 }
 
 void MainComponent::confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer)

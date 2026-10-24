@@ -69,6 +69,16 @@ public:
         The audio thread flips to Recording at the exact boundary sample (see RcSync.h).
         Use only when a master loop exists; otherwise call startRecording(). */
     void armRecordingAtBoundary();
+    /** Count-in variant (M8, first loop in Set-tempo mode): EMPTY -> ARMED, but the track WAITS (holdArm)
+        until AudioEngine starts the count-in and supplies the exact start sample via
+        MasterTimeline::forcedStartIn. Call TempoControl::requestCountIn right after. */
+    void armRecordingForCountIn();
+    /** RECORDING -> PLAYING for a first loop on a tempo grid: length = a whole number of `unitSamples`
+        (bars), rounded like later loops (quantizedMultiplier), at most maxUnits. The playhead continues
+        from the exact recorded sample count (audio thread), so the loop stays on the grid. */
+    void stopRecordingToGrid (int64_t unitSamples, int maxUnits);
+    /** Call after stopRecordingToGrid() once the master length has been published (waveform snapshot). */
+    void captureSnapshotAfterGridStop();
     /** ARMED -> EMPTY. Returns false if the audio thread already started recording. */
     bool cancelArm();
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
@@ -227,6 +237,8 @@ private:
     int64_t historyValid = 0;
     int     lastArmSerial = 0;
     int64_t armedBoundary = 0;     // nominal master boundary clock the pending start refers to
+    std::atomic<int64_t> alignComp { 0 }; // count-in recording: latency compensation added to the first playhead
+    bool    armedByCountIn = false; // audio thread: this arm's start comes from a count-in (not a master boundary)
     std::atomic<int64_t> phaseOrigin { 0 }; // (relaxed atomic: read by the message thread for session save)
     // loop index i plays at clock == phaseOrigin + i (mod length); 0 = free/master
     bool    syncedPhase   = false; // audio-thread view of 'this recording began via arm'

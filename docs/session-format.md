@@ -26,6 +26,8 @@ WAVs hold exactly `length` samples at the session `sampleRate`. They are bit-exa
   "masterTrack": 0,
   "toneId": "optional-opaque-string",
   "sections": { "version": 1, "sections": [ { "tracks": [0,1], "mode": "switching", "tailMs": 30 } ] },
+  "tempo": { "state": { "version": 1, "mode": "set", "bpm": 120, "beatsPerBar": 4, "countInBars": 1,
+                         "metronomeOn": false, "clickLevel": 0.6 }, "masterBars": 1 },
   "tracks": [
     { "index": 0, "length": 96000, "multiplier": 1, "volume": 1.0, "muted": false, "soloed": false,
       "state": "stopped", "phaseOrigin": 0, "audio": "track1.wav", "undo": "track1-undo.wav" }
@@ -41,6 +43,7 @@ WAVs hold exactly `length` samples at the session `sampleRate`. They are bit-exa
 | `masterLoopLength` / `masterTrack` | RC-sync master bar (samples) and the track that defined it; 0 = none |
 | `toneId` | optional opaque tone reference; the tones module owns its meaning. Preserved on save, ignored by sessions |
 | `sections` | the `SectionLayout` JSON used by Track sections (M4); absent = keep the current layout |
+| `tempo` | optional (M8): `state` = the `TempoState` JSON (mode `free`/`set`, bpm, beatsPerBar, countInBars, metronomeOn, clickLevel; values are clamped on load) and `masterBars` (bars the master loop holds, 1-64). Absent in older sessions: a loaded master is then shown in Free mode with inferred bars. Loading restores the settings and rebuilds the tempo grid from the loaded master, exactly like a freshly recorded first loop |
 | `tracks[]` | up to 4 entries keyed by `index` (0-3); missing entries are empty tracks |
 | `length` | loop length in samples; 0 or absent = empty track |
 | `multiplier` | length / master (1-8), informational |

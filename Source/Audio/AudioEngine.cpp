@@ -244,6 +244,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         rtMasterLength = masterLen;
         const int mt = juce::jlimit (0, NUM_TRACKS - 1, masterTrack.load (std::memory_order_relaxed));
         rtClock = masterLen > 0 ? trackStates[mt].playbackPos.load (std::memory_order_relaxed) : 0;
+        rtClockResync = masterLen > 0;   // re-read the playhead AFTER this block (see below)
     }
 
     const auto timelineRunning = [this]
@@ -256,6 +257,51 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         }
         return false;
     };
+
+    // Count-in (M8): a request arrives AFTER the track is armed-and-held. Starting it here and
+    // releasing the hold in the same block means the engine's click countdown and the track's start
+    // sample (MasterTimeline::forcedStartIn) count from the same sample.
+    {
+        const int ciSerial = tempoControl.countInSerial.load (std::memory_order_acquire);
+        if (ciSerial != rtSeenCountInSerial)
+        {
+            rtSeenCountInSerial = ciSerial;
+            const int bars = tempoControl.countInBars.load (std::memory_order_relaxed);
+            const int tr = juce::jlimit (0, NUM_TRACKS - 1, tempoControl.countInTrack.load (std::memory_order_relaxed));
+            const auto shape = tempoControl.loadShape();
+            if (bars > 0 && shape.valid())
+            {
+                rtCountInActive = true;
+                rtCountInRemaining = shape.barSamples() * bars;
+                rtCountInComp = rcsync::compensationSamples (audioState.measuredLatencySamples.load (std::memory_order_relaxed),
+                                                             audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
+                                                             audioState.currentSampleRate.load (std::memory_order_relaxed));
+                rtCountInTrack = tr;
+                trackStates[tr].holdArm.store (false, std::memory_order_release);
+            }
+            else
+            {
+                rtCountInActive = false;   // cancelled (the message thread already cancelled the arm)
+                if (bars > 0)              // no grid: nothing to count, release the track to start now
+                    trackStates[tr].holdArm.store (false, std::memory_order_release);
+            }
+        }
+    }
+
+    // Any cancel path (second press, STOP, clear, section switch) leaves the track neither Armed nor
+    // Recording: drop the count-in so the clicks stop with it.
+    // Once the track is Recording (seen at the top of a block) the first-loop clock takes over.
+    if (rtCountInActive)
+    {
+        const auto st = static_cast<LoopState> (trackStates[rtCountInTrack].loopState.load (std::memory_order_acquire));
+        if (st == LoopState::Recording)
+        {
+            rtFirstLoopComp = rtCountInComp;
+            rtCountInActive = false;
+        }
+        else if (st != LoopState::Armed)
+            rtCountInActive = false;
+    }
 
     const double sampleRateNow = audioState.currentSampleRate.load (std::memory_order_relaxed);
     const int64_t compensation = masterLen > 0
@@ -272,7 +318,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         if (! tl.running)
             rtClock = 0;
         tl.clock = rtClock + (tl.running ? clockOffset : 0);
-        tl.compensationSamples = compensation;
+        tl.compensationSamples = rtCountInActive ? rtCountInComp : compensation;
+        tl.forcedStartIn = rtCountInActive && rtCountInRemaining >= clockOffset ? rtCountInRemaining - clockOffset : -1;
         return tl;
     };
 
@@ -349,12 +396,34 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
 
     // Advance the master clock by this block (evaluated after the tracks ran, so a
     // recording that just started from an idle timeline counts).
-    if (masterLen > 0 && timelineRunning())
-        rtClock += numSamples;
+    const bool timelineRan = masterLen > 0 && timelineRunning();
+    int64_t clockAtStart = rtClock;
+    if (timelineRan)
+    {
+        if (rtClockResync)
+        {
+            // The master length was published since the last block. A first loop on a tempo grid
+            // starts playing at recordedSamples % length (LoopEngine::alignToRecorded), a position the
+            // track only publishes once it has run: take the clock from the playhead after this block.
+            const int mt = juce::jlimit (0, NUM_TRACKS - 1, masterTrack.load (std::memory_order_relaxed));
+            rtClock = trackStates[mt].playbackPos.load (std::memory_order_relaxed);
+            clockAtStart = rtClock - numSamples;
+        }
+        else
+        {
+            rtClock += numSamples;
+        }
+    }
     else
+    {
         rtClock = 0;
+    }
+    rtClockResync = false;
     masterSamplesToBoundary.store (masterLen > 0 && rtClock > 0 ? rcsync::samplesToNextBoundary (rtClock, masterLen) : -1,
                                    std::memory_order_relaxed);
+
+    // Metronome / count-in clicks go to the OUTPUT only, after every track has consumed the input.
+    renderClick (outputChannelData, numOutputChannels, numSamples, masterLen, timelineRan, clockAtStart);
 
     handleLatencyMeasurement (input, outputChannelData, numOutputChannels, numSamples);
 
@@ -372,6 +441,110 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     {
         audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
     }
+}
+
+//==============================================================================
+// Audio thread. Adds the metronome / count-in click to the main output pair (never the input, so it
+// can never be recorded) and publishes the lattice position for the bar:beat display.
+//
+// Where the beat lattice position of sample 0 comes from (first match wins):
+//   1. count-in running           -> minus the samples left until the recording starts (negative)
+//   2. master loop playing        -> the master clock (loops and click share one timeline)
+//   3. first loop recording       -> samples that loop has recorded so far (recordPos), so beat 1 is
+//                                    exactly recorded sample 0 whether or not there was a count-in
+//   4. otherwise                  -> a free-running clock, only while the metronome is on
+void AudioEngine::renderClick (float* const* out, int numOutputChannels, int numSamples,
+                               int64_t masterLen, bool timelineRan, int64_t clockAtStart) noexcept
+{
+    const int idleSerial = tempoControl.idleResetSerial.load (std::memory_order_relaxed);
+    if (idleSerial != rtSeenIdleSerial)
+    {
+        rtSeenIdleSerial = idleSerial;
+        rtIdleClock = 0;
+    }
+
+    const auto shape = tempoControl.loadShape();
+    const bool metroOn = tempoControl.metronomeOn.load (std::memory_order_relaxed);
+    const bool countIn = rtCountInActive;
+
+    bool havePos = false, emit = false, usedIdle = false;
+    int64_t base = 0;
+
+    if (shape.valid())
+    {
+        if (countIn)
+        {
+            base = -rtCountInRemaining;
+            havePos = emit = true;                      // count-in clicks play even with the metronome off
+        }
+        else if (masterLen > 0 && timelineRan)
+        {
+            base = clockAtStart;
+            havePos = true;
+            emit = metroOn;
+        }
+        else if (masterLen == 0)
+        {
+            bool anyPlaying = false;
+            for (int t = 0; t < NUM_TRACKS; ++t)
+            {
+                const auto st = static_cast<LoopState> (trackStates[t].loopState.load (std::memory_order_acquire));
+                if (st == LoopState::Recording && ! havePos)
+                {
+                    base = trackStates[t].recordPos.load (std::memory_order_acquire) - numSamples + rtFirstLoopComp;
+                    havePos = true;
+                    emit = metroOn;
+                }
+                anyPlaying = anyPlaying || st == LoopState::Playing || st == LoopState::Overdubbing;
+            }
+            if (! havePos)
+            {
+                rtFirstLoopComp = 0;
+                // A first loop just closed but its master length is not published yet: stay silent for
+                // that block instead of restarting the idle click on beat 1.
+                if (anyPlaying)
+                    return renderClickTail (out, numOutputChannels, numSamples);
+            }
+        }
+
+        if (! havePos && metroOn)
+        {
+            base = rtIdleClock;
+            rtIdleClock += numSamples;
+            usedIdle = havePos = emit = true;
+        }
+    }
+    if (! usedIdle)
+        rtIdleClock = 0;
+
+    if (countIn)
+    {
+        rtCountInRemaining -= numSamples;
+        if (rtCountInRemaining < -(int64_t) audioState.currentSampleRate.load (std::memory_order_relaxed))
+            rtCountInActive = false;   // safety: the track never started
+    }
+
+    // A loopback latency measurement listens for its own pulse: keep the click out of it.
+    if (latencyMeasureActive || audioState.latencyMeasureRequested.load (std::memory_order_relaxed))
+    {
+        metronome.reset();
+        emit = false;
+    }
+
+    const int nCh = std::min (numOutputChannels, 2);
+    metronome.render (out, nCh, numSamples, emit, base, shape,
+                      Metronome::levelToGain (tempoControl.clickLevel.load (std::memory_order_relaxed)));
+    tempoControl.displayPos.store (havePos ? base + numSamples : TempoControl::kNoPos,
+                                   std::memory_order_relaxed);
+}
+
+// Gap block (first loop closed, master not published yet): let a ringing click finish, add nothing new.
+void AudioEngine::renderClickTail (float* const* out, int numOutputChannels, int numSamples) noexcept
+{
+    rtIdleClock = 0;
+    metronome.render (out, std::min (numOutputChannels, 2), numSamples, false, 0, tempo::GridShape {},
+                      Metronome::levelToGain (tempoControl.clickLevel.load (std::memory_order_relaxed)));
+    tempoControl.displayPos.store (TempoControl::kNoPos, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -420,7 +593,16 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     const int    outLatency  = device->getOutputLatencyInSamples();
 
     flagSampleRateChangeIfNeeded (sampleRate);
+    prepareAudio (sampleRate, bufferSize, inLatency, outLatency);
+}
 
+void AudioEngine::prepareForTesting (double sampleRate, int bufferSize)
+{
+    prepareAudio (sampleRate, bufferSize, 0, 0);
+}
+
+void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency)
+{
     audioState.currentSampleRate.store  (sampleRate,  std::memory_order_relaxed);
     audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
 
@@ -463,6 +645,17 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     toneChainOutputPtrs[1] = toneChainOutput.getWritePointer (1);
     toneChainMono.setSize (1, bufferSize);
     inputPluginChain->prepare (sampleRate, bufferSize);
+
+    // Metronome click voices + reset of the count-in / free-running click state.
+    metronome.prepare (sampleRate);
+    rtCountInActive = false;
+    rtFirstLoopComp = 0;
+    rtIdleClock = 0;
+    rtSeenCountInSerial = tempoControl.countInSerial.load (std::memory_order_relaxed);
+    rtMasterLength = 0;   // fresh timeline (device restart / test rigs)
+    rtClock = 0;
+    rtClockResync = false;
+    masterLength.store (0, std::memory_order_relaxed);
 
     lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);
 }

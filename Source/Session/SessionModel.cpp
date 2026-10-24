@@ -28,6 +28,8 @@ juce::String toJson (const SessionModel& m)
         root->setProperty ("toneId", m.toneId);
     if (! m.sections.isVoid())
         root->setProperty ("sections", m.sections);
+    if (! m.tempo.isVoid())
+        root->setProperty ("tempo", m.tempo);
 
     juce::Array<juce::var> tracks;
     for (int i = 0; i < NUM_TRACKS; ++i)
@@ -115,6 +117,8 @@ ParseResult fromJson (const juce::String& text)
     r.model.toneId     = root["toneId"].toString();
     if (root["sections"].isObject())
         r.model.sections = root["sections"];
+    if (root["tempo"].isObject())
+        r.model.tempo = root["tempo"];
 
     int64_t master = 0;
     if (root.hasProperty ("masterLoopLength") && ! readInt64 (root["masterLoopLength"], master))

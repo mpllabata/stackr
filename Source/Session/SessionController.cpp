@@ -51,7 +51,8 @@ juce::String SessionController::computeSignature() const
     const auto ui = captureUi();
     juce::String s;
     s << (juce::int64) ui.masterLoopLength << '|' << ui.masterTrack << '|'
-      << juce::JSON::toString (ui.sections, true).hashCode64() << '|';
+      << juce::JSON::toString (ui.sections, true).hashCode64() << '|'
+      << juce::JSON::toString (ui.tempo, true).hashCode64() << '|';
 
     for (int i = 0; i < NUM_TRACKS; ++i)
     {
@@ -218,6 +219,7 @@ void SessionController::saveTo (const juce::File& dest, std::function<void (bool
     model->masterLoopLength = ui.masterLoopLength;
     model->masterTrack = ui.masterTrack;
     model->sections = ui.sections;
+    model->tempo = ui.tempo;
     model->appVersion = JUCE_APPLICATION_VERSION_STRING;
     model->savedAt = juce::Time::getCurrentTime().toISO8601 (true);
     model->toneId = (host.getToneId && host.getToneId().isNotEmpty()) ? host.getToneId() : loadedToneId;

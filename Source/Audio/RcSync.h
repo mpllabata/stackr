@@ -18,6 +18,7 @@ struct MasterTimeline
     int64_t clock = 0;               ///< samples since the timeline started, at the START of this block
     bool    running = false;         ///< false = nothing is playing; clock is parked at 0
     int64_t compensationSamples = 0; ///< round-trip latency to shift a synced recording start by
+    int64_t forcedStartIn = -1;      ///< >= 0: a count-in is running; an Armed track starts exactly this many samples after the START of this block (M8)
 
     bool isActive() const noexcept { return masterLength > 0; }
 };

@@ -71,8 +71,7 @@ struct PedalActionRef
 
 inline bool pedalActionIsPlaceholder (PedalActionId id) noexcept
 {
-    return id == PedalActionId::DrumsStartStop
-        || id == PedalActionId::TapTempo;
+    return id == PedalActionId::DrumsStartStop;
 }
 
 const char* actionIdToString (PedalActionId id);
