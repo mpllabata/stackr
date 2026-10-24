@@ -147,7 +147,8 @@ void LoopEngine::processBlock (const float* input,
     // wrap-around seam never jumps. Retried next block if undo/redo holds the lock.
     const bool recordingJustClosed = lastProcessedState == LoopState::Recording
                                      && (state == LoopState::Playing || state == LoopState::Overdubbing);
-    if (recordingJustClosed && tryLock.isLocked())
+    if (recordingJustClosed && tryLock.isLocked()
+        && seamFadesPending.exchange (false, std::memory_order_acq_rel))
         applySeamFades();
     if (! recordingJustClosed || tryLock.isLocked())
         lastProcessedState = state;
@@ -281,6 +282,8 @@ void LoopEngine::recordInto (const float* input, int numSamples, float inputGain
         // A synced recording keeps its timeline phase: next block aligns the playhead.
         if (syncedPhase)
             trackState.alignAfterRecord.store (true, std::memory_order_release);
+        // Auto-close also needs its seam fades (applied on the next block / by startOverdub).
+        seamFadesPending.store (true, std::memory_order_release);
         trackState.loopState.store (static_cast<int> (LoopState::Playing), std::memory_order_release);
     }
 }
@@ -570,6 +573,7 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
     syncedRecording = false;
     syncedPhase = false;
     phaseOrigin = 0;
+    seamFadesPending.store (false, std::memory_order_relaxed);
 
     // Release store ensures preceding relaxed stores are visible before state change
     trackState.loopState.store (static_cast<int> (LoopState::Recording),
@@ -637,6 +641,8 @@ void LoopEngine::stopRecordingAndPlay()
     trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
     trackState.hasPendingPlayPos.store (true, std::memory_order_release);
 
+    seamFadesPending.store (true, std::memory_order_release);
+
     // Release store on loopState ensures loopLength store is visible
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
@@ -677,6 +683,7 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
         trackState.hasPendingPlayPos.store (true, std::memory_order_release);
     }
 
+    seamFadesPending.store (true, std::memory_order_release);
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
@@ -736,6 +743,14 @@ void LoopEngine::startOverdub()
     // Snapshot current loopBuf into undoBuf (message thread holds lock during copy)
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+        // The audio thread may not have run its first post-record block yet; apply the
+        // seam fades now so the undo snapshot is the faded loop (else undo clicks at the seam).
+        // This writes loopBuf from the message thread. Under bufferSwapLock the audio thread's
+        // try-lock fails this block and it plays loopBuf lock-free while we write: a benign,
+        // one-time race (a few samples at the very head/tail of a loop that was just closed),
+        // same trade-off as the undo/redo copies below.
+        if (seamFadesPending.exchange (false, std::memory_order_acq_rel))
+            applySeamFades();
         undoBuf.copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
@@ -812,6 +827,7 @@ void LoopEngine::clear()
         clearBufferPrefix (loopBuf, previousUsedSamples);
         clearBufferPrefix (undoBuf, previousUsedSamples);
         clearBufferPrefix (redoBuf, previousUsedSamples);
+        seamFadesPending.store (false, std::memory_order_relaxed);
     }
 
     layerSnapshots.clear();

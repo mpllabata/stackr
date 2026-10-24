@@ -2,6 +2,8 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "PluginScan.h"
+
 #include <atomic>
 #include <functional>
 #include <vector>
@@ -38,11 +40,9 @@
         persisted state; the synchronous addPlugin()/loadPreset() are fine for
         VST3/AUv2 and tests.
 
-    Known simplification (first pass, see .planning/phases/08-tone-chain/08-01-PLAN.md):
-    scanning is currently IN-PROCESS (juce::PluginDirectoryScanner). The design
-    calls for out-of-process scanning so a plugin that crashes while being
-    probed doesn't take the whole app down during discovery -- that hardening
-    is not yet implemented and should land before this ships to a real user.
+    Scanning is OUT-OF-PROCESS (PluginScan.h): the app relaunches itself with
+    --scan-plugin so a plugin that crashes while being probed cannot take the looper down.
+    Loading a chosen plugin stays in-process (latency).
 */
 class InputPluginChain
 {
@@ -66,8 +66,24 @@ public:
     void processBlock (const float* inputMono, float* const* outputStereo, int numSamples) noexcept;
 
     //==========================================================================
-    // Plugin discovery -- message thread only. See class doc: in-process for now.
-    void scanForPlugins();
+    // Plugin discovery -- message thread only. Probing happens in a CHILD PROCESS (PluginScan.h);
+    // a plugin that crashes/hangs/fails the probe is blacklisted and never offered or loaded.
+    // Both calls are asynchronous: callbacks run on the message thread.
+
+    /** Scans the default locations of every format in the background and adds the plugins that
+        probed cleanly to the known list. retryBlacklisted clears the blacklist first. */
+    void scanForPluginsAsync (bool retryBlacklisted = false,
+                              std::function<void (const juce::String& currentPlugin)> progress = {},
+                              std::function<void (int added, int blacklisted)> done = {});
+
+    /** Probes one plugin file out-of-process (e.g. a known install path). `done` gets the plugin
+        types it exposes (empty + error text on failure/blacklisted). */
+    void scanFileAsync (const juce::File& file,
+                        std::function<void (std::shared_ptr<juce::OwnedArray<juce::PluginDescription>>,
+                                            const juce::String& error)> done);
+
+    pluginscan::Blacklist& getBlacklist() noexcept { return blacklist; }
+    pluginscan::Scanner&   getScanner() noexcept   { return scanner; }
     const juce::KnownPluginList& getKnownPlugins() const noexcept { return knownPluginList; }
 
     //==========================================================================
@@ -79,10 +95,6 @@ public:
         (e.g. the plugin failed to instantiate) -- callers must check before using the result. */
     NodeID addPlugin (const juce::PluginDescription& description);
     void   removePlugin (NodeID nodeId);
-
-    /** Reads the plugin types a single plugin file/bundle exposes (no directory scan). Message thread.
-        Returns an empty array if no registered format recognises the file. */
-    juce::OwnedArray<juce::PluginDescription> findPluginTypesInFile (const juce::File& file);
 
     /** Appends a plugin using createPluginInstanceAsync (required for AUv3; never blocks the message
         thread). `done` runs on the message thread: valid NodeID on success, else invalid + error text.
@@ -176,6 +188,8 @@ private:
     //==========================================================================
     juce::AudioPluginFormatManager formatManager;
     juce::KnownPluginList knownPluginList;
+    pluginscan::Blacklist blacklist;
+    pluginscan::Scanner scanner { knownPluginList, blacklist }; // joined in its dtor; declared after the above
 
     juce::AudioProcessorGraph graph;
     NodeID audioInNodeId, audioOutNodeId;
