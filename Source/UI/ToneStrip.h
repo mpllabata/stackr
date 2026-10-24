@@ -47,6 +47,11 @@ public:
     void prevTone()  { switcher->prev();  afterToneRequest(); }
     void firstTone() { switcher->first(); afterToneRequest(); }
 
+    /** Sessions (M6): id of the requested/active tone ("" when none), and a switch to a library tone by id
+        (adds it to the active list if needed). Returns false if no such tone exists in the library. */
+    juce::String getActiveToneId() const { return toneList.getCurrentId(); }
+    bool switchToToneId (const juce::String& id);
+
     /** Extra latency (ms) the chain adds, for the latency readout. 0 when no plugin or bypassed. */
     double getChainLatencyMs() const;
 

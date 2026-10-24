@@ -270,6 +270,20 @@ void ToneStrip::afterToneRequest()
         stopTimer();
 }
 
+bool ToneStrip::switchToToneId (const juce::String& id)
+{
+    if (id.isEmpty() || findTone (id) == nullptr)
+        return false;
+    if (! toneList.contains (id))
+        toneList.add (id);
+    if (toneList.getCurrentId() == id)
+        switcher->requestCurrent();
+    else
+        switcher->goTo (toneList.indexOf (id));
+    afterToneRequest();
+    return true;
+}
+
 void ToneStrip::timerCallback()
 {
     switcher->tick();

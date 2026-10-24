@@ -44,6 +44,13 @@ public:
     //==========================================================================
     void systemRequestedQuit() override
     {
+        // Ask about unsaved session changes first (async dialog); fall back to a plain quit.
+        if (mainWindow != nullptr)
+            if (auto* mc = dynamic_cast<MainComponent*> (mainWindow->getContentComponent()))
+            {
+                mc->requestQuit();
+                return;
+            }
         quit();
     }
 
