@@ -2,6 +2,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "TrackState.h"
 #include "RcSync.h"
+#include "Declick.h"
 #include <atomic>
 #include <vector>
 
@@ -228,6 +229,9 @@ private:
                           float inputGain, float targetEnvelope);
     LoopState lastProcessedState = LoopState::Empty;
     int       declickSamples     = 240;
+    DeclickGhost ghost;   // fades out what a stop/clear/undo/redo/cancel removes (see Declick.h)
+    /** Message thread: snapshot the audio about to be removed, if a loop is sounding. True = publish() it afterwards. */
+    bool captureGhostIfSounding();
     float     overdubEnvelope    = 0.0f;
 
     // RC sync (audio thread only, except buffers allocated in prepare()).

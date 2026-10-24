@@ -145,11 +145,10 @@ bool basicRecordOverdubUndoRedo (int blockSize)
     return r.finish();
 }
 
-// 1b: KNOWN ISSUES, disabled. Run by name: `VirtualGigTests transitions_click_free` ------------------------------------
-// With strictTransitions every user-initiated hard start/stop/swap counts as a click failure. Each block below isolates one.
+// 1b: every user-initiated start/stop/swap must be click-free (declick fades). Each block below isolates one ------------
 bool transitionsClickFree()
 {
-    GigConfig c; c.blockSize = 256; c.strictTransitions = true;
+    GigConfig c; c.blockSize = 256; 
     GigRig r ("transitions_click_free", c);
     recordFirstLoop (r, 0, 0, 2000);
     r.run (500);
@@ -160,6 +159,26 @@ bool transitionsClickFree()
     for (int i = 0; i < 4; ++i) { r.ctl->spaceBar(); r.run (700 + 90 * i); r.ctl->spaceBar(); r.run (900 + 110 * i); }                 // stop / resume
     laterLoop (r, 1, -100, 1, 40, false, 2);                                                                                           // late close
     r.hold (1); r.run (1500);                                                                                                          // clear while playing
+    return r.finish();
+}
+
+// 1c: clearing a ~5 minute loop: the (slow) zeroing runs on the message thread while audio keeps rendering ----------
+bool clearLongLoop()
+{
+    GigConfig c; c.blockSize = 256; c.maxRecordingMs = 6.0 * 60000.0;
+    GigRig r ("clear_5_minute_loop", c);
+    r.guitar.setPhrase (0);
+    r.run (30);
+    r.tap (0);
+    r.run (4.9 * 60.0 * 1000.0);                    // ~4.9 minutes, close to the 5 minute buffer
+    r.tap (0);
+    r.run (700);
+    r.expectState (0, LoopState::Playing, "long loop closed");
+    r.run (3000);
+    r.onMessageThread ([&r] { r.ctl->clearAllTracks(); });   // zeroing ~14M samples while the audio thread keeps running
+    r.run (500);
+    r.expectState (0, LoopState::Empty, "cleared");
+    r.expectSettled ("after clearing the long loop");
     return r.finish();
 }
 
@@ -604,6 +623,7 @@ bool deviceRestart()
 
     // The device restarts between two callbacks: buffers reallocated, everything reset.
     r.eng.prepareForTesting (SR, c.blockSize);
+    r.resetClickBaseline();                         // a real restart stops the stream: no continuity to judge across it
     r.eng.getAudioState().roundTripLatencyMs.store (0.0);
     r.eng.getAudioState().monitorGain.store (c.monitor);
     r.run (300);                                    // the UI timer notices prepareEpoch changing
@@ -841,8 +861,8 @@ struct Scenario { const char* name; bool (*fn)(); const char* disabledBecause; }
 #define S(name, expr) { name, [] { return (expr); }, nullptr }
 const Scenario kScenarios[] = {
     S ("basic_record_overdub_undo_redo",      basicRecordOverdubUndoRedo (256)),
-    { "transitions_click_free", [] { return transitionsClickFree(); },
-      "TODO KNOWN BUGS (no fade on user-initiated transitions): LoopEngine::undoOverdub/redoOverdub/cancelOverdub swap loopBuf under the playhead (LoopEngine.cpp ~l.930/967/845); stop()/clear() hard-cut and resume()/loop-close start playback mid-waveform. Output steps by the loop's instantaneous level. Fix = RT-side declick crossfade/ramp in mixLoopSection." },
+    S ("transitions_click_free",              transitionsClickFree()),
+    S ("clear_5_minute_loop",                 clearLongLoop()),
     S ("pedal_gestures",                      pedalGestures (256)),
     S ("rc_sync_early_late_1x_2x_3x",         rcSync (256, 0.0, "rc_sync_early_late_1x_2x_3x")),
     S ("rc_sync_with_latency_compensation",   rcSync (128, 10.0, "rc_sync_with_latency_compensation")),
