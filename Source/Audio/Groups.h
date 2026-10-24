@@ -343,8 +343,23 @@ inline int stepBefore (const GroupsConfig& c, int from, const ContentMask& has) 
     - from a Step (or Exclusive) group with a later step: Go it.
     - past the last step: the sequence's End of list rule (Start over / Stop / Keep last).
     - from a non-step group with no later step: the first step (a plain jump into the sequence). */
+/** With no Step groups the sequence keys cycle through the Exclusive groups that have content (keeps migrated
+    "next section" pedals working): the next/previous one after `from`, wrapping around. */
+inline StepResult cycleExclusive (const GroupsConfig& c, int from, int dir, const ContentMask& has) noexcept
+{
+    for (int i = 1; i <= MAX_GROUPS; ++i)
+    {
+        const int g = (((from + dir * i) % MAX_GROUPS) + MAX_GROUPS) % MAX_GROUPS;
+        if (g != from && c.g[(size_t) g].mode == Mode::Exclusive && has[(size_t) g])
+            return { StepKind::Go, g };
+    }
+    return {};
+}
+
 inline StepResult nextStep (const GroupsConfig& c, int from, const ContentMask& has) noexcept
 {
+    if (c.numSteps() == 0)
+        return cycleExclusive (c, from, +1, has);
     const int n = stepAfter (c, from, has);
     if (n >= 0)
         return { StepKind::Go, n };
@@ -366,6 +381,8 @@ inline StepResult nextStep (const GroupsConfig& c, int from, const ContentMask& 
 /** "Previous step": the nearest earlier step with content. No wrap-around (stage-safe): Stay at the first. */
 inline StepResult prevStep (const GroupsConfig& c, int from, const ContentMask& has) noexcept
 {
+    if (c.numSteps() == 0)
+        return cycleExclusive (c, from < 0 ? MAX_GROUPS : from, -1, has);
     const int p = stepBefore (c, from < 0 ? MAX_GROUPS : from, has);
     return p >= 0 ? StepResult { StepKind::Go, p } : StepResult {};
 }
@@ -392,7 +409,9 @@ enum class TrackAction : uint8_t
     StartTop,      ///< stopped in the incoming group: start from the top of its loop with a fade-in
     StartRejoin,   ///< stopped in the incoming group: rejoin the master timeline (phase-locked), fade-in
     Resume,        ///< sounding (maybe fading out / finishing) in the incoming group: keep playing, fade back in
-    CancelArm      ///< armed record start in an outgoing group: drop it
+    CancelArm,     ///< armed record start in an outgoing group: drop it
+    StopNow,       ///< the track is exactly at its loop end: stop right here (its wrap fade has already ended), no audio after
+    ArmWrapFade    ///< (re)arm the track's positional fade that ENDS at its loop end over `fade` samples (0 = disarm)
 };
 
 struct TrackCmd
@@ -424,7 +443,8 @@ inline FadeTimes makeFadeTimes (const GroupsConfig& c, int64_t beatSamples, doub
 /** What each track does when the live group changes to `target` (-1 = stop the live group, nobody starts).
     `fromTop`: the incoming group starts from the top of its loops (change at a loop boundary) instead of
     rejoining the master timeline (Immediate). Free groups are never touched. */
-inline ChangePlan planChange (const GroupsConfig& c, int target, bool fromTop, const TrackViews& tv, const FadeTimes& ft) noexcept
+inline ChangePlan planChange (const GroupsConfig& c, int target, bool fromTop, const TrackViews& tv, const FadeTimes& ft,
+                              const std::array<bool, MAX_TRACKS>& atWrap = {}) noexcept
 {
     ChangePlan p {};
     for (int t = 0; t < MAX_TRACKS; ++t)
@@ -450,9 +470,11 @@ inline ChangePlan planChange (const GroupsConfig& c, int target, bool fromTop, c
         {
             switch (out)
             {
-                case Outgoing::Cut:       p[(size_t) t] = { TrackAction::FadeOut, ft.declick }; break;
+                // A track that wraps exactly at the change must not play its downbeat under the incoming group:
+                // Cut / Let it finish stop it right at the wrap (the loop tail is already faded by the seam fade).
+                case Outgoing::Cut:       p[(size_t) t] = atWrap[(size_t) t] ? TrackCmd { TrackAction::StopNow, 0 } : TrackCmd { TrackAction::FadeOut, ft.declick }; break;
                 case Outgoing::FadeOut:   p[(size_t) t] = { TrackAction::FadeOut, ft.fade };    break;
-                case Outgoing::LetFinish: p[(size_t) t] = { TrackAction::LetFinish, ft.declick }; break;
+                case Outgoing::LetFinish: p[(size_t) t] = atWrap[(size_t) t] ? TrackCmd { TrackAction::StopNow, 0 } : TrackCmd { TrackAction::LetFinish, ft.declick }; break;
             }
         }
         else if (st == LoopState::Armed)
@@ -582,11 +604,72 @@ public:
     }
     void requestStop (int timingOverride = (int) Timing::LoopEnd) noexcept { requestSwitch (STOP_TARGET, timingOverride); }
     void cancelSwitch() noexcept { queueWord.store (0, std::memory_order_release); }
-    /** MESSAGE THREAD, layout edits / init / clear: set the live group, drop any queue, restart the counter. */
+    /** MESSAGE THREAD, init / clear / session load: set the live group, drop any queue, restart the counter and
+        make the audio thread forget its "let it finish" marks (resetSerial). */
     void setCurrent (int group) noexcept
     {
+        pendingWord.store (0u, std::memory_order_release);      // a hand-over computed for the old state would misapply
         queueWord.store (0, std::memory_order_release);
         repeatDone.store (0, std::memory_order_release);
+        currentGroup.store (group, std::memory_order_release);
+        requestRuntimeReset();
+    }
+    void requestRuntimeReset() noexcept { resetCounter.fetch_add (1, std::memory_order_release); }
+    int  resetSerial() const noexcept { return resetCounter.load (std::memory_order_acquire); }
+
+    /** MESSAGE THREAD, a group config edit: publishes `c` and hands the audio thread how to carry the live group
+        over (applied atomically at the start of its next block, so an automatic advance can never be overwritten).
+        remap[oldGroup] = the new index of the group holding the same tracks (-1 none); fallback = the live group to
+        use when the remapped one is not an exclusive/step group; reset = membership or a mode changed: drop the
+        queued change, restart the repeat counter and forget "let it finish" marks. Several edits before the audio
+        thread looks are composed. */
+    void applyConfig (const GroupsConfig& c, const std::array<int, MAX_GROUPS>& remap, int fallback, bool reset) noexcept
+    {
+        publish (c);
+        uint32_t add = kPendingValid | (reset ? kPendingReset : 0u) | (uint32_t) (fallback + 1) << 16;
+        for (int g = 0; g < MAX_GROUPS; ++g)
+            add |= (uint32_t) (remap[(size_t) g] + 1) << (4 * g);
+        uint32_t old = pendingWord.load (std::memory_order_acquire);
+        for (;;)
+        {
+            uint32_t w = add;
+            if (old & kPendingValid)                          // compose with an edit the audio thread has not seen yet
+            {
+                w = kPendingValid | ((old & kPendingReset) | (add & kPendingReset)) | (add & 0xF0000u);
+                for (int g = 0; g < MAX_GROUPS; ++g)
+                {
+                    const int r1 = (int) ((old >> (4 * g)) & 0xFu) - 1;
+                    const int r2 = r1 < 0 ? -1 : (int) ((add >> (4 * r1)) & 0xFu) - 1;
+                    w |= (uint32_t) (r2 + 1) << (4 * g);
+                }
+            }
+            if (pendingWord.compare_exchange_weak (old, w, std::memory_order_acq_rel))
+                break;
+        }
+    }
+
+    struct Pending { bool valid = false, reset = false; std::array<int, MAX_GROUPS> remap { -1, -1, -1, -1 }; int fallback = -1; };
+    /** AUDIO THREAD: takes the pending config hand-over (call BEFORE config(): the config is published first). */
+    Pending takePending() noexcept
+    {
+        Pending p;
+        const uint32_t w = pendingWord.exchange (0u, std::memory_order_acq_rel);
+        if (! (w & kPendingValid))
+            return p;
+        p.valid = true;
+        p.reset = (w & kPendingReset) != 0;
+        p.fallback = (int) ((w >> 16) & 0xFu) - 1;
+        for (int g = 0; g < MAX_GROUPS; ++g)
+            p.remap[(size_t) g] = (int) ((w >> (4 * g)) & 0xFu) - 1;
+        return p;
+    }
+    void setCurrentFromAudio (int group, bool dropQueue) noexcept
+    {
+        if (dropQueue)
+        {
+            queueWord.store (0, std::memory_order_release);
+            repeatDone.store (0, std::memory_order_release);
+        }
         currentGroup.store (group, std::memory_order_release);
     }
     void reset() noexcept { setCurrent (-1); }
@@ -624,13 +707,16 @@ private:
     std::atomic<int>      repeatDone { 0 };
     std::atomic<int>      serial { 0 };
     std::atomic<int>      fromGroup { -1 };
+    std::atomic<uint32_t> pendingWord { 0 };
+    std::atomic<int>      resetCounter { 0 };
+    static constexpr uint32_t kPendingValid = 1u << 31, kPendingReset = 1u << 30;
 };
 
 //==============================================================================
 /** One thing to do inside a block, at sample `offset` from the block start. */
 struct Event
 {
-    enum class Kind : uint8_t { Change, TrackStop };
+    enum class Kind : uint8_t { Change, TrackStop, Reconcile };   // Reconcile: a config edit left tracks sounding outside the live group
     Kind    kind = Kind::Change;
     int64_t offset = 0;
     int     track = -1;          ///< TrackStop: the track that reached its own loop end
@@ -653,7 +739,7 @@ struct BlockPlan
 class GroupRuntime
 {
 public:
-    void reset() noexcept { finishing = {}; zeroWrapTrack = -1; }
+    void reset() noexcept { finishing = {}; zeroWrapTrack = -1; armedFade = { -1, -1, -1, -1 }; }   // -1: unknown, re-sent
     bool isFinishing (int t) const noexcept { return finishing[(size_t) t]; }
 
     /** Plans the events inside this block and commits the shared state (current/queued/repeat counter) for them.
@@ -661,9 +747,48 @@ public:
     BlockPlan plan (GroupControl& ctl, const BlockCtx& ctx) noexcept
     {
         BlockPlan out;
-        const auto cfg = ctl.config();
         const int n = ctx.numSamples;
         const auto& tv = ctx.tracks;
+
+        // Clear / session load / device restart: forget marks that may refer to reassigned tracks.
+        if (const int rs = ctl.resetSerial(); rs != seenReset)
+        {
+            seenReset = rs;
+            reset();
+        }
+
+        // A group config edit: carry the live group over atomically (pending is read BEFORE the config, which is
+        // published first, so a seen hand-over always comes with its config).
+        const auto pending = ctl.takePending();
+        const auto cfg = ctl.config();
+        if (pending.valid)
+        {
+            int cur0 = ctl.current();
+            int nc = cur0 >= 0 ? pending.remap[(size_t) cur0] : -1;
+            if (nc < 0 || ! cfg.inSet (nc))
+                nc = (pending.fallback >= 0 && cfg.inSet (pending.fallback)) ? pending.fallback : -1;
+            ctl.setCurrentFromAudio (nc, pending.reset);
+            if (pending.reset)
+                reset();
+            ChangePlan stray {};
+            bool any = false;
+            for (int t = 0; t < MAX_TRACKS; ++t)
+            {
+                const int g = cfg.groupOf[(size_t) t];
+                if (cfg.inSet (g) && g != nc && isSounding (tv[(size_t) t].state))
+                {
+                    stray[(size_t) t] = { TrackAction::FadeOut, msToSamples (ctx.sampleRate, DECLICK_MS) };
+                    any = true;
+                }
+            }
+            if (any)
+            {
+                Event e;
+                e.kind = Event::Kind::Reconcile;
+                e.cmd = stray;
+                push (out, e);
+            }
+        }
         const uint32_t word = ctl.loadQueue();
         const int cur = ctl.current();
 
@@ -674,10 +799,12 @@ public:
             if (finishing[(size_t) t] && ! isSounding (tv[(size_t) t].state)) finishing[(size_t) t] = false;
             anyFinishing = anyFinishing || finishing[(size_t) t];
         }
-        if (word == 0 && ! anyFinishing && (cur < 0 || ! cfg.isStep (cur)))
+        bool anyArmed = false;
+        for (int t = 0; t < MAX_TRACKS; ++t) anyArmed = anyArmed || armedFade[(size_t) t] != 0;
+        if (word == 0 && ! anyFinishing && ! anyArmed && (cur < 0 || ! cfg.isStep (cur)))
         {
             zeroWrapTrack = -1;      // nothing can happen in this block
-            return out;
+            return out;       // (a Reconcile event, if any, is already in `out`)
         }
 
         const auto ft = makeFadeTimes (cfg, ctx.beatSamples, ctx.sampleRate);
@@ -686,6 +813,9 @@ public:
 
         // ---- 1. a queued change (the user wins over everything automatic)
         bool haveChange = false;
+        bool qValid = false;            // a queued change is pending (due now or later): outgoing tracks get a fade that ends at their wrap
+        int64_t qOff = 0;
+        int qTarget = -1;
         Event chg;
         if (word != 0)
         {
@@ -706,57 +836,61 @@ public:
                 if (timing != (int) Timing::LoopEnd && timing != TIMING_MASTER_BOUNDARY && anyOutgoingOverdub (cfg, target, tv))
                     timing = (int) Timing::LoopEnd;
                 const int64_t off = changeOffset (timing, ctx, cycle);
+                qValid = true;
+                qOff = off;
+                qTarget = isStop ? -1 : target;
                 if (off < n && ctl.consumeQueue (word))
                 {
                     chg.kind = Event::Kind::Change;
                     chg.offset = off;
                     chg.to = isStop ? -1 : target;
-                    chg.fromTop = timing != (int) Timing::Immediate;
+                    chg.fromTop = timing == (int) Timing::LoopEnd || timing == TIMING_MASTER_BOUNDARY;   // Immediate / Next bar rejoin the master phase
                     haveChange = true;
                 }
             }
         }
 
-        // ---- 2. automatic advance / repeat counting (only when the live group is a Step)
-        int64_t cycleWrapAt = -1;
-        bool wrapCounted = false;
+        // ---- 2. automatic advance / repeat counting (only when the live group is a Step).
+        // Every cycle-track wrap inside the block is counted (loops shorter than a block wrap several times).
         if (cur >= 0 && cfg.isStep (cur) && cycle >= 0)
         {
             const auto& v = tv[(size_t) cycle];
-            const int64_t p = samplesSinceWrap (v.length, v.pos);
-            const int64_t wNext = p == 0 ? v.length : v.length - p;      // the next wrap strictly after the block start
+            const int64_t len = v.length;
+            const int64_t p = samplesSinceWrap (len, v.pos);
             const bool zeroOk = p == 0 && zeroWrapTrack == cycle;         // it wrapped exactly at the end of the last block
-            cycleWrapAt = zeroOk ? 0 : (wNext < n ? wNext : -1);
-            zeroWrapTrack = wNext == n ? cycle : -1;
-            wrapCounted = cycleWrapAt >= 0 && (! haveChange || cycleWrapAt < chg.offset);
+            int64_t w = zeroOk ? 0 : (p == 0 ? len : len - p);
+            zeroWrapTrack = ((p + n) % len == 0) ? cycle : -1;
+            const int rep = cfg.repeatCount (cur);
+            const bool pendingReq = ctl.loadQueue() != 0 || haveChange;   // a manual request wins over the countdown
+            int done = ctl.repeatsDone();
+            bool counted = false;
+            while (w < n && (! haveChange || w < chg.offset))
+            {
+                counted = true;
+                done = std::min (done + 1, MAX_REPEAT_COUNT);
+                if (cfg.advance == Advance::Auto && rep > 0 && done >= rep && ! pendingReq && ! anyRecording (cfg, cur, tv))
+                {
+                    const auto r = autoAdvance (cfg, cur, has);
+                    if (r.kind == StepKind::Go && r.target == cur)
+                        done = 0;                                        // back to the same step: just restart the count
+                    else if (r.kind == StepKind::Go || r.kind == StepKind::StopSequence)
+                    {
+                        chg.kind = Event::Kind::Change;
+                        chg.offset = w;
+                        chg.to = r.kind == StepKind::Go ? r.target : -1;
+                        chg.fromTop = true;
+                        chg.automatic = true;
+                        haveChange = true;
+                        break;
+                    }
+                }
+                w += len;
+            }
+            if (counted)
+                ctl.setRepeatsDone (rep > 0 ? std::min (done, rep) : done);
         }
         else
             zeroWrapTrack = -1;
-
-        if (wrapCounted)
-        {
-            const int done = std::min (ctl.repeatsDone() + 1, MAX_REPEAT_COUNT);
-            const int rep = cfg.repeatCount (cur);
-            ctl.setRepeatsDone (rep > 0 ? std::min (done, rep) : done);
-
-            const bool pending = ctl.loadQueue() != 0 || haveChange;   // a manual request wins over the countdown
-            if (cfg.advance == Advance::Auto && rep > 0 && done >= rep && ! pending
-                && ! anyRecording (cfg, cur, tv))
-            {
-                const auto r = autoAdvance (cfg, cur, has);
-                if (r.kind == StepKind::Go && r.target == cur)
-                    ctl.setRepeatsDone (0);                              // back to the same step: just restart the count
-                else if (r.kind == StepKind::Go || r.kind == StepKind::StopSequence)
-                {
-                    chg.kind = Event::Kind::Change;
-                    chg.offset = cycleWrapAt;
-                    chg.to = r.kind == StepKind::Go ? r.target : -1;
-                    chg.fromTop = true;
-                    chg.automatic = true;
-                    haveChange = true;
-                }
-            }
-        }
 
         // ---- 3. finish stops that happen BEFORE the change (or all of them when there is none)
         std::array<bool, MAX_TRACKS> stoppedBefore {};
@@ -766,7 +900,7 @@ public:
             if (! finishing[(size_t) t]) continue;
             const auto& v = tv[(size_t) t];
             const int64_t w = samplesToWrap (v.length, v.pos);
-            if (w < n && (! haveChange || w <= changeAt))
+            if (w < n && (! haveChange || w < changeAt || (w == changeAt && cfg.groupOf[(size_t) t] != chg.to)))
             {
                 Event e;
                 e.kind = Event::Kind::TrackStop;
@@ -786,14 +920,18 @@ public:
             auto views = tv;
             for (int t = 0; t < MAX_TRACKS; ++t)
                 if (stoppedBefore[(size_t) t]) views[(size_t) t].state = LoopState::Stopped;
-            chg.cmd = planChange (cfg, chg.to, chg.fromTop, views, ft);
+            std::array<bool, MAX_TRACKS> atWrap {};
+            for (int t = 0; t < MAX_TRACKS; ++t)
+                atWrap[(size_t) t] = tv[(size_t) t].length > 0 && isSounding (tv[(size_t) t].state)
+                                  && samplesSinceWrap (tv[(size_t) t].length, tv[(size_t) t].pos + chg.offset) == 0;
+            chg.cmd = planChange (cfg, chg.to, chg.fromTop, views, ft, atWrap);
 
             for (int t = 0; t < MAX_TRACKS; ++t)
             {
                 const auto a = chg.cmd[(size_t) t].action;
                 if (a == TrackAction::Resume || a == TrackAction::StartTop || a == TrackAction::StartRejoin)
                     finishing[(size_t) t] = false;                      // coming back into the live group: keep playing
-                else if (a == TrackAction::FadeOut || a == TrackAction::CancelArm)
+                else if (a == TrackAction::FadeOut || a == TrackAction::CancelArm || a == TrackAction::StopNow)
                     finishing[(size_t) t] = false;
                 else if (a == TrackAction::LetFinish)
                     finishing[(size_t) t] = true;
@@ -812,6 +950,8 @@ public:
                     }
             }
 
+            for (int t = 0; t < MAX_TRACKS; ++t)
+                if (chg.cmd[(size_t) t].action != TrackAction::None) armedFade[(size_t) t] = 0;   // the engine clears it on stop/resume
             ctl.applyChange (chg.to);
             if (! push (out, chg)) { /* cannot happen: at most 5 events */ }
 
@@ -852,6 +992,42 @@ public:
                     push (out, e);
                     finishing[(size_t) t] = false;
                 }
+            }
+        }
+
+        // ---- 5. fades that END at the wrap: tracks that will stop exactly at their loop end (Cut / Let it finish) get a
+        // positional fade over their last samples, so nothing (not even an un-faded overdub layer) is cut in the middle.
+        {
+            std::array<int, MAX_TRACKS> want {};
+            for (int t = 0; t < MAX_TRACKS; ++t)
+            {
+                const auto& v = tv[(size_t) t];
+                const int g = cfg.groupOf[(size_t) t];
+                if (finishing[(size_t) t] && isSounding (v.state))
+                    want[(size_t) t] = ft.start;
+                else if (qValid && ! haveChange && cfg.inSet (g) && g != qTarget && isSounding (v.state) && v.length > 0
+                         && samplesSinceWrap (v.length, v.pos + qOff) == 0)
+                {
+                    const auto o = cfg.g[(size_t) g].outgoing;
+                    if (o == Outgoing::Cut)            want[(size_t) t] = ft.declick;
+                    else if (o == Outgoing::LetFinish) want[(size_t) t] = ft.start;
+                }
+            }
+            ChangePlan arm {};
+            bool any = false;
+            for (int t = 0; t < MAX_TRACKS; ++t)
+                if (want[(size_t) t] != armedFade[(size_t) t])
+                {
+                    arm[(size_t) t] = { TrackAction::ArmWrapFade, want[(size_t) t] };
+                    armedFade[(size_t) t] = want[(size_t) t];
+                    any = true;
+                }
+            if (any)
+            {
+                Event e;
+                e.kind = Event::Kind::Reconcile;
+                e.cmd = arm;
+                push (out, e);
             }
         }
 
@@ -899,6 +1075,8 @@ private:
     }
 
     std::array<bool, MAX_TRACKS> finishing {};
+    std::array<int, MAX_TRACKS> armedFade {};   ///< wrap-fade length last commanded per track (0 = none)
+    int seenReset = 0;
     int zeroWrapTrack = -1;   ///< the cycle track that wraps exactly at the end of the previous block
 };
 

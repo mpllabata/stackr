@@ -905,42 +905,52 @@ void MainComponent::applyGroupsConfig (const groups::GroupsConfig& in, bool pers
     l.normalise();
     const auto old = groupsConfig;
     auto& ctl = audioEngine.getGroups();
-    const int oldCur = ctl.current();
-    ctl.cancelSwitch();          // drop any queued change BEFORE the new config is visible (indices change)
     groupsConfig = l;
-    ctl.publish (l);
 
-    // Keep "live" on the same TRACKS: remap through the old config; otherwise whatever is sounding, else the first group.
-    int cur = -1;
-    if (oldCur >= 0)
-    {
-        const int t0 = old.firstTrack (oldCur);
-        if (t0 >= 0)
-            cur = l.groupForTrack (t0);
-    }
-    if (cur < 0 || ! l.inSet (cur))
-    {
-        cur = -1;
-        for (int t = 0; t < NUM_TRACKS && cur < 0; ++t)
-        {
-            const auto st = audioEngine.getLoopEngine (t).getState();
-            if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
-                && l.inSet (l.groupForTrack (t)))
-                cur = l.groupForTrack (t);
-        }
-        if (cur < 0)
-            cur = defaultCurrentGroup();
-    }
-    ctl.setCurrent (cur);
+    // Membership or a mode changed: the queue, repeat counter and "let it finish" marks are reset. Any other edit
+    // (rename, timing, transitions, repeats ...) leaves a queued change and the running count alone.
+    bool reset = old.groupOf != l.groupOf;
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
+        reset = reset || old.g[(size_t) g].mode != l.g[(size_t) g].mode;
 
-    // Only the live group may sound: loops that the new config put in another exclusive/step group are stopped.
-    for (int t = 0; t < NUM_TRACKS; ++t)
+    // Keep "live" on the same TRACKS: map every old group to the new group that holds its first track.
+    std::array<int, groups::MAX_GROUPS> remap {};
+    for (int g = 0; g < groups::MAX_GROUPS; ++g)
     {
-        const int g = l.groupForTrack (t);
-        auto& le = audioEngine.getLoopEngine (t);
-        const auto st = le.getState();
-        if (l.inSet (g) && g != cur && (st == LoopState::Playing || st == LoopState::Overdubbing))
-            le.stop();
+        const int t0 = old.firstTrack (g);
+        remap[(size_t) g] = t0 >= 0 ? l.groupForTrack (t0) : -1;
+    }
+    // Fallback live group: whatever is sounding in an exclusive/step group, else the first one with content.
+    int fallback = -1;
+    for (int t = 0; t < NUM_TRACKS && fallback < 0; ++t)
+    {
+        const auto st = audioEngine.getLoopEngine (t).getState();
+        if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+            && l.inSet (l.groupForTrack (t)))
+            fallback = l.groupForTrack (t);
+    }
+    if (fallback < 0)
+        fallback = defaultCurrentGroup();
+
+    auto* device = audioEngine.getDeviceManager().getCurrentAudioDevice();
+    if (device != nullptr && device->isPlaying())
+    {
+        // The audio thread applies the hand-over atomically at its next block (so an automatic advance that lands
+        // meanwhile is never overwritten) and fades out anything it finds sounding outside the live group (no click).
+        ctl.applyConfig (l, remap, fallback, reset);
+    }
+    else
+    {
+        // No audio thread running: nothing can race, set everything now (also keeps the UI right).
+        const int oldCur = ctl.current();
+        ctl.publish (l);
+        int cur = (oldCur >= 0) ? remap[(size_t) oldCur] : -1;
+        if (cur < 0 || ! l.inSet (cur))
+            cur = fallback;
+        if (reset)
+            ctl.setCurrent (cur);
+        else
+            ctl.setCurrentFromAudio (cur, false);
     }
 
     if (persist)

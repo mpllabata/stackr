@@ -116,6 +116,12 @@ public:
     void sectionStartFromTop (int fadeSamples, int64_t clock, bool timelineActive) noexcept;
     /** Overdubbing -> Playing (the layer is committed up to this sample), no fade, keeps playing. */
     void sectionEndOverdub() noexcept;
+    /** Stop right now with no fade (an overdub is ended first). Only for a track exactly at its loop end, where the
+        seam fade already brought the tail to ~0, so nothing of the next pass is heard. */
+    void sectionStopNow() noexcept;
+    /** Arms (fadeSamples > 0) / disarms (0) a fade that ends exactly at the loop end: playback gain ramps from 1 to 0 over the
+        last `fadeSamples` of the loop (positional, so it is correct whenever the stop lands on the wrap). */
+    void sectionArmWrapFade (int fadeSamples) noexcept { wrapFade = fadeSamples > 0 ? fadeSamples : 0; }
     //==========================================================================
     // Session save/load (M6) -- MESSAGE THREAD ONLY. See docs/superpowers/specs/2026-10-24-sessions-design.md.
     struct SaveSnapshot
@@ -257,6 +263,7 @@ private:
     float sectionGain   = 1.0f;
     float sectionTarget = 1.0f;
     float sectionStep   = 0.0f;
+    int   wrapFade      = 0;     ///< audio thread only: positional fade-out over the last N samples of the loop (0 = off)
     void finishSectionFadeIfDone() noexcept;
 
     static constexpr double MAX_LOOP_MINUTES = 5.0;

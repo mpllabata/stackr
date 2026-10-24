@@ -153,6 +153,7 @@ void exclusiveBoundaryScenario (int blockSize, int64_t requestAfter)
     r.le (0).resume();
     r.run (3 * blockSize);
     assert (r.state (0) == LoopState::Playing && r.state (2) == LoopState::Stopped);
+    const int64_t settledAt = r.pos;                          // drums muted and track 0 playing from here
 
     r.run (requestAfter);
     const int64_t p0 = r.playPos (0);                         // track 0's next sample position at the request
@@ -184,7 +185,10 @@ void exclusiveBoundaryScenario (int blockSize, int64_t requestAfter)
         assert (std::fabs (v - prev) < 0.004f);
         prev = v;
     }
-    assert (near (outAt (r, change - 400), 0.01f));           // track 0 alone before
+    if (change - 4000 > settledAt)
+        assert (near (outAt (r, change - 4000), 0.01f));      // track 0 alone before (its last 30 ms fade out to the wrap)
+    if (change > seen)                                         // (a press inside the grace window is a late "now": no wrap fade possible)
+        assert (std::fabs (outAt (r, change - 1)) < 0.0005f);      // ...and the loop end is silent: nothing of the outgoing downbeat follows
     assert (near (outAt (r, change + 2000), 0.04f));          // track 2 alone after (track 0 faded out)
 }
 

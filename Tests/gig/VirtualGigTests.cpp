@@ -1,0 +1,911 @@
+// Virtual gig: end-to-end scenarios through the real AudioEngine, offline. See docs/testing/virtual-gig.md.
+//   VirtualGigTests --list           names of all scenarios
+//   VirtualGigTests <name>           run one scenario (this is what ctest does)
+//   VirtualGigTests                  run every enabled scenario
+#include "GigRig.h"
+
+#include <cstring>
+#include <string>
+
+using namespace gig;
+
+namespace
+{
+constexpr double kMs = SR / 1000.0;
+
+//==============================================================================
+// Shared building blocks
+//==============================================================================
+
+/** Press track `t` on the pedal, start the guitar phrase `phrase`, play for `lenMs`, press again (closes the loop). */
+void recordFirstLoop (GigRig& r, int t, int phrase, double lenMs, bool marker = false)
+{
+    r.guitar.setPhrase (phrase);
+    r.run (30);
+    r.tap (t);
+    if (marker) r.guitar.pluck (440.0, 0.5f);
+    r.run (lenMs);
+    r.tap (t);
+    r.run (60);
+}
+
+/** Runs until the master clock is 100+ ms past a boundary (so the next one is at least half a loop away). */
+void runPastBoundary (GigRig& r)
+{
+    const int64_t M = r.masterLen();
+    for (int guard = 0; guard < 100000; ++guard)
+    {
+        const auto toB = r.eng.getMasterSamplesToBoundary();
+        if (toB < M - r.samplesOf (100.0) && toB > M / 2) return;   // 100 ms past a boundary: outside the arm grace
+        r.renderBlock (r.nextBlockSize(), false);
+    }
+    r.fail ("expect", -1, "never found a master boundary (is a master loop running?)");
+}
+
+/** RC-sync later loop. armRelMs: arm press relative to a master boundary (<0 early, 0..80 inside the grace, >80 misses it).
+    k: how many master loops long it is. stopRelMs: stop press relative to the k-th boundary after the start.
+    The player plays a marker note on the downbeat of the loop's first bar. */
+void laterLoop (GigRig& r, int track, double armRelMs, int k, double stopRelMs, bool markers, int phrase)
+{
+    const int64_t M = r.masterLen();
+    const double graceMs = 80.0;
+    runPastBoundary (r);
+    const int64_t B = r.nextBoundarySample();
+    const bool missesGrace = armRelMs > graceMs;
+    const int64_t S = missesGrace ? B + M : B;                   // sample where the recording starts (nominal)
+    if (markers) r.guitarAt (S + r.samplesOf (r.cfg.latencyMs), [&r] { r.guitar.pluck (440.0, 0.5f); });
+    else r.guitar.setPhrase (phrase);
+
+    r.runUntil (1000.0 * (double) B / SR + armRelMs);
+    r.tap (track);
+    r.run (r.cfg.blockSize * 2 / kMs + 2);                     // let the audio thread resolve the arm
+    if (armRelMs > 0 && ! missesGrace)
+        r.expectState (track, LoopState::Recording, "press inside the 80 ms grace starts recording at the boundary");
+    else
+        r.expectState (track, LoopState::Armed, "early / late-miss press arms and waits");
+
+    r.runUntil (1000.0 * (double) (S + (int64_t) k * M) / SR + stopRelMs);
+    r.expectState (track, LoopState::Recording, "still recording before the stop press");
+    r.tap (track);
+    r.run (80);
+    r.expectState (track, LoopState::Playing, "stop press closes the loop");
+    r.expectNear ((double) r.eng.getLoopEngine (track).getLoopLengthSamples(), (double) ((int64_t) k * M), 1.0, "loop length snapped to k x master", track);
+    if (markers)
+    {
+        const auto on = r.loopOnset (track, 0.06f), master = r.loopOnset (0, 0.06f);
+        r.expectTrue (on >= 0 && master >= 0, "marker note missing from a loop", track);
+        r.expectNear ((double) on, (double) master, 48.0, "downbeat of the loop lines up with the master's downbeat (samples)", track);
+        std::printf ("  track %d downbeat: marker onset at loop sample %lld vs master %lld (off by %lld samples = %.2f ms)\n", track + 1,
+                     (long long) on, (long long) master, (long long) (on - master), (double) (on - master) / kMs);
+    }
+}
+
+/** Tracks 1-2 = group A, 3-4 = group B, both Exclusive (loop end, `outA` outgoing for A, Cut for B). */
+groups::GroupsConfig twoGroups (groups::Outgoing outA = groups::Outgoing::Cut,
+                                groups::Timing timing = groups::Timing::LoopEnd, int fadeIdx = 2)
+{
+    groups::GroupsConfig c;
+    c.groupOf = { 0, 0, 1, 1 };
+    for (int g = 0; g < 2; ++g)
+    {
+        c.g[(size_t) g].mode = groups::Mode::Exclusive;
+        c.g[(size_t) g].timing = timing;
+    }
+    c.g[0].outgoing = outA;
+    c.fadeIdx = fadeIdx;
+    return c;
+}
+
+/** The old "next section" toggle between the two exclusive groups (mirror of what a pedal Switch-to-group does). */
+void toggleGroup (GigRig& r)
+{
+    auto& ctl = r.eng.getGroups();
+    const int from = ctl.queued() >= 0 ? ctl.queued() : ctl.current();
+    r.ctl->switchToGroup (from == 0 ? 1 : 0, false);
+}
+
+std::vector<float> snapshot (GigRig& r, int t)
+{
+    const auto& b = r.eng.getLoopEngine (t).getLoopBuffer();
+    const auto n = (size_t) r.eng.getLoopEngine (t).getLoopLengthSamples();
+    return std::vector<float> (b.getReadPointer (0), b.getReadPointer (0) + n);
+}
+
+//==============================================================================
+// Scenarios
+//==============================================================================
+
+// 1 ---------------------------------------------------------------------------
+bool basicRecordOverdubUndoRedo (int blockSize)
+{
+    GigConfig c; c.blockSize = blockSize;
+    GigRig r ("basic_record_overdub_undo_redo", c);
+
+    recordFirstLoop (r, 0, 0, 2000);
+    r.expectState (0, LoopState::Playing, "first loop closed");
+    r.expectNear ((double) r.masterLen() / kMs, 2000.0, 2.0 * blockSize / kMs + 40.0, "master length ~ press-to-press time");
+    r.run (3000);
+
+    const auto base = snapshot (r, 0);
+
+    r.guitar.setPhrase (1);
+    r.tap (0);                                   // overdub in
+    r.run (60);
+    r.expectState (0, LoopState::Overdubbing, "overdub started");
+    r.run (2.0 * (double) r.masterLen() / kMs);   // two full passes
+    r.tap (0);                                   // overdub out
+    r.run (400);
+    r.expectState (0, LoopState::Playing, "overdub closed");
+    const auto dubbed = snapshot (r, 0);
+    r.expectTrue (dubbed != base, "overdub changed the loop", 0);
+    r.run (2500);
+
+    r.ctl->undoActiveTrack();
+    r.run (300);
+    r.expectTrue (snapshot (r, 0) == base, "undo restores the loop exactly", 0);
+    r.run (2500);
+    r.ctl->redoActiveTrack();
+    r.run (300);
+    r.expectTrue (snapshot (r, 0) == dubbed, "redo restores the overdubbed loop exactly", 0);
+    r.run (2500);
+
+    // A second and third track in sync, then stop/resume everything, then clear one by hold.
+    laterLoop (r, 1, -200, 1, -30, false, 2);
+    laterLoop (r, 2, 30, 2, 20, false, 3);
+    r.run (6000);
+    r.ctl->spaceBar();                            // stop all
+    r.run (800);
+    for (int t = 0; t < 3; ++t) r.expectState (t, LoopState::Stopped, "space stops everything");
+    r.ctl->spaceBar();                            // resume all
+    r.run (6000);
+    for (int t = 0; t < 3; ++t) r.expectState (t, LoopState::Playing, "space resumes everything");
+
+    r.hold (2);                                   // hold = clear track 3
+    r.run (900);
+    r.expectState (2, LoopState::Empty, "hold clears the track");
+    r.expectState (0, LoopState::Playing, "other tracks keep playing");
+    r.run (4000);
+    r.expectSettled ("end of basic");
+    return r.finish();
+}
+
+// 1b: KNOWN ISSUES, disabled. Run by name: `VirtualGigTests transitions_click_free` ------------------------------------
+// With strictTransitions every user-initiated hard start/stop/swap counts as a click failure. Each block below isolates one.
+bool transitionsClickFree()
+{
+    GigConfig c; c.blockSize = 256; c.strictTransitions = true;
+    GigRig r ("transitions_click_free", c);
+    recordFirstLoop (r, 0, 0, 2000);
+    r.run (500);
+    r.guitar.setPhrase (1);
+    r.tap (0); r.run (2.0 * (double) r.masterLen() / kMs); r.tap (0);     // overdub
+    r.run (500);
+    for (int i = 0; i < 4; ++i) { r.ctl->undoActiveTrack(); r.run (900 + 130 * i); r.ctl->redoActiveTrack(); r.run (900 + 70 * i); }   // undo/redo
+    for (int i = 0; i < 4; ++i) { r.ctl->spaceBar(); r.run (700 + 90 * i); r.ctl->spaceBar(); r.run (900 + 110 * i); }                 // stop / resume
+    laterLoop (r, 1, -100, 1, 40, false, 2);                                                                                           // late close
+    r.hold (1); r.run (1500);                                                                                                          // clear while playing
+    return r.finish();
+}
+
+// 2 ---------------------------------------------------------------------------
+bool pedalGestures (int blockSize)
+{
+    GigConfig c; c.blockSize = blockSize;
+    GigRig r ("pedal_gestures", c);
+
+    // Double tap on an empty track must leave it empty (not armed, not recording), no stray loop.
+    r.guitar.setPhrase (0);
+    r.run (100);
+    r.doubleTap (1);
+    r.run (800);
+    r.expectState (1, LoopState::Empty, "double tap on an empty track cancels");
+    r.expectSettled ("after empty double tap");
+
+    recordFirstLoop (r, 0, 0, 1500);
+    r.run (2000);
+    const auto base = snapshot (r, 0);
+
+    // Double tap on a playing track: the first tap's overdub is discarded, the track ends up Stopped.
+    r.doubleTap (0);
+    r.run (800);
+    r.expectState (0, LoopState::Stopped, "double tap on a playing track stops it");
+    r.expectTrue (snapshot (r, 0) == base, "the overdub the first tap started was discarded", 0);
+    r.expectTrue (! r.eng.getTrackState (0).undoAvailable.load(), "no undo entry left by a reverted overdub", 0);
+
+    r.tap (0);                                     // resume
+    r.run (800);
+    r.expectState (0, LoopState::Playing, "tap on a stopped track resumes");
+    r.run (2000);
+
+    // Armed track: second press cancels; double tap on an armed track leaves it Empty.
+    runPastBoundary (r);                           // a full loop (~1.3 s) of waiting ahead: the cancel comes first
+    r.tap (1);
+    r.run (100);
+    r.expectState (1, LoopState::Armed, "tap on an empty track with a master arms it");
+    r.run (400);
+    r.tap (1);
+    r.run (200);
+    r.expectState (1, LoopState::Empty, "second press cancels the queued start");
+    r.run (2000);
+    r.expectSettled ("end of gestures");
+    return r.finish();
+}
+
+// 3 ---------------------------------------------------------------------------
+bool rcSync (int blockSize, double latencyMs, const char* name)
+{
+    GigConfig c; c.blockSize = blockSize; c.latencyMs = latencyMs;
+    GigRig r (name, c);
+
+    r.guitar.silence();
+    r.run (100);
+    r.tap (0);
+    r.guitar.pluck (440.0, 0.5f);
+    r.run (2000);
+    r.tap (0);
+    r.run (500);
+    r.expectState (0, LoopState::Playing, "master closed");
+
+    laterLoop (r, 1, 40,   1, -150, true, 0);    // late press inside the 80 ms grace; stop early (rounds up to 1x)
+    laterLoop (r, 2, 140,  2,  100, true, 0);    // late press OUTSIDE the grace (waits a full loop); stop 100 ms late (snaps down to 2x)
+    laterLoop (r, 3, -100, 3,  -30, true, 0);    // early press; 3x loop
+    r.run (4000);
+    r.guitar.setPhrase (4);                       // overdub something audible over the aligned loops
+    r.tap (1); r.run (3000); r.tap (1);
+    r.run (3000);
+    r.expectSettled ("end of rc sync");
+    return r.finish();
+}
+
+// 4 ---------------------------------------------------------------------------
+bool countIn (int blockSize, const char* name)
+{
+    GigConfig c; c.blockSize = blockSize; c.discontinuity = false; c.exactModel = true;
+    GigRig r (name, c);
+
+    r.ctl->tempoState.mode = tempo::Mode::SetTempo;
+    r.ctl->tempoState.bpm = 120.0;
+    r.ctl->tempoState.beatsPerBar = 4;
+    r.ctl->tempoState.countInBars = 1;
+    r.ctl->tempoState.metronomeOn = true;
+    r.ctl->tempoState.clickLevel = 1.0f;
+    r.ctl->applyTempoState();
+    r.guitar.setPhrase (0);
+    r.run (777);
+
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    r.expectNear ((double) BAR, 96000.0, 1.0, "120 bpm 4/4 bar is 96000 samples");
+    const int64_t press = r.pos;
+    r.tap (0);
+    r.run (150);
+    r.expectState (0, LoopState::Armed, "count-in holds the track armed");
+
+    // Recording must begin exactly one bar after the press (recordPos counts from that sample).
+    r.runUntil (1000.0 * (double) (press + BAR) / SR + 400.0);
+    r.expectState (0, LoopState::Recording, "recording started after the count-in");
+    const int64_t rec = r.eng.getTrackState (0).recordPos.load();
+    const int64_t expectRec = r.pos - (press + BAR);
+    r.expectNear ((double) rec, (double) expectRec, 1.0, "first loop starts on the exact downbeat sample after the count-in", 0);
+
+    r.runUntil (1000.0 * (double) (press + BAR + 2 * BAR) / SR + 60.0);   // 2 bars + a bit
+    r.tap (0);
+    r.run (500);
+    r.expectState (0, LoopState::Playing, "first loop closed");
+    r.expectNear ((double) r.masterLen(), (double) (2 * BAR), 1.0, "first loop snapped to 2 whole bars");
+
+    // The click is audible on the output; a later track records against it without the click leaking in.
+    r.guitar.setPhrase (2);
+    r.run (2500);
+    r.tap (1);
+    r.run (2.0 * (double) BAR / kMs + 100.0);
+    r.tap (1);
+    r.run (2500);
+    r.expectSettled ("end of count-in");
+    return r.finish();
+}
+
+// 5 ---------------------------------------------------------------------------
+bool groupsExclusive (int blockSize)
+{
+    GigConfig c; c.blockSize = blockSize;
+    GigRig r ("groups_exclusive_switching", c);
+
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut));   // 250 ms outgoing fade for group A
+
+    recordFirstLoop (r, 0, 0, 2000);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.run (1500);
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "section 1 is current");
+
+    // Pressing an empty track in the other section queues the switch AND the record start for the same boundary.
+    r.guitar.setPhrase (2);
+    r.run (300);
+    runPastBoundary (r);
+    r.tap (2);
+    r.expectTrue (r.eng.getGroups().queued() == 1, "pressing track 3 queued a switch to section 2");
+    r.run (200);
+    r.runUntil (r.ms() + 2300);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "switch executed on the boundary");
+    r.expectState (2, LoopState::Recording, "track 3 records from the boundary the switch landed on");
+    r.run (400);
+    r.expectState (0, LoopState::Stopped, "outgoing section's tracks stopped after their fade");
+    r.expectState (1, LoopState::Stopped, "outgoing section's tracks stopped after their fade");
+    r.run ((double) r.masterLen() / kMs - 600.0);
+    r.tap (2);
+    r.run (300);
+    r.expectState (2, LoopState::Playing, "section-2 loop closed");
+
+    // Next-section toggling, including re-queueing while the previous switch is still fading.
+    for (int i = 0; i < 6; ++i)
+    {
+        runPastBoundary (r);
+        toggleGroup (r);
+        r.run (150);
+        r.expectTrue (r.eng.getGroups().queued() >= 0, "switch queued");
+        r.run ((double) r.masterLen() / kMs + 120.0);          // past the boundary: mid-fade
+        if (i % 2 == 0) toggleGroup (r);          // re-queue immediately, during the fade
+        r.run ((double) r.masterLen() / kMs + 200.0);
+    }
+    toggleGroup (r);                              // cancel/queue toggling must not wedge anything
+    toggleGroup (r);
+    r.run ((double) r.masterLen() / kMs * 2.5);
+    r.ctl->setActiveTrack (0);
+    r.expectSettled ("end of sections");
+    return r.finish();
+}
+
+// 5b -- fades longer than the loop: a switch executes while the previous fade is still running ---------------
+bool groupsRapidToggle()
+{
+    GigConfig c; c.blockSize = 128;
+    GigRig r ("groups_rapid_toggle", c);
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut));   // 250 ms fades
+
+    r.guitar.setPhrase (0);
+    r.run (50);
+    r.tap (0); r.run (300); r.tap (0);              // ~300 ms master loop: shorter than the 250 ms fade + a bit
+    r.run (100);
+    r.guitar.setPhrase (1);
+    r.tap (2); r.run (700); r.tap (2);              // section 2 loop (2x master) -- arms, so it also queues a switch
+    r.run (800);
+    for (int i = 0; i < 30; ++i)
+    {
+        toggleGroup (r);
+        r.run (310 + 17.0 * (i % 5));
+    }
+    r.run (1500);
+    r.expectSettled ("end of rapid toggle");
+    return r.finish();
+}
+
+// 6 ---------------------------------------------------------------------------
+bool toneSwitching (int blockSize, bool quantize, const char* name)
+{
+    GigConfig c; c.blockSize = blockSize; c.tones = true; c.monitor = 0.5f;
+    GigRig r (name, c);
+    r.setupTones (3, quantize);
+
+    // Tone requested while the FIRST loop is recording: held until the recording closes (the dip must never be recorded).
+    r.guitar.setPhrase (0);
+    r.run (50);
+    r.tap (0);
+    r.run (800);
+    r.ctl->onNextTone();
+    r.run (200);
+    r.expectTrue (r.switcher->isDeferred(), "tone switch deferred while recording");
+    r.expectTrue (r.pluginMarker() == 10, "plugin untouched while recording");
+    r.run (800);
+    r.tap (0);                                      // close loop
+    r.run (1500);
+    r.expectTrue (r.toneSettled() && r.pluginMarker() == 11, "deferred tone applied after the recording closed");
+
+    // Switch during playback.
+    r.run (700);
+    r.ctl->onNextTone();
+    r.run (800);
+    r.expectTrue (r.pluginMarker() == 12, "tone switched during playback");
+    r.expectTrue (r.lastToneSilentMs < 200.0, "tone switch silent time is bounded");
+
+    // Switch during overdub.
+    r.guitar.setPhrase (3);
+    r.tap (0);
+    r.run (700);
+    r.ctl->onPrevTone();
+    r.run (1800);
+    r.expectTrue (r.pluginMarker() == 11, "tone switched during overdub");
+    r.tap (0);
+    r.run (500);
+    r.expectState (0, LoopState::Playing, "overdub closed after a tone switch");
+
+    // A burst of presses coalesces to the last tone.
+    r.ctl->onFirstTone();
+    r.run (600);
+    r.expectTrue (r.pluginMarker() == 10, "first tone");
+    r.ctl->onNextTone(); r.ctl->onNextTone();
+    r.run (1500);
+    r.expectTrue (r.toneSettled() && r.pluginMarker() == 12, "rapid next presses end on the last tone");
+
+    // Tone request while another track is armed: held until it is recording and closed.
+    laterLoop (r, 1, -100, 1, -20, false, 2);
+    r.expectTrue (r.plugin->overlaps.load() == 0, "plugin never processed during a state change");
+    r.run (2500);
+    r.expectSettled ("end of tones");
+    return r.finish();
+}
+
+// 6b: quantized switch lands on the loop boundary -------------------------------------------------------------
+bool toneQuantized()
+{
+    GigConfig c; c.blockSize = 128; c.tones = true; c.monitor = 0.5f;
+    GigRig r ("tone_switch_quantized", c);
+    r.setupTones (3, true);
+    recordFirstLoop (r, 0, 0, 2000);
+    r.run (500);
+    double worst = 0.0;
+    std::vector<double> offsets;
+    r.switcher->onApplied = [&r, &offsets] (const Tone&, bool ok, double)
+    {
+        const auto toB = r.eng.getMasterSamplesToBoundary();
+        const double M = (double) r.masterLen();
+        const double d = std::min ((double) toB, M - (double) toB) / kMs;   // distance to the nearest boundary
+        if (ok) offsets.push_back (d);
+    };
+    for (int i = 0; i < 3; ++i)
+    {
+        r.run (300 + 170 * i);                       // request at different points of the loop
+        r.ctl->onNextTone();
+        r.run (700);
+        r.expectTrue (r.switcher->hasPending() || r.switcher->isBusy() || ! offsets.empty(), "quantized request pending or applied");
+        r.run (2600);
+        r.ctl->onPrevTone();
+        r.run (3200);
+    }
+    r.expectTrue (offsets.size() >= 6, "quantized switches completed");
+    for (double d : offsets) worst = std::max (worst, d);
+    std::printf ("  quantized tone switches completed within %.1f ms of the loop boundary (worst of %zu)\n", worst, offsets.size());
+    r.expectTrue (worst < 90.0, "quantized tone switch completes within 90 ms of the loop boundary");
+    r.expectSettled ("end of quantized tones");
+    return r.finish();
+}
+
+// 7 ---------------------------------------------------------------------------
+bool sessionSaveLoad()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("session_save_while_playing_then_load", c);
+    juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("stackr-gig-" + juce::Uuid().toString());
+    dir.createDirectory();
+    const auto bundle = dir.getChildFile ("gig.stackr");
+
+    recordFirstLoop (r, 0, 0, 1800);
+    laterLoop (r, 1, -100, 2, -20, false, 1);
+    r.guitar.setPhrase (3);
+    r.tap (0); r.run (3700); r.tap (0);              // overdub on track 1 so undo data exists
+    r.run (500);
+    r.ctl->setActiveTrack (0);
+
+    // An Armed track holds no audio, so saving is fine; a Recording track is refused (never writes a half loop).
+    r.guitar.setPhrase (4);
+    runPastBoundary (r);
+    r.tap (2);
+    r.run (200);
+    r.expectState (2, LoopState::Armed, "track 3 armed");
+    r.expectTrue (r.saveSession (dir.getChildFile ("armed.stackr")), "saving with an Armed track is allowed");
+    r.runUntil (1000.0 * (double) r.nextBoundarySample() / SR + 300.0);
+    r.expectState (2, LoopState::Recording, "track 3 recording");
+    r.expectTrue (! r.saveSession (dir.getChildFile ("recording.stackr")), "saving while a track records is refused");
+    r.expectTrue (! dir.getChildFile ("recording.stackr").exists(), "nothing written for the refused save");
+    r.tap (2);                                       // close the 1x loop (it stays as part of the session)
+    r.run (400);
+    r.ctl->setActiveTrack (0);
+
+    const auto a0 = snapshot (r, 0), a1 = snapshot (r, 1);
+    const int64_t M = r.masterLen();
+    const bool undo0 = r.eng.getTrackState (0).undoAvailable.load();
+
+    // ... and saves cleanly while everything keeps playing (the worker writes WAVs while audio runs).
+    const bool saved = r.saveSession (bundle);
+    r.expectTrue (saved, "save while playing");
+    r.run (1500);
+    for (int t = 0; t < 2; ++t) r.expectState (t, LoopState::Playing, "playback uninterrupted by the save");
+
+    // New session, then open it: tracks come back Stopped, identical, undo kept, in phase with the master.
+    r.ctl->clearAllTracks();
+    r.run (600);
+    for (int t = 0; t < NT; ++t) r.expectState (t, LoopState::Empty, "cleared");
+    r.expectTrue (r.loadSession (bundle), "load");
+    r.run (400);
+    r.expectNear ((double) r.masterLen(), (double) M, 0.5, "master length restored");
+    r.expectTrue (snapshot (r, 0) == a0 && snapshot (r, 1) == a1, "loops are bit-identical after save/load");
+    r.expectTrue (r.eng.getTrackState (0).undoAvailable.load() == undo0, "undo layer survives save/load", 0);
+    for (int t = 0; t < 3; ++t) r.expectState (t, LoopState::Stopped, "loaded tracks come up stopped");
+    r.ctl->pedalResumeAll();
+    r.run (6000);
+    for (int t = 0; t < 3; ++t) r.expectState (t, LoopState::Playing, "resume after load");
+
+    // A new loop recorded after the load stays in sync with the loaded master.
+    laterLoop (r, 3, -100, 1, -20, false, 5);
+    r.run (3000);
+    r.expectSettled ("end of session");
+    dir.deleteRecursively();
+    return r.finish();
+}
+
+// 8 ---------------------------------------------------------------------------
+bool songSwitch()
+{
+    GigConfig c; c.blockSize = 256; c.tones = true; c.monitor = 0.3f;
+    GigRig r ("song_switch_arm_confirm", c);
+    r.setupTones (3, false);
+
+    juce::File dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("stackr-gig-songs-" + juce::Uuid().toString());
+    r.songLib = std::make_unique<SongLibrary> (dir.getChildFile ("songs"), dir.getChildFile ("sets"));
+    r.songHost = std::make_unique<GigRig::SongHostImpl> (r);
+    r.songs = std::make_unique<SongController> (*r.songLib, *r.songHost);
+    r.songs->clockMs = [&r] { return r.ms(); };          // the 5 s confirm window runs on simulated time
+    auto a = r.songs->createSong ("Song A"), b = r.songs->createSong ("Song B"), cc = r.songs->createSong ("Song C");
+    r.songs->setSongToneIds (a, { "tone0", "tone1" });
+    r.songs->setSongToneIds (b, { "tone2", "tone0" });
+    r.songs->setSongToneIds (cc, { "tone1" });
+    auto sl = r.songs->createSetList ("Set");
+    for (auto& id : { a, b, cc }) r.songs->addToSetList (sl, id);
+    r.songs->setActiveSetList (sl);
+    r.ctl->onStepSong = [&r] (int dir) { r.songs->stepSong (dir); };
+    r.expectTrue (r.songs->selectSong (a) == SongController::SelectResult::Applied, "select song A with no loops");
+    r.run (1500);
+
+    recordFirstLoop (r, 0, 0, 2000);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.run (1500);
+
+    // First press only ARMS (loops exist), nothing changes.
+    r.ctl->onStepSong (+1);
+    r.run (500);
+    r.expectTrue (r.songs->getActiveSongId() == a, "first next-song press only arms");
+    r.expectState (0, LoopState::Playing, "loops keep playing while the song switch is armed");
+    r.expectTrue (r.songHost->clears == 0, "nothing cleared yet");
+
+    // Loops change in between (user clears + re-records): the armed confirmation is stale and must not wipe the new loop.
+    r.ctl->clearAllTracks();
+    r.run (300);
+    recordFirstLoop (r, 2, 3, 1500);
+    r.run (500);
+    r.ctl->onStepSong (+1);
+    r.run (300);
+    r.expectTrue (r.songs->getActiveSongId() == a && r.songHost->clears == 0, "stale arm cannot wipe freshly recorded loops");
+    r.expectState (2, LoopState::Playing, "fresh loop survived");
+
+    // Second press of the same direction confirms: loops cleared, song B active, its first tone applied.
+    r.ctl->onStepSong (+1);
+    r.run (1500);
+    r.expectTrue (r.songs->getActiveSongId() == b, "confirm press switched to song B");
+    for (int t = 0; t < NT; ++t) r.expectState (t, LoopState::Empty, "loops cleared by the confirmed song switch");
+    r.expectTrue (r.ctl->masterLoopLength == 0, "master length reset by the song switch");
+    r.expectTrue (r.pluginMarker() == 12, "song B's first tone (tone2) applied");
+
+    // New song: a fresh first loop of a different length works, then step back with confirm window expiry.
+    recordFirstLoop (r, 0, 4, 2600);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.ctl->onStepSong (-1);
+    r.run (6000);                                   // > 5 s: the arm expires
+    r.ctl->onStepSong (-1);                         // arms again, does not switch
+    r.run (400);
+    r.expectTrue (r.songs->getActiveSongId() == b, "expired arm does not confirm");
+    r.ctl->onStepSong (-1);
+    r.run (1500);
+    r.expectTrue (r.songs->getActiveSongId() == a, "confirm within the window switches back");
+    r.expectSettled ("end of songs");
+    r.songs.reset();
+    dir.deleteRecursively();
+    return r.finish();
+}
+
+// 9 ---------------------------------------------------------------------------
+bool deviceRestart()
+{
+    GigConfig c; c.blockSize = 256; c.tones = true; c.monitor = 0.4f;
+    GigRig r ("device_restart_mid_gig", c);
+    r.setupTones (2, false);
+
+    r.ctl->applyGroupsConfig (twoGroups());
+    recordFirstLoop (r, 0, 0, 2000);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.run (1000);
+    r.tap (0);                                      // overdub in progress when the device restarts
+    r.run (700);
+    r.expectState (0, LoopState::Overdubbing, "overdubbing at restart");
+    r.ctl->switchToGroup (1, false);                     // and a section switch is queued
+    r.run (100);
+
+    // The device restarts between two callbacks: buffers reallocated, everything reset.
+    r.eng.prepareForTesting (SR, c.blockSize);
+    r.eng.getAudioState().roundTripLatencyMs.store (0.0);
+    r.eng.getAudioState().monitorGain.store (c.monitor);
+    r.run (300);                                    // the UI timer notices prepareEpoch changing
+    for (int t = 0; t < NT; ++t) r.expectState (t, LoopState::Empty, "all loops cleared by the restart");
+    r.expectTrue (r.ctl->masterLoopLength == 0, "controller master length reset by the restart");
+    r.expectTrue (r.eng.getGroups().queued() < 0, "queued section switch dropped by the restart");
+    r.expectSettled ("after restart");
+    r.expectTrue (r.eng.getInputPluginChain().getChainOrder().size() == 1, "tone chain survived the restart");
+
+    // The gig goes on: a new first loop, a synced second loop, a tone change, everything aligned.
+    recordFirstLoop (r, 0, 2, 1700);
+    laterLoop (r, 1, -100, 2, -20, false, 3);
+    r.ctl->onNextTone();
+    r.run (2500);
+    r.expectTrue (r.pluginMarker() == 11, "tone switching works after the restart");
+    r.expectSettled ("end of restart");
+    return r.finish();
+}
+
+// 10 --------------------------------------------------------------------------
+/** Random but valid pedal presses for `minutes` simulated minutes. Everything is derived from `seed`. */
+bool stress (double minutes, uint32_t seed, int blockSize, bool jitter, bool tones, const char* name)
+{
+    GigConfig c; c.blockSize = blockSize; c.jitter = jitter; c.seed = seed; c.tones = tones; c.monitor = 0.25f;
+    c.maxRecordingMs = 120000.0; c.maxDumps = 6;
+    GigRig r (name, c);
+    if (tones) r.setupTones (3, true);
+    std::mt19937 g (seed * 2654435761u + 7u);
+    auto rnd = [&g] (int lo, int hi) { return lo + (int) (g() % (uint32_t) (hi - lo + 1)); };
+
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::FadeOut));   // two groups of two tracks
+
+    const double endMs = minutes * 60.0 * 1000.0;
+    int nextPhrase = 0;
+    long actions = 0;
+    std::array<int, 16> histogram {};
+    r.guitar.setPhrase (0);
+
+    while (r.ms() < endMs)
+    {
+        // musician: change what is being played now and then
+        switch (rnd (0, 9))
+        {
+            case 0: r.guitar.silence(); break;
+            case 1: r.guitar.noise(); break;
+            default: r.guitar.setPhrase (nextPhrase++); break;
+        }
+
+        // what needs attention?
+        int busy = -1;
+        for (int t = 0; t < NT; ++t)
+            if (r.state (t) == LoopState::Armed || r.state (t) == LoopState::Recording) busy = t;
+        const bool haveMaster = r.ctl->masterLoopLength > 0;
+
+        int action;
+        if (! haveMaster && busy < 0) action = 0;                       // a first loop is needed
+        else if (busy >= 0 && rnd (0, 9) < 7) action = 1;               // finish what is going on
+        else action = rnd (2, 12);
+        ++histogram[(size_t) action];
+        ++actions;
+
+        const double M = (double) r.ctl->masterLoopLength / kMs;
+        switch (action)
+        {
+            case 0: r.tap (rnd (0, 3)); r.run (rnd (900, 3500)); break;                   // first loop (any track)
+            case 1: {                                                                     // close / cancel / extend the busy track
+                const double wait = haveMaster ? rnd (0, 3) * M + rnd (-250, 250) : rnd (900, 3500);
+                r.run (std::max (150.0, wait)); r.tap (busy); break; }
+            case 2: case 3: case 4: r.tap (rnd (0, 3)); break;                            // any track: record / overdub / resume / arm
+            case 5: r.doubleTap (rnd (0, 3)); break;
+            case 6: if (rnd (0, 3) == 0) r.hold (rnd (0, 3)); else r.tap (rnd (0, 3)); break;
+            case 7: r.ctl->undoActiveTrack(); break;
+            case 8: r.ctl->redoActiveTrack(); break;
+            case 9: r.ctl->spaceBar(); break;
+            case 10: toggleGroup (r); break;
+            case 11: if (r.ctl->onNextTone) r.ctl->onNextTone(); break;
+            case 12: if (r.ctl->onPrevTone) r.ctl->onPrevTone(); break;
+        }
+        r.run (rnd (150, 4500));
+
+        // never let the sim wander into a forgotten very long recording: a real player would have closed it
+        for (int t = 0; t < NT; ++t)
+            if (r.state (t) == LoopState::Recording && r.ctl->masterLoopLength > 0
+                && r.eng.getTrackState (t).recordPos.load() > 5 * r.ctl->masterLoopLength)
+                r.tap (t);
+
+        // keep the level sane: many overdubs pile up
+        if (rnd (0, 40) == 0) { r.ctl->clearAllTracks(); r.run (200); }
+    }
+
+    // wind down: finish whatever is open, let queued things land
+    for (int guard = 0; guard < 8; ++guard)
+    {
+        bool open = false;
+        for (int t = 0; t < NT; ++t)
+        {
+            const auto s = r.state (t);
+            if (s == LoopState::Armed || s == LoopState::Recording) { r.tap (t); open = true; }
+            if (s == LoopState::Overdubbing) { r.tap (t); open = true; }
+        }
+        r.run (r.ctl->masterLoopLength > 0 ? 2.2 * (double) r.ctl->masterLoopLength / kMs : 1000.0);
+        if (! open) break;
+    }
+    r.run (6000);
+    r.expectSettled ("end of stress");
+    std::printf ("  stress: %ld random actions over %.1f simulated minutes (seed %u)\n", actions, r.ms() / 60000.0, seed);
+    return r.finish();
+}
+
+// 11 --------------------------------------------------------------------------
+bool bufferSweep (int blockSize, bool jitter, const char* name)
+{
+    GigConfig c; c.blockSize = blockSize; c.jitter = jitter;
+    GigRig r (name, c);
+    r.guitar.silence();
+    r.run (100);
+    r.tap (0); r.guitar.pluck (440.0, 0.5f);
+    r.run (1900);
+    r.tap (0);
+    r.run (400);
+    laterLoop (r, 1, 30, 1, -60, true, 0);
+    laterLoop (r, 2, -90, 2, 40, true, 0);
+    r.guitar.setPhrase (3);
+    r.tap (0); r.run (2.0 * (double) r.masterLen() / kMs); r.tap (0);
+    r.run (500);
+    r.ctl->undoActiveTrack(); r.run (1500);
+    r.ctl->spaceBar(); r.run (500); r.ctl->spaceBar(); r.run (5000);
+    r.expectSettled ("end of sweep");
+    return r.finish();
+}
+
+// 12 --------------------------------------------------------------------------
+bool drift10min()
+{
+    GigConfig c; c.blockSize = 333;                    // odd size: the block never divides the loop
+    GigRig r ("drift_10min_odd_block", c);
+    recordFirstLoop (r, 0, 0, 1777);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    laterLoop (r, 2, 20, 3, 10, false, 2);
+    laterLoop (r, 3, -100, 2, -10, false, 3);
+    r.runUntil (10.0 * 60.0 * 1000.0);
+    for (int t = 0; t < 4; ++t) r.expectState (t, LoopState::Playing, "still playing after 10 minutes");
+    // Playhead of every loop is still locked to the master phase.
+    const int64_t M = r.masterLen();
+    for (int t = 1; t < 4; ++t)
+        r.expectNear ((double) (r.eng.getTrackState (t).playbackPos.load() % M), (double) (r.eng.getTrackState (0).playbackPos.load() % M),
+                      0.0, "playhead phase equals the master phase after 10 minutes", t);
+    r.expectSettled ("end of drift");
+    return r.finish();
+}
+
+// 13 --------------------------------------------------------------------------
+/** The checkers themselves: each must fire on a deliberately broken output (otherwise "green" means nothing). */
+bool positiveControls()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("checker_positive_controls", c);
+    recordFirstLoop (r, 0, 0, 2000);
+    r.run (4000);
+    r.expectTrue (r.failures.empty(), "clean run is clean before tampering");
+    r.quiet = true;                                // the failures below are the point
+
+    // 1. a one-sample step in the output -> click detector
+    r.tamper = [&r] (int64_t, float* l, float* rr, int n) { for (int i = n / 2; i < n; ++i) { l[i] += 0.5f; rr[i] += 0.5f; } r.tamper = nullptr; };
+    r.run (500);
+    r.expectTrue (r.takeFailures ("click") > 0, "click detector fires on an injected step");
+    r.takeFailures ("output-mismatch");
+
+    // 2. a block of digital silence while loops play -> dropout detector
+    r.run (300);
+    r.tamper = [&r] (int64_t, float* l, float* rr, int n) { for (int i = 0; i < n; ++i) l[i] = rr[i] = 0.0f; r.tamper = nullptr; };
+    r.run (500);
+    r.expectTrue (r.takeFailures ("dropout") > 0, "dropout detector fires on injected silence");
+    r.takeFailures ("click");
+
+    // 3. NaN -> level checker
+    r.run (300);
+    r.tamper = [&r] (int64_t, float* l, float* rr, int n) { l[n / 2] = rr[n / 2] = std::nanf (""); r.tamper = nullptr; };
+    r.run (500);
+    r.expectTrue (r.takeFailures ("level") > 0, "level checker fires on NaN");
+    r.takeFailures ("click"); r.takeFailures ("output-mismatch"); r.takeFailures ("dropout");
+
+    // 4. runaway gain
+    r.run (300);
+    r.tamper = [&r] (int64_t, float* l, float* rr, int n) { for (int i = 0; i < n; ++i) { l[i] *= 100.0f; rr[i] *= 100.0f; } r.tamper = nullptr; };
+    r.run (500);
+    r.expectTrue (r.takeFailures ("level") > 0, "level checker fires on runaway gain");
+    r.takeFailures ("click"); r.takeFailures ("output-mismatch"); r.takeFailures ("dropout");
+
+    // 5. click leaking into a loop buffer -> recorded-click detector (metronome frequencies)
+    {
+        std::vector<float> clean (96000), dirty (96000);
+        Guitar g; g.setPhrase (2);
+        for (auto& s : clean) s = g.next();
+        dirty = clean;
+        for (int beat = 0; beat < 4; ++beat)
+            for (int i = 0; i < 1440; ++i)
+                dirty[(size_t) (beat * 24000 + i)] += (float) (0.7 * std::exp (-i / 288.0) * std::sin (kTwoPi * 1200.0 * (i + 0.5) / SR));
+        const double e1 = GigRig::clickEnergy (clean.data(), (int64_t) clean.size());
+        const double e2 = GigRig::clickEnergy (dirty.data(), (int64_t) dirty.size());
+        std::printf ("  click-in-recording energy: clean loop %.5f, loop with clicks %.5f (limit 0.0015)\n", e1, e2);
+        r.expectTrue (e1 < 0.0015 && e2 > 0.0015, "recorded-click detector separates clean from clicked loops");
+    }
+
+    // WAV dumps were written for the failures above
+    const auto dir = juce::File::getCurrentWorkingDirectory().getChildFile ("virtual-gig-failures");
+    r.expectTrue (dir.getNumberOfChildFiles (juce::File::findFiles, "checker_positive_controls_*.wav") > 0, "failure WAVs are written");
+    r.expectSettled ("end of controls");
+    const bool a = r.finish();
+
+    // 7. downbeat alignment: the engine compensates 10 ms of round trip but the "player" is 25 ms late, so the loop must
+    //    NOT line up with the master -- the alignment check has to notice.
+    {
+        GigConfig c2; c2.blockSize = 128; c2.latencyMs = 10.0;
+        GigRig r2 ("checker_positive_controls_alignment", c2);
+        r2.guitar.silence();
+        r2.run (100);
+        r2.tap (0); r2.guitar.pluck (440.0, 0.5f); r2.run (2000); r2.tap (0); r2.run (500);
+        r2.cfg.latencyMs = 25.0;                      // the player is 15 ms later than the 10 ms the engine compensates
+        r2.quiet = true;
+        laterLoop (r2, 1, 40, 1, -150, true, 0);
+        const bool caught = r2.takeFailures ("expect") > 0;
+        r2.quiet = false;
+        r2.expectTrue (caught, "alignment check fires when the engine's latency compensation does not match the player");
+        return a && r2.finish();
+    }
+}
+
+//==============================================================================
+struct Scenario { const char* name; bool (*fn)(); const char* disabledBecause; };
+
+#define S(name, expr) { name, [] { return (expr); }, nullptr }
+const Scenario kScenarios[] = {
+    S ("basic_record_overdub_undo_redo",      basicRecordOverdubUndoRedo (256)),
+    { "transitions_click_free", [] { return transitionsClickFree(); },
+      "TODO KNOWN BUGS (no fade on user-initiated transitions): LoopEngine::undoOverdub/redoOverdub/cancelOverdub swap loopBuf under the playhead (LoopEngine.cpp ~l.930/967/845); stop()/clear() hard-cut and resume()/loop-close start playback mid-waveform. Output steps by the loop's instantaneous level. Fix = RT-side declick crossfade/ramp in mixLoopSection." },
+    S ("pedal_gestures",                      pedalGestures (256)),
+    S ("rc_sync_early_late_1x_2x_3x",         rcSync (256, 0.0, "rc_sync_early_late_1x_2x_3x")),
+    S ("rc_sync_with_latency_compensation",   rcSync (128, 10.0, "rc_sync_with_latency_compensation")),
+    S ("count_in_first_loop",                 countIn (512, "count_in_first_loop")),
+    S ("count_in_first_loop_odd_block",       countIn (97, "count_in_first_loop_odd_block")),
+    S ("groups_exclusive_switching",        groupsExclusive (128)),
+    S ("groups_rapid_toggle",               groupsRapidToggle()),
+    S ("tone_switch_playback_overdub",        toneSwitching (256, false, "tone_switch_playback_overdub")),
+    S ("tone_switch_quantized",               toneQuantized()),
+    S ("session_save_while_playing_then_load", sessionSaveLoad()),
+    S ("song_switch_arm_confirm",             songSwitch()),
+    S ("device_restart_mid_gig",              deviceRestart()),
+    S ("sweep_block_64",                      bufferSweep (64, false, "sweep_block_64")),
+    S ("sweep_block_128",                     bufferSweep (128, false, "sweep_block_128")),
+    S ("sweep_block_256",                     bufferSweep (256, false, "sweep_block_256")),
+    S ("sweep_block_512",                     bufferSweep (512, false, "sweep_block_512")),
+    S ("sweep_block_1024",                    bufferSweep (1024, false, "sweep_block_1024")),
+    S ("sweep_block_97_odd",                  bufferSweep (97, false, "sweep_block_97_odd")),
+    S ("sweep_block_333_odd",                 bufferSweep (333, false, "sweep_block_333_odd")),
+    S ("sweep_block_jitter_256",              bufferSweep (256, true, "sweep_block_jitter_256")),
+    S ("drift_10min_odd_block",               drift10min()),
+    S ("stress_10min_seed1",                  stress (10.0, 1, 128, true, true, "stress_10min_seed1")),
+    S ("stress_10min_seed2_odd",              stress (10.0, 2, 97, false, false, "stress_10min_seed2_odd")),
+    S ("checker_positive_controls",           positiveControls()),
+};
+} // namespace
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+    int failed = 0, ran = 0;
+
+    if (argc > 1 && std::strcmp (argv[1], "--list") == 0)
+    {
+        for (auto& s : kScenarios) std::printf ("%s%s\n", s.name, s.disabledBecause ? "  (disabled)" : "");
+        return 0;
+    }
+
+    for (auto& s : kScenarios)
+    {
+        if (argc > 1 && std::strcmp (argv[1], s.name) != 0) continue;
+        if (s.disabledBecause != nullptr)
+        {
+            std::printf ("[gig] %s is DISABLED (expected failure): %s\n", s.name, s.disabledBecause);
+            if (argc <= 1) continue;                 // the full run skips it; naming it runs it
+        }
+        ++ran;
+        if (! s.fn()) ++failed;
+    }
+    enginePtr().reset();   // before the JUCE initialiser goes away
+    if (ran == 0) { std::printf ("no such scenario: %s\n", argc > 1 ? argv[1] : "(none)"); return 2; }
+    std::printf ("VirtualGigTests: %d scenario(s), %d failed\n", ran, failed);
+    return failed == 0 ? 0 : 1;
+}

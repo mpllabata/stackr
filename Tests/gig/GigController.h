@@ -1,0 +1,713 @@
+// GigController -- the "app side" of a virtual gig: everything MainComponent does on the message thread
+// between a pedal/keyboard event and the LoopEngine / AudioEngine calls, minus the widgets.
+//
+// ============================  KEEP IN SYNC WITH Source/MainComponent.cpp  ============================
+// MainComponent mixes this logic with ~40 UI widgets (thumbnails, labels, FlexBox layout), so it could not be
+// extracted without a large, risky refactor. This class is a line-for-line mirror of the decision logic of:
+//   handleMainButtonTap(int), clearTrack, clearAllTracks, undo/redoActiveTrack, onPedalAction,
+//   pedalTrackCycle / pedalTrackStop / pedalStopAll / pedalResumeAll, keyPressed (space), the group
+//   helpers (applyGroupsConfig, switchToGroup, stepGroups, trackMayPlayNow, otherSetGroupRecording),
+//   the tempo helpers (publishTempoShape, onMasterChanged, applyTempoState) and the functional part of
+//   timerCallback (prepareEpoch reset, overdubEndedByAudio, publishTempoShape).
+// If you change any of those in MainComponent, change the mirror here too (CODEMAP.md section "Virtual gig").
+// Everything the mirror CALLS (LoopEngine, AudioEngine, GroupControl, TempoControl, PedalGestureRecognizer,
+// PedalLayout, PedalDoubleTapPlan, ToneSwitcher, SongController) is the real code.
+// =======================================================================================================
+#pragma once
+
+#include "../../Source/Audio/AudioEngine.h"
+#include "../../Source/Midi/PedalConfig.h"
+#include "../../Source/Midi/PedalDoubleTapPlan.h"
+#include "../../Source/Midi/PedalGestureRecognizer.h"
+#include "../../Source/Midi/PedalLayout.h"
+#include "../../Source/Session/SessionModel.h"
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace gig
+{
+class GigController
+{
+public:
+    static constexpr int N = AudioEngine::NUM_TRACKS;
+
+    explicit GigController (AudioEngine& e) : eng (e)
+    {
+        lastPrepareEpoch = eng.getAudioState().prepareEpoch.load (std::memory_order_relaxed);
+        defaultLayout = PedalLayout::makeDefault();
+        for (int i = 0; i < PedalLayout::MAX_BUTTONS; ++i)
+        {
+            recognizers[(size_t) i] = std::make_unique<PedalGestureRecognizer> (PedalConfig::HOLD_THRESHOLD_MS,
+                                                                                 PedalConfig::DOUBLE_TAP_WINDOW_MS);
+            recognizers[(size_t) i]->setGestureCallback ([this, i] (PedalGesture g) { resolveGesture (i, g); });
+        }
+        groupsConfig = groups::GroupsConfig::makeDefault();
+        eng.getGroups().publish (groupsConfig);
+        eng.getGroups().setCurrent (-1);
+    }
+
+    //==========================================================================
+    // Hooks the rig installs
+    std::function<double()> nowMs = [] { return 0.0; };            // simulated clock
+    std::function<void (int)> touch = [] (int) {};                  // "a message-thread op changed track t"
+    std::function<void()> onNextTone, onPrevTone, onFirstTone;      // tone switching lives in the rig (needs the pump)
+    std::function<void (int)> onStepSong;                           // +1 / -1
+    /** Known-issue hook: the call that follows starts/stops/swaps a loop under the playhead with no fade (see
+        docs/testing/virtual-gig.md, "Known issues"). The rig mutes the click detector for the next block(s) and counts what it saw. */
+    std::function<void (const char*)> transition = [] (const char*) {};
+    std::function<void (const std::string&)> log = [] (const std::string&) {};   // action trail for failure messages
+
+    //==========================================================================
+    // State mirrored from MainComponent
+    int64_t masterLoopLength = 0;
+    int masterTrackIndex = 0;
+    int masterBars = 0;
+    int activeTrack = 0;
+    unsigned loopEpochCounter = 0;
+    tempo::TempoState tempoState;
+    tempo::GridShape publishedShape;
+    groups::GroupsConfig groupsConfig;
+    bool lastPressWasQueueOnly = false;
+    std::array<bool, 4> lastTapQueuedGroup {};
+    PedalLayout defaultLayout;
+    std::vector<std::string> notices;
+
+    //==========================================================================
+    // ---- handleMainButtonTap -------------------------------------------------
+    void handleMainButtonTap (int trackIndex)
+    {
+        auto& le = eng.getLoopEngine (trackIndex);
+        auto state = le.getState();
+        touch (trackIndex);
+        log ("tap track " + std::to_string (trackIndex + 1) + " (was " + stateName (state) + ")");
+
+        int queueGroupAfter = -1;
+        lastPressWasQueueOnly = false;
+        {
+            auto& ctl = eng.getGroups();
+            const int grp = groupsConfig.groupForTrack (trackIndex);
+            const auto plan = groups::planPress (groupsConfig, trackIndex, state, ctl.current(), ctl.queued(),
+                                                 otherSetGroupRecording (grp));
+            switch (plan)
+            {
+                case groups::PressPlan::Proceed: break;
+                case groups::PressPlan::QueueThenProceed: queueGroupAfter = grp; break;
+                case groups::PressPlan::QueueOnly:
+                    if (! groupHasContentNow (grp)) return;
+                    ctl.requestSwitch (grp);
+                    lastPressWasQueueOnly = true;
+                    return;
+                case groups::PressPlan::CancelQueueThenProceed: ctl.cancelSwitch(); break;
+                case groups::PressPlan::CancelQueueOnly: ctl.cancelSwitch(); return;
+                case groups::PressPlan::Refuse: showNotice ("Finish recording before switching groups"); return;
+            }
+        }
+
+        if (state == LoopState::Empty)
+        {
+            if (masterLoopLength > 0)
+            {
+                le.armRecordingAtBoundary();
+            }
+            else if (tempoState.mode == tempo::Mode::SetTempo && tempoState.countInBars > 0)
+            {
+                for (int t = 0; t < N; ++t)
+                {
+                    const auto other = eng.getLoopEngine (t).getState();
+                    if (other == LoopState::Armed || other == LoopState::Recording)
+                    {
+                        showNotice ("Finish the current count-in / recording first");
+                        return;
+                    }
+                }
+                publishTempoShape();
+                le.armRecordingForCountIn();
+                eng.getTempo().requestCountIn (trackIndex, tempoState.countInBars);
+            }
+            else
+            {
+                le.startRecording();
+            }
+        }
+        else if (state == LoopState::Armed)
+        {
+            if (! le.cancelArm())
+                handleMainButtonTap (trackIndex);
+        }
+        else if (state == LoopState::Recording)
+        {
+            transition ("loop close (playback joins mid-waveform)");
+            if (masterLoopLength == 0)
+            {
+                const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
+                if (onGrid)
+                    le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
+                else
+                    le.stopRecordingAndPlay();
+                masterLoopLength = le.getLoopLengthSamples();
+                masterTrackIndex = trackIndex;
+                eng.setMasterLength (masterLoopLength, trackIndex);
+                onMasterChanged();
+                if (onGrid)
+                    le.captureSnapshotAfterGridStop();
+            }
+            else
+            {
+                le.stopRecordingQuantized (masterLoopLength, 8);
+            }
+        }
+        else if (state == LoopState::Playing)
+        {
+            le.startOverdub();
+        }
+        else if (state == LoopState::Overdubbing)
+        {
+            le.stopOverdub();
+        }
+        else if (state == LoopState::Stopped)
+        {
+            transition ("resume (hard start)");
+            le.resume();
+        }
+
+        if (queueGroupAfter >= 0)
+        {
+            const auto now = le.getState();
+            if (now == LoopState::Armed || now == LoopState::Recording)
+                eng.getGroups().requestSwitch (queueGroupAfter, masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
+                                                                                     : (int) groups::Timing::Immediate);
+        }
+    }
+
+    //==========================================================================
+    // ---- tracks ---------------------------------------------------------------
+    void setActiveTrack (int index) { activeTrack = juce::jlimit (0, N - 1, index); }
+
+    void clearTrack (int trackIndex)
+    {
+        log ("clear track " + std::to_string (trackIndex + 1));
+        touch (trackIndex);
+        transition ("clear (hard stop)");
+        eng.getLoopEngine (trackIndex).clear();
+        bool anyTrackHasContent = false;
+        for (int t = 0; t < N; ++t)
+            if (eng.getLoopEngine (t).getState() != LoopState::Empty)
+                anyTrackHasContent = true;
+        if (! anyTrackHasContent)
+        {
+            ++loopEpochCounter;
+            masterLoopLength = 0;
+            masterTrackIndex = 0;
+            eng.setMasterLength (0, 0);
+            onMasterChanged();
+        }
+    }
+
+    void clearAllTracks()
+    {
+        log ("clear all");
+        for (int t = 0; t < N; ++t)
+        {
+            touch (t);
+            transition ("clear (hard stop)");
+            eng.getLoopEngine (t).clear();
+        }
+        ++loopEpochCounter;
+        masterLoopLength = 0;
+        masterTrackIndex = 0;
+        eng.setMasterLength (0, 0);
+        onMasterChanged();
+        eng.getGroups().setCurrent (defaultCurrentGroup());
+    }
+
+    void undoActiveTrack()
+    {
+        auto& le = eng.getLoopEngine (activeTrack);
+        if (! le.getTrackState().undoAvailable.load (std::memory_order_relaxed))
+            return;
+        touch (activeTrack);
+        log ("undo track " + std::to_string (activeTrack + 1));
+        transition ("undo");
+        le.undoOverdub();
+    }
+
+    void redoActiveTrack()
+    {
+        auto& le = eng.getLoopEngine (activeTrack);
+        if (! le.getTrackState().redoAvailable.load (std::memory_order_relaxed))
+            return;
+        touch (activeTrack);
+        log ("redo track " + std::to_string (activeTrack + 1));
+        transition ("redo");
+        le.redoOverdub();
+    }
+
+    /** Space bar: master transport (keyPressed). */
+    void spaceBar()
+    {
+        log ("space bar");
+        for (int t = 0; t < N; ++t)
+        {
+            auto& le = eng.getLoopEngine (t);
+            auto state = le.getState();
+            touch (t);
+            if (state == LoopState::Playing || state == LoopState::Overdubbing)
+            {
+                transition ("stop (hard cut)");
+                le.stop();
+            }
+            else if (state == LoopState::Stopped && trackMayPlayNow (t))
+            {
+                transition ("resume (hard start)");
+                le.resume();
+            }
+            else if (state == LoopState::Armed)
+                le.cancelArm();
+        }
+    }
+
+    //==========================================================================
+    // ---- pedal ------------------------------------------------------------------
+    /** Raw footswitch events at the simulated time (what MidiPedalController::handleButtonEvent does). */
+    void pedalPress (int button)
+    {
+        physicallyDown[(size_t) button] = true;
+        recognizers[(size_t) button]->onPress ((int64_t) nowMs());
+    }
+    void pedalRelease (int button)
+    {
+        physicallyDown[(size_t) button] = false;
+        recognizers[(size_t) button]->onRelease ((int64_t) nowMs());
+    }
+    /** MidiPedalController::timerCallback (100 Hz): lets a held press resolve to Hold. */
+    void pedalPoll()
+    {
+        for (size_t i = 0; i < recognizers.size(); ++i)
+            recognizers[i]->poll ((int64_t) nowMs(), physicallyDown[i]);
+    }
+
+    void resolveGesture (int i, PedalGesture gesture)
+    {
+        if (i >= defaultLayout.numButtons())
+            return;
+        const auto& button = defaultLayout.button (i);
+        auto action = button.actionFor (gesture);
+        if (gesture == PedalGesture::DoubleTap && action.id == PedalActionId::None)
+        {
+            gesture = PedalGesture::Tap;
+            action = button.actionFor (gesture);
+        }
+        if (action.id != PedalActionId::None)
+            onPedalAction (action, gesture, i);
+    }
+
+    void onPedalAction (const PedalActionRef& action, PedalGesture gesture, int buttonIndex)
+    {
+        if (action.takesTrack() && ! juce::isPositiveAndBelow (action.track, N))
+            return;
+        if (! action.takesTrack())
+            for (auto& c : lastPedalCycle) c.button = -1;
+
+        switch (action.id)
+        {
+            case PedalActionId::None: break;
+            case PedalActionId::TrackCycle: pedalTrackCycle (action.track, buttonIndex); break;
+            case PedalActionId::TrackStop: pedalTrackStop (action.track, gesture, buttonIndex); break;
+            case PedalActionId::TrackClear:
+                lastPedalCycle[(size_t) action.track].button = -1;
+                setActiveTrack (action.track);
+                clearTrack (action.track);
+                break;
+            case PedalActionId::Undo: undoActiveTrack(); break;
+            case PedalActionId::Redo: redoActiveTrack(); break;
+            case PedalActionId::StopAll: pedalStopAll(); break;
+            case PedalActionId::ResumeAll: pedalResumeAll(); break;
+            case PedalActionId::SelectNextTrack: setActiveTrack ((activeTrack + 1) % N); break;
+            case PedalActionId::SelectPrevTrack: setActiveTrack ((activeTrack + N - 1) % N); break;
+            case PedalActionId::NextTone:  if (onNextTone)  onNextTone();  break;
+            case PedalActionId::PrevTone:  if (onPrevTone)  onPrevTone();  break;
+            case PedalActionId::FirstTone: if (onFirstTone) onFirstTone(); break;
+            case PedalActionId::SwitchGroup: switchToGroup (action.track, gesture == PedalGesture::DoubleTap); break;
+            case PedalActionId::NextStep: stepGroups (+1); break;
+            case PedalActionId::PrevStep: stepGroups (-1); break;
+            case PedalActionId::NextSong: if (onStepSong) onStepSong (+1); break;
+            case PedalActionId::PrevSong: if (onStepSong) onStepSong (-1); break;
+            case PedalActionId::DrumsStartStop: break;
+            case PedalActionId::TapTempo: break;   // tap tempo is covered by TempoTests
+        }
+    }
+
+    void pedalTrackCycle (int trackIndex, int buttonIndex)
+    {
+        stateBeforeLastPedalTap[(size_t) trackIndex] = eng.getLoopEngine (trackIndex).getState();
+        lastPedalCycle[(size_t) trackIndex] = { buttonIndex, nowMs() };
+        setActiveTrack (trackIndex);
+        handleMainButtonTap (trackIndex);
+        lastTapQueuedGroup[(size_t) trackIndex] = lastPressWasQueueOnly;
+    }
+
+    void pedalTrackStop (int trackIndex, PedalGesture gesture, int buttonIndex)
+    {
+        setActiveTrack (trackIndex);
+        auto& le = eng.getLoopEngine (trackIndex);
+        auto live = le.getState();
+        touch (trackIndex);
+
+        log (std::string (gesture == PedalGesture::DoubleTap ? "double-tap stop" : "stop") + " track " + std::to_string (trackIndex + 1));
+        const auto last = lastPedalCycle[(size_t) trackIndex];
+        const bool revertsFirstTap = gesture == PedalGesture::DoubleTap
+                                  && last.button == buttonIndex
+                                  && nowMs() - last.timeMs <= (double) PedalConfig::DOUBLE_TAP_WINDOW_MS + 150.0;
+        lastPedalCycle[(size_t) trackIndex].button = -1;
+
+        if (revertsFirstTap && lastTapQueuedGroup[(size_t) trackIndex])
+        {
+            lastTapQueuedGroup[(size_t) trackIndex] = false;
+            const int grp = groupsConfig.groupForTrack (trackIndex);
+            auto& ctl = eng.getGroups();
+            if (ctl.queued() == grp)
+                ctl.requestSwitch (grp, (int) groups::Timing::Immediate);
+            return;
+        }
+        lastTapQueuedGroup[(size_t) trackIndex] = false;
+
+
+        if (! revertsFirstTap)
+        {
+            if (live == LoopState::Playing || live == LoopState::Overdubbing)
+            {
+                transition ("stop (hard cut)");
+                le.stop();
+            }
+            return;
+        }
+
+        const auto plan = PedalDoubleTapPlan::forStateBeforeFirstTap (stateBeforeLastPedalTap[(size_t) trackIndex]);
+
+        if (plan.revert == PedalDoubleTapPlan::Revert::CancelRecording
+            && (live == LoopState::Recording || live == LoopState::Armed))
+        {
+            clearTrack (trackIndex);
+            return;
+        }
+
+        if (plan.revert == PedalDoubleTapPlan::Revert::CancelOverdub && live == LoopState::Overdubbing)
+        {
+            transition ("revert overdub (hard swap)");
+            le.cancelOverdub();
+            live = le.getState();
+        }
+
+        if (plan.stopAfter && (live == LoopState::Playing || live == LoopState::Overdubbing
+                               || live == LoopState::Stopped))
+        {
+            transition ("stop (hard cut)");
+            le.stop();
+        }
+    }
+
+    void pedalStopAll()
+    {
+        for (int t = 0; t < N; ++t)
+        {
+            auto& le = eng.getLoopEngine (t);
+            const auto s = le.getState();
+            if (s == LoopState::Playing || s == LoopState::Overdubbing)
+            {
+                touch (t);
+                transition ("stop (hard cut)");
+                le.stop();
+            }
+        }
+    }
+
+    void pedalResumeAll()
+    {
+        for (int t = 0; t < N; ++t)
+        {
+            auto& le = eng.getLoopEngine (t);
+            if (le.getState() == LoopState::Stopped && trackMayPlayNow (t))
+            {
+                touch (t);
+                transition ("resume (hard start)");
+                le.resume();
+            }
+        }
+    }
+
+    //==========================================================================
+    // ---- groups -----------------------------------------------------------------
+    int defaultCurrentGroup()
+    {
+        int firstUsed = -1;
+        for (int g = 0; g < groups::MAX_GROUPS; ++g)
+        {
+            if (! groupsConfig.inSet (g) || groupsConfig.trackCount (g) == 0)
+                continue;
+            if (firstUsed < 0)
+                firstUsed = g;
+            if (groupHasContentNow (g))
+                return g;
+        }
+        return firstUsed;
+    }
+
+    bool groupHasContentNow (int group)
+    {
+        for (int t = 0; t < N; ++t)
+            if (groupsConfig.groupForTrack (t) == group && eng.getLoopEngine (t).getState() != LoopState::Empty)
+                return true;
+        return false;
+    }
+
+    void applyGroupsConfig (const groups::GroupsConfig& in)
+    {
+        auto l = in;
+        l.normalise();
+        const auto old = groupsConfig;
+        auto& ctl = eng.getGroups();
+        groupsConfig = l;
+
+        bool reset = old.groupOf != l.groupOf;
+        for (int g = 0; g < groups::MAX_GROUPS; ++g)
+            reset = reset || old.g[(size_t) g].mode != l.g[(size_t) g].mode;
+
+        std::array<int, groups::MAX_GROUPS> remap {};
+        for (int g = 0; g < groups::MAX_GROUPS; ++g)
+        {
+            const int t0 = old.firstTrack (g);
+            remap[(size_t) g] = t0 >= 0 ? l.groupForTrack (t0) : -1;
+        }
+        int fallback = -1;
+        for (int t = 0; t < N && fallback < 0; ++t)
+        {
+            const auto st = eng.getLoopEngine (t).getState();
+            if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+                && l.inSet (l.groupForTrack (t)))
+                fallback = l.groupForTrack (t);
+        }
+        if (fallback < 0)
+            fallback = defaultCurrentGroup();
+
+        // (the gig always has a running audio thread: the hand-over goes through GroupControl::applyConfig)
+        ctl.applyConfig (l, remap, fallback, reset);
+    }
+
+    bool trackMayPlayNow (int trackIndex)
+    {
+        const int g = groupsConfig.groupForTrack (trackIndex);
+        return ! groupsConfig.inSet (g) || g == eng.getGroups().current();
+    }
+
+    bool otherSetGroupRecording (int targetGroup)
+    {
+        for (int t = 0; t < N; ++t)
+        {
+            const int g = groupsConfig.groupForTrack (t);
+            if (g != targetGroup && groupsConfig.inSet (g) && eng.getLoopEngine (t).getState() == LoopState::Recording)
+                return true;
+        }
+        return false;
+    }
+
+    void switchToGroup (int group, bool immediate)
+    {
+        auto& ctl = eng.getGroups();
+        if (! groupsConfig.inSet (group))
+        {
+            showNotice ("group is Free");
+            return;
+        }
+        if (group == ctl.current())
+        {
+            ctl.cancelSwitch();
+            return;
+        }
+        if (ctl.queued() == group && ! immediate)
+        {
+            ctl.cancelSwitch();
+            return;
+        }
+        if (! groupHasContentNow (group))
+        {
+            showNotice ("group is empty");
+            return;
+        }
+        if (otherSetGroupRecording (group))
+        {
+            showNotice ("Finish recording before switching groups");
+            return;
+        }
+        log ("queue switch to group " + std::to_string (group + 1) + (immediate ? " (immediate)" : ""));
+        ctl.requestSwitch (group, immediate ? (int) groups::Timing::Immediate : groups::TIMING_OWN);
+        setActiveTrack (groupsConfig.firstTrack (group));
+    }
+
+    void stepGroups (int direction)
+    {
+        auto& ctl = eng.getGroups();
+        const int from = ctl.queued() >= 0 && ctl.queued() < groups::MAX_GROUPS ? ctl.queued() : ctl.current();
+        groups::TrackViews tv {};
+        for (int t = 0; t < N; ++t)
+            tv[(size_t) t].state = eng.getLoopEngine (t).getState();
+        const auto has = groups::contentMask (groupsConfig, tv);
+        const auto r = direction > 0 ? groups::nextStep (groupsConfig, from, has) : groups::prevStep (groupsConfig, from, has);
+        switch (r.kind)
+        {
+            case groups::StepKind::Go: switchToGroup (r.target, false); break;
+            case groups::StepKind::StopSequence: ctl.requestStop(); break;
+            case groups::StepKind::Stay: break;
+        }
+    }
+
+    //==========================================================================
+    // ---- tempo ----------------------------------------------------------------------
+    bool tempoLocked()
+    {
+        if (masterLoopLength > 0) return true;
+        for (int t = 0; t < N; ++t)
+            if (eng.getLoopEngine (t).getState() != LoopState::Empty)
+                return true;
+        return false;
+    }
+
+    void applyTempoState()
+    {
+        tempoState.sanitise();
+        auto& tc = eng.getTempo();
+        const bool wasOn = tc.metronomeOn.load (std::memory_order_relaxed);
+        tc.metronomeOn.store (tempoState.metronomeOn, std::memory_order_relaxed);
+        tc.clickLevel.store (tempoState.clickLevel, std::memory_order_relaxed);
+        publishTempoShape (tempoState.metronomeOn && ! wasOn);
+    }
+
+    void publishTempoShape (bool forceRestartClick = false)
+    {
+        const double sr = eng.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+        const auto shape = tempo::makeShape (tempoState, masterLoopLength, masterBars, sr);
+        auto& tc = eng.getTempo();
+        if (! (shape == publishedShape))
+        {
+            publishedShape = shape;
+            tc.publishShape (shape);
+            forceRestartClick = true;
+        }
+        if (forceRestartClick)
+            tc.idleResetSerial.fetch_add (1, std::memory_order_relaxed);
+    }
+
+    void onMasterChanged()
+    {
+        const double sr = eng.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+        if (masterLoopLength <= 0)
+        {
+            masterBars = 0;
+        }
+        else if (tempoState.mode == tempo::Mode::SetTempo)
+        {
+            const auto bar = tempo::barSamplesForBpm (tempoState.bpm, tempoState.beatsPerBar, sr);
+            masterBars = bar > 0 ? (int) std::max<int64_t> (1, (masterLoopLength + bar / 2) / bar) : 1;
+        }
+        else
+        {
+            masterBars = tempo::inferBars (masterLoopLength, tempoState.beatsPerBar, sr);
+        }
+        publishTempoShape();
+    }
+
+    //==========================================================================
+    // ---- session load (applyLoadedSession) -----------------------------------------------
+    void applyLoadedSession (const session::SessionModel& m, const std::array<bool, N>& /*installed*/)
+    {
+        for (int t = 0; t < N; ++t)
+        {
+            const auto& tm = m.tracks[(size_t) t];
+            auto& ts = eng.getTrackState (t);
+            ts.volume.store (tm.volume, std::memory_order_relaxed);
+            ts.muted.store (tm.muted, std::memory_order_relaxed);
+            ts.soloed.store (tm.soloed, std::memory_order_relaxed);
+        }
+        masterLoopLength = m.masterLoopLength;
+        masterTrackIndex = m.masterLoopLength > 0 ? m.masterTrack : 0;
+        eng.setMasterLength (masterLoopLength, masterTrackIndex);
+
+        {
+            int savedBars = 0;
+            tempo::TempoState ts = tempoState;
+            bool haveTempo = false;
+            if (m.tempo.isObject())
+            {
+                haveTempo = tempo::TempoState::fromJson (juce::JSON::toString (m.tempo["state"]).toStdString(), ts);
+                savedBars = (int) m.tempo["masterBars"];
+            }
+            if (haveTempo)
+                tempoState = ts;
+            else if (masterLoopLength > 0)
+                tempoState.mode = tempo::Mode::Free;
+            applyTempoState();
+            onMasterChanged();
+            if (haveTempo && masterLoopLength > 0 && savedBars >= 1 && savedBars <= tempo::MAX_BARS)
+            {
+                masterBars = savedBars;
+                publishTempoShape();
+            }
+        }
+
+        if (m.groups.isObject())
+        {
+            groups::GroupsConfig cfg;
+            if (groups::GroupsConfig::fromJson (juce::JSON::toString (m.groups).toStdString(), cfg))
+                applyGroupsConfig (cfg);
+        }
+        eng.getGroups().setCurrent (defaultCurrentGroup());
+    }
+
+    //==========================================================================
+    // ---- timerCallback (functional part), call ~60 Hz ----------------------------------------
+    void onTimer()
+    {
+        auto& audioState = eng.getAudioState();
+        const auto epoch = audioState.prepareEpoch.load (std::memory_order_relaxed);
+        const bool restarted = epoch != lastPrepareEpoch;
+        lastPrepareEpoch = epoch;
+        const bool rateChanged = audioState.sampleRateChanged.exchange (false, std::memory_order_relaxed);
+        if (rateChanged || restarted)
+            clearAllTracks();
+
+        for (int t = 0; t < N; ++t)
+        {
+            auto& ts = eng.getTrackState (t);
+            if (ts.overdubEndedByAudio.exchange (false, std::memory_order_acq_rel))
+                eng.getLoopEngine (t).refreshOverdubSnapshot();
+        }
+        publishTempoShape();
+    }
+
+    void showNotice (const char* text) { notices.emplace_back (text); }
+
+    static const char* stateName (LoopState s)
+    {
+        switch (s)
+        {
+            case LoopState::Empty: return "Empty"; case LoopState::Recording: return "Recording";
+            case LoopState::Playing: return "Playing"; case LoopState::Overdubbing: return "Overdubbing";
+            case LoopState::Stopped: return "Stopped"; case LoopState::Armed: return "Armed";
+        }
+        return "?";
+    }
+
+private:
+    struct PedalCycle { int button = -1; double timeMs = 0.0; };
+
+    AudioEngine& eng;
+    unsigned lastPrepareEpoch = 0;
+    std::array<std::unique_ptr<PedalGestureRecognizer>, PedalLayout::MAX_BUTTONS> recognizers;
+    std::array<bool, PedalLayout::MAX_BUTTONS> physicallyDown {};
+    std::array<PedalCycle, N> lastPedalCycle {};
+    std::array<LoopState, N> stateBeforeLastPedalTap {};
+};
+} // namespace gig

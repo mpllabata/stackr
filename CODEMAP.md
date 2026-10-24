@@ -78,6 +78,14 @@ cmake --build build --config Debug --target LoopEngineTests -- -jobs 1
   (no jump at the wrap) and overdub punch-in/out ramps. `MidiPedalTests` covers the pedal gesture/default-layout/parser; `PedalLayoutTests` covers layout JSON, matching and the learner
   logic. Run both with `ctest --test-dir build -C Debug --output-on-failure`.
 
+**Virtual gig (end-to-end, offline).** `Tests/gig/` + `docs/testing/virtual-gig.md`: `VirtualGigTests` runs the REAL `AudioEngine`
+(via `audioDeviceIOCallbackWithContext`, no device) at 48 kHz with configurable block sizes, a synthetic guitar (`GigSignal.h`), a fake
+plug-in in the real `InputPluginChain`, and `GigController.h` -- a **line-for-line mirror of the `MainComponent` decision logic**
+(`handleMainButtonTap`, pedal action handlers, section/tempo helpers, space transport, session apply, the functional half of
+`timerCallback`). `MainComponent` could not be extracted without a large refactor, so **if you change any of those functions, change the
+mirror in `Tests/gig/GigController.h` in the same commit** (the header lists them). Checkers (`GigRig.h`) run on every block: click,
+dropout/exact-output model, phase/drift, stuck states, level, click-in-recording. One ctest case per scenario (`ctest -R VirtualGig`).
+
 ---
 
 ## 3. Architecture at a glance (ACTUAL, as built)

@@ -69,6 +69,8 @@ struct Sim
                 case TrackAction::StartTop:    st[(size_t) t] = LoopState::Playing; pos[(size_t) t] = 0; break;
                 case TrackAction::StartRejoin: st[(size_t) t] = LoopState::Playing; pos[(size_t) t] = at % len[(size_t) t]; break;
                 case TrackAction::CancelArm:   st[(size_t) t] = LoopState::Empty; break;
+                case TrackAction::StopNow:     st[(size_t) t] = LoopState::Stopped; break;
+                case TrackAction::ArmWrapFade: break;
                 case TrackAction::Resume:
                 case TrackAction::None:        break;
             }
@@ -350,8 +352,8 @@ void testExclusiveTiming()
             assert (r->to == 1 && r->from == 0 && ! r->automatic && r->fromTop);
             assert (r->at % 1000 == 0);                                         // exactly on a boundary sample
             assert (r->at >= seen && r->at - seen < 1000);                       // the NEXT boundary
-            assert (r->cmd[0].action == TrackAction::FadeOut && r->cmd[1].action == TrackAction::FadeOut);
-            assert (r->cmd[0].fade == msToSamples (SR, DECLICK_MS));              // Cut = de-click fade
+            // Cut at the loop end: the tracks wrap exactly here, so they stop right at the wrap (no downbeat under the new group)
+            assert (r->cmd[0].action == TrackAction::StopNow && r->cmd[1].action == TrackAction::StopNow);
             assert (r->cmd[2].action == TrackAction::StartTop && r->cmd[3].action == TrackAction::None);
             assert (s.ctl.current() == 1 && s.ctl.queued() == -1);
             assert (s.st[0] == LoopState::Stopped && s.st[2] == LoopState::Playing);
@@ -431,6 +433,7 @@ void testFades()
             Sim s (c);
             s.beat = beat;
             s.setTrack (0, LoopState::Playing, 100000);
+            s.pos[0] = 500;                               // mid-loop (not at a wrap)
             s.setTrack (2, LoopState::Stopped, 100000);
             s.ctl.setCurrent (0);
             s.ctl.requestSwitch (1, (int) Timing::Immediate);
@@ -446,6 +449,7 @@ void testFades()
     c = exclusiveAB();
     Sim s (c);
     s.setTrack (0, LoopState::Playing, 100000);
+            s.pos[0] = 500;                               // mid-loop (not at a wrap)
     s.setTrack (2, LoopState::Stopped, 100000);
     s.ctl.setCurrent (0);
     s.ctl.requestSwitch (1, (int) Timing::Immediate);
@@ -472,11 +476,10 @@ void testLetFinish()
         assert (s.changes() == 1);
         const auto* r = s.change (0);
         assert (r->at == 3000);                                                  // the longest track's loop end
-        assert (r->cmd[0].action == TrackAction::LetFinish && r->cmd[1].action == TrackAction::LetFinish);
+        assert (r->cmd[0].action == TrackAction::StopNow && r->cmd[1].action == TrackAction::LetFinish);   // the cycle track is AT its wrap: stops there
         assert (r->cmd[2].action == TrackAction::StartTop);
-        const auto* s0 = s.stopOf (0);
         const auto* s1 = s.stopOf (1);
-        assert (s0 != nullptr && s0->at == 3000);                                // finished right at the change
+        assert (s.stopOf (0) == nullptr && s.st[0] == LoopState::Stopped);       // finished right at the change
         assert (s1 != nullptr && s1->at == 4000);                                // 2000-loop: at 3000 it is mid-loop, ends at 4000
         assert (s.st[0] == LoopState::Stopped && s.st[1] == LoopState::Stopped && s.st[2] == LoopState::Playing);
     }
@@ -519,7 +522,7 @@ void testLetFinish()
         s.runTo (7000, 100);
         assert (s.changes() == 2 && s.stopOf (0) == nullptr && s.st[0] == LoopState::Playing);
         assert (s.change (1)->cmd[0].action == TrackAction::Resume && ! s.rt.isFinishing (0));
-        assert (s.change (1)->cmd[2].action == TrackAction::FadeOut && s.st[2] == LoopState::Stopped);
+        assert ((s.change (1)->cmd[2].action == TrackAction::FadeOut || s.change (1)->cmd[2].action == TrackAction::StopNow) && s.st[2] == LoopState::Stopped);
     }
 
     // A finishing track the user stops by hand loses its mark (no stray stop event later)
@@ -973,6 +976,171 @@ void testBlockSplitting()
 }
 
 //==============================================================================
+// Review fixes (adb8adf): migrated-pedal navigation, wrap-exact stops, hand-over, resets, NextBar phase, tiny loops
+void testReviewFixes()
+{
+    // #1 With no Step groups, next/prev step cycle through the Exclusive groups (migrated "next_section" pedals)
+    {
+        GroupsConfig c;
+        c.groupOf = { 0, 1, 2, 3 };
+        for (int i = 0; i < 3; ++i) c.g[(size_t) i].mode = Mode::Exclusive;
+        ContentMask has { true, true, true, true };
+        assert (nextStep (c, 0, has).target == 1 && nextStep (c, 2, has).target == 0 && nextStep (c, 0, has).kind == StepKind::Go);
+        assert (prevStep (c, 0, has).target == 2 && prevStep (c, 1, has).target == 0);
+        has[1] = false;
+        assert (nextStep (c, 0, has).target == 2);                                 // empty skipped
+        assert (nextStep (c, -1, has).target == 0);
+        has = { true, false, false, false };
+        assert (nextStep (c, 0, has).kind == StepKind::Stay);                      // only one group has content
+        // migrated layout: a legacy two-section file keeps working with the same keys
+        GroupsConfig m;
+        assert (GroupsConfig::fromJson (R"({"sections":[{"tracks":[0,1],"mode":"switching"},{"tracks":[2,3],"mode":"switching"}]})", m));
+        assert (m.g[0].mode == Mode::Exclusive && m.numSteps() == 0);
+        assert (nextStep (m, 0, { true, true, false, false }).target == 1);
+    }
+
+    // #2 Cut / Let it finish: only a track exactly at its wrap stops there; a mid-loop track still fades
+    {
+        auto c = exclusiveAB();
+        Sim s (c);
+        s.setTrack (0, LoopState::Playing, 3000);
+        s.setTrack (1, LoopState::Playing, 2000);
+        s.setTrack (2, LoopState::Stopped, 1000);
+        s.ctl.setCurrent (0);
+        s.runTo (500, 100);
+        s.ctl.requestSwitch (1);
+        s.runTo (4000, 100);
+        const auto* r = s.change (0);
+        assert (r->at == 3000 && r->cmd[0].action == TrackAction::StopNow);
+        assert (r->cmd[1].action == TrackAction::FadeOut && r->cmd[1].fade == msToSamples (SR, DECLICK_MS));
+    }
+
+    // #3/#4 hand-over: carried atomically, composed, queue kept unless reset
+    {
+        GroupsConfig a = exclusiveAB();
+        Sim s (a);
+        s.setTrack (0, LoopState::Playing, 1000);
+        s.setTrack (2, LoopState::Stopped, 1000);
+        s.ctl.setCurrent (0);
+        s.runTo (300, 100);
+        s.ctl.requestSwitch (1);
+        auto b = a;
+        b.names[0] = "Verse";                                                      // a rename: nothing may reset
+        s.ctl.applyConfig (b, { 0, 1, -1, -1 }, 0, false);
+        s.block (100);
+        assert (s.ctl.current() == 0 && s.ctl.queued() == 1);                     // queue survived, still live on A
+        s.runTo (1200, 100);
+        assert (s.changes() == 1 && s.ctl.current() == 1 && s.change (0)->at == 1000);
+
+        // an automatic change that lands in the same block is not overwritten by a hand-over computed before it
+        auto swap = b;                                                              // tracks swap groups: group A <-> B
+        swap.groupOf = { 1, 1, 0, 0 };
+        s.ctl.applyConfig (swap, { 1, 0, -1, -1 }, 0, true);                       // live B (tracks 2,3) -> now group A
+        s.block (64);
+        assert (s.ctl.current() == 0 && s.ctl.queued() == -1);
+    }
+    {
+        GroupControl ctl;
+        std::array<int, 4> r1 { 1, 0, -1, -1 }, r2 { 2, 1, 0, -1 };
+        GroupsConfig c;
+        ctl.applyConfig (c, r1, 0, false);
+        ctl.applyConfig (c, r2, 2, true);                                          // composed: g0 -> r1=1 -> r2[1]=1 ; g1 -> 0 -> 2
+        const auto p = ctl.takePending();
+        assert (p.valid && p.reset && p.fallback == 2 && p.remap[0] == 1 && p.remap[1] == 2);
+        assert (! ctl.takePending().valid);
+        ctl.applyConfig (c, r1, 0, false);
+        ctl.setCurrent (1);                                                         // init paths discard a stale hand-over
+        assert (! ctl.takePending().valid);
+    }
+    // a config edit that leaves tracks sounding outside the live group: faded by the audio thread (Reconcile), no hard stop
+    {
+        Sim s (exclusiveAB());
+        s.setTrack (0, LoopState::Playing, 1000);
+        s.setTrack (2, LoopState::Playing, 1000);
+        s.ctl.setCurrent (0);
+        s.block (64);
+        s.ctl.applyConfig (exclusiveAB(), { 0, 1, -1, -1 }, 0, true);
+        s.block (64);
+        bool seen = false;
+        for (auto& r : s.log) if (r.kind == Event::Kind::Reconcile && r.cmd[2].action == TrackAction::FadeOut) { seen = true; assert (r.cmd[2].action == TrackAction::FadeOut && r.cmd[0].action == TrackAction::None); }
+        assert (seen && s.st[2] == LoopState::Stopped);
+    }
+
+    // #6 reset: stale "let it finish" marks are dropped
+    {
+        auto c = exclusiveAB();
+        c.g[0].outgoing = Outgoing::LetFinish;
+        c.g[1].timing = Timing::Immediate;
+        Sim s (c);
+        s.setTrack (0, LoopState::Playing, 3000);
+        s.setTrack (2, LoopState::Stopped, 1000);
+        s.ctl.setCurrent (0);
+        s.runTo (500, 100);
+        s.ctl.requestSwitch (1);
+        s.runTo (700, 100);
+        assert (s.rt.isFinishing (0));
+        s.ctl.setCurrent (1);                                                       // clear-all / session load / restart
+        s.block (64);
+        assert (! s.rt.isFinishing (0));
+    }
+
+    // #7 Next bar rejoins the master phase (only Loop end starts from the top)
+    {
+        auto c = exclusiveAB();
+        c.g[1].timing = Timing::NextBar;
+        Sim s (c);
+        s.bar = 250;
+        s.setTrack (0, LoopState::Playing, 1000);
+        s.setTrack (2, LoopState::Stopped, 2000);
+        s.ctl.setCurrent (0);
+        s.runTo (1130, 10);
+        s.ctl.requestSwitch (1);
+        s.runTo (2000, 33);
+        assert (s.changes() == 1 && ! s.change (0)->fromTop && s.change (0)->cmd[2].action == TrackAction::StartRejoin);
+    }
+
+    // #8 a let-it-finish track whose wrap coincides with a change BACK to its group is not stopped
+    {
+        auto c = exclusiveAB();
+        c.g[0].outgoing = Outgoing::LetFinish;
+        c.g[1].timing = Timing::Immediate;
+        Sim s (c);
+        s.setTrack (0, LoopState::Playing, 1000);
+        s.setTrack (2, LoopState::Stopped, 1000);
+        s.ctl.setCurrent (0);
+        s.runTo (500, 100);
+        s.ctl.requestSwitch (1);                                                    // A's track finishes at 1000; B rejoins phase
+        s.runTo (700, 100);
+        s.ctl.requestSwitch (0, (int) Timing::LoopEnd);                             // back to A at B's loop end = 1000 = A's wrap
+        s.runTo (3000, 100);
+        assert (s.stopOf (0) == nullptr && s.st[0] == LoopState::Playing);
+    }
+
+    // #9 loops shorter than a block: every wrap in the block is counted
+    {
+        GroupsConfig c;
+        c.groupOf = { 0, 1, 2, 3 };
+        c.g[0].mode = Mode::Step; c.g[1].mode = Mode::Step;
+        c.g[0].repeats = 1; c.g[0].after = AfterRepeats::NextStep;                 // 2 repeats
+        c.advance = Advance::Auto; c.endOfList = EndOfList::Stop;
+        Sim s (c);
+        s.M = 100;
+        s.setTrack (0, LoopState::Playing, 100);
+        s.setTrack (1, LoopState::Stopped, 100);
+        s.ctl.setCurrent (0);
+        s.runTo (1000, 480);
+        assert (s.changes() >= 1 && s.change (0)->at == 200 && s.change (0)->to == 1);
+        Sim t (c);
+        t.M = 100;
+        t.setTrack (0, LoopState::Playing, 100);
+        t.setTrack (1, LoopState::Stopped, 100);
+        t.ctl.setCurrent (0);
+        t.block (150);                                                              // one wrap inside: repeat 1 of 2
+        assert (t.ctl.repeatsDone() == 1 && t.changes() == 0);
+    }
+}
+
+//==============================================================================
 struct StereoOutput
 {
     explicit StereoOutput (int n) : left ((size_t) n, 0.0f), right ((size_t) n, 0.0f) { ptrs[0] = left.data(); ptrs[1] = right.data(); }
@@ -1091,6 +1259,7 @@ int main()
     testPressPlan();
     testPlanChange();
     testBlockSplitting();
+    testReviewFixes();
     testLoopEngineGroupActions();
     testRuntimeStaysAllocationFreeShape();
     std::puts ("GroupsTests passed");

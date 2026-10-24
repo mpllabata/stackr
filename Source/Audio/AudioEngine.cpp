@@ -575,7 +575,7 @@ void AudioEngine::executeGroupEvent (const groups::Event& e, int64_t clockAt, bo
 {
     if (e.kind == groups::Event::Kind::TrackStop)
     {
-        loopEngines[e.track]->sectionFadeOutAndStop (e.fade);
+        loopEngines[e.track]->sectionStopNow();     // at its own loop end: the seam fade already silenced the tail
         return;
     }
 
@@ -590,6 +590,8 @@ void AudioEngine::executeGroupEvent (const groups::Event& e, int64_t clockAt, bo
             case groups::TrackAction::StartRejoin:
             case groups::TrackAction::Resume:      loopEngines[t]->sectionResume (cmd.fade); break;
             case groups::TrackAction::CancelArm:   loopEngines[t]->sectionCancelArm(); break;
+            case groups::TrackAction::StopNow:     loopEngines[t]->sectionStopNow(); break;
+            case groups::TrackAction::ArmWrapFade: loopEngines[t]->sectionArmWrapFade (cmd.fade); break;
             case groups::TrackAction::None:        break;
         }
     }
@@ -619,7 +621,8 @@ void AudioEngine::prepareForTesting (double sampleRate, int bufferSize)
 }
 
 void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency)
-{
+{    groupControl.requestRuntimeReset();   // loops are cleared: the audio thread forgets any "let it finish" marks
+
     audioState.currentSampleRate.store  (sampleRate,  std::memory_order_relaxed);
     audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
 
