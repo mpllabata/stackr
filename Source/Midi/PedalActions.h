@@ -41,8 +41,10 @@ enum class PedalActionId
     // --- Songs (M7) ---
     NextSong, PrevSong, ///< step through the active set list (arm + confirm when loops exist)
 
-    // --- Reserved (no-ops until their module lands) ---
-    DrumsStartStop,
+    // --- Drums (M14) ---
+    DrumsStartStop,    ///< start / stop the song's drums (starts on the next bar line of the loops)
+    DrumsFill,         ///< play a fill in the next bar
+
     TapTempo
 };
 
@@ -69,9 +71,9 @@ struct PedalActionRef
     bool takesIndex() const noexcept { return takesTrack() || takesSection(); }
 };
 
-inline bool pedalActionIsPlaceholder (PedalActionId id) noexcept
+inline bool pedalActionIsPlaceholder (PedalActionId) noexcept
 {
-    return id == PedalActionId::DrumsStartStop;
+    return false;   // every action has a module now
 }
 
 const char* actionIdToString (PedalActionId id);

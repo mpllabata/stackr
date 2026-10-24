@@ -22,6 +22,7 @@ juce_add_gui_app(MiggyLoops
 )
 
 target_compile_definitions(MiggyLoops PRIVATE
+    STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums"
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_AU=1
     JUCE_USE_CURL=0
@@ -38,6 +39,12 @@ target_sources(MiggyLoops PRIVATE
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
     Source/Audio/LoopEngine.cpp
+    Source/Drums/DrumPattern.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumSettings.cpp
+    Source/Drums/DrumLibrary.cpp
     Source/Session/SessionModel.cpp
     Source/Session/SessionIO.cpp
     Source/Session/SessionController.cpp
@@ -72,6 +79,17 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/PedalSetupPage.cpp
     Source/UI/AudioPage.cpp
 )
+
+# Drum assets (grooves, kits, credits) are copied into Stackr.app/Contents/Resources/Drums by the Xcode
+# build (MACOSX_PACKAGE_LOCATION keeps the sub-folder layout).
+file(GLOB_RECURSE STACKR_DRUM_ASSETS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums/*")
+foreach(asset ${STACKR_DRUM_ASSETS})
+    get_filename_component(asset_dir "${asset}" DIRECTORY)
+    file(RELATIVE_PATH rel_dir "${CMAKE_CURRENT_SOURCE_DIR}/Assets" "${asset_dir}")
+    set_source_files_properties("${asset}" PROPERTIES MACOSX_PACKAGE_LOCATION "Resources/${rel_dir}")
+    target_sources(MiggyLoops PRIVATE "${asset}")
+endforeach()
+source_group("Drum Assets" FILES ${STACKR_DRUM_ASSETS})
 
 target_link_libraries(MiggyLoops PRIVATE
     juce::juce_animation
@@ -276,6 +294,10 @@ add_executable(TempoEngineTests
     Source/Audio/Sections.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumPattern.cpp
     Source/Audio/InputPluginChain.cpp
     Source/Audio/PluginScan.cpp
 )
@@ -297,3 +319,56 @@ if(APPLE)
     target_link_libraries(TempoEngineTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME TempoEngineTests COMMAND TempoEngineTests)
+
+# --- Drums (M14) -----------------------------------------------------------------------------
+# Pure/sampler/player/library/settings/model tests (no audio device).
+add_executable(DrumTests
+    Tests/DrumTests.cpp
+    Source/Drums/DrumPattern.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumSettings.cpp
+    Source/Drums/DrumLibrary.cpp
+    Source/Songs/SongModel.cpp
+    Source/Session/SessionModel.cpp
+)
+target_compile_definitions(DrumTests PRIVATE STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums")
+target_compile_options(DrumTests PRIVATE -UNDEBUG)
+target_include_directories(DrumTests PRIVATE Source)
+target_link_libraries(DrumTests PRIVATE juce::juce_audio_basics juce::juce_audio_formats juce::juce_core)
+add_test(NAME DrumTests COMMAND DrumTests)
+
+# End-to-end through the real AudioEngine callback: drums never recorded, count-in from the drums, bar lock.
+add_executable(DrumEngineTests
+    Tests/DrumEngineTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Sections.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumPattern.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(DrumEngineTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(DrumEngineTests PRIVATE -UNDEBUG)
+target_include_directories(DrumEngineTests PRIVATE Source Source/Audio)
+target_link_libraries(DrumEngineTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_processors juce::juce_core
+    juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(DrumEngineTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME DrumEngineTests COMMAND DrumEngineTests)

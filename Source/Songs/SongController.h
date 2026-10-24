@@ -25,6 +25,7 @@ public:
     virtual void applySections (const juce::var& sections) = 0;   ///< void = default layout
     virtual void applyPedal (const juce::var& pedal) = 0;         ///< void = the default pedal layout
     virtual void applyTempo (const juce::var& tempo) = 0;         ///< void = none (wired by the tempo module)
+    virtual void applyDrums (const juce::var& drums) { juce::ignoreUnused (drums); }   ///< void = no drums (M14)
     /** Async "Clear loops and switch song?" -- answer(true) to proceed. May answer synchronously. */
     virtual void confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer) = 0;
     virtual void notice (const juce::String& text) = 0;
@@ -69,6 +70,7 @@ public:
     bool captureLayout (const juce::String& id, const juce::var& sections, const juce::var& pedal);
     bool setSongPedal (const juce::String& id, const juce::var& pedalOrVoid);
     bool setSongTempo (const juce::String& id, const juce::var& tempoOrVoid);
+    bool setSongDrums (const juce::String& id, const juce::var& drumsOrVoid);   ///< M14
 
     // Set list editing
     juce::String createSetList (const juce::String& name);

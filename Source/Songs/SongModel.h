@@ -33,10 +33,12 @@ namespace songs
         juce::var sections;             ///< SectionLayout JSON object, or void = default layout
         juce::var pedal;                ///< PedalLayout JSON object, or void = use the default pedal layout
         juce::var tempo;                ///< opaque TempoState JSON object, or void
+        juce::var drums;                ///< opaque DrumSettings JSON object (drums::DrumSettings), or void = no drums (M14)
         juce::String sessionPath;       ///< linked session file, or empty
 
         bool hasPedalOverride() const { return pedal.isObject(); }
         bool hasSections() const { return sections.isObject(); }
+        bool hasDrums() const { return drums.isObject(); }
     };
 
     struct SetList

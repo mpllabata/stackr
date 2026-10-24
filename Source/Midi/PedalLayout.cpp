@@ -30,6 +30,7 @@ const char* actionIdToString (PedalActionId id)
         case PedalActionId::SwitchSection:   return "switch_section";
         case PedalActionId::NextSection:     return "next_section";
         case PedalActionId::DrumsStartStop:  return "drums_start_stop";
+        case PedalActionId::DrumsFill:       return "drums_fill";
         case PedalActionId::TapTempo:        return "tap_tempo";
     }
     return "none";
@@ -43,7 +44,7 @@ PedalActionId actionIdFromString (const std::string& name)
         PedalActionId::StopAll, PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
         PedalActionId::SelectPrevTrack, PedalActionId::NextTone, PedalActionId::PrevTone,
         PedalActionId::FirstTone, PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchSection,
-        PedalActionId::NextSection, PedalActionId::DrumsStartStop, PedalActionId::TapTempo };
+        PedalActionId::NextSection, PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo };
 
     for (auto id : all)
         if (name == actionIdToString (id))
@@ -73,7 +74,8 @@ std::string actionLabel (const PedalActionRef& a)
         case PedalActionId::PrevSong:        return "Previous song";
         case PedalActionId::SwitchSection:   return "Switch to section " + std::to_string (a.track + 1);
         case PedalActionId::NextSection:     return "Switch to next section";
-        case PedalActionId::DrumsStartStop:  return "Drums start / stop (coming soon)";
+        case PedalActionId::DrumsStartStop:  return "Drums start / stop";
+        case PedalActionId::DrumsFill:       return "Drums fill (next bar)";
         case PedalActionId::TapTempo:        return "Tap tempo";
     }
     return "";
@@ -95,7 +97,7 @@ std::vector<PedalActionRef> actionCatalog (int numTracks)
     out.push_back ({ PedalActionId::NextSection, 0 });
     for (auto id : { PedalActionId::NextTone, PedalActionId::PrevTone, PedalActionId::FirstTone,
                      PedalActionId::NextSong, PedalActionId::PrevSong,
-                     PedalActionId::DrumsStartStop, PedalActionId::TapTempo })
+                     PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo })
         out.push_back ({ id, 0 });
     return out;
 }

@@ -276,6 +276,17 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
                 rtCountInComp = rcsync::compensationSamples (audioState.measuredLatencySamples.load (std::memory_order_relaxed),
                                                              audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
                                                              audioState.currentSampleRate.load (std::memory_order_relaxed));
+                if (drumEngine.isRunning())
+                {
+                    // Drums already playing: they ARE the count-in. Start the loop on their next downbeat
+                    // (not earlier than the latency compensation / 50 ms away).
+                    const double srNow = audioState.currentSampleRate.load (std::memory_order_relaxed);
+                    int64_t toNext = drumEngine.samplesToNextBar();
+                    const int64_t lead = std::max<int64_t> (rtCountInComp, (int64_t) (0.05 * srNow));
+                    if (toNext < lead)
+                        toNext += shape.barSamples();
+                    rtCountInRemaining = toNext;
+                }
                 rtCountInTrack = tr;
                 trackStates[tr].holdArm.store (false, std::memory_order_release);
             }
@@ -425,6 +436,9 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     // Metronome / count-in clicks go to the OUTPUT only, after every track has consumed the input.
     renderClick (outputChannelData, numOutputChannels, numSamples, masterLen, timelineRan, clockAtStart);
 
+    // Drums (M14): added to the OUTPUT after every track consumed the input -- never recorded.
+    drumEngine.render (outputChannelData, std::min (numOutputChannels, 2), numSamples);
+
     handleLatencyMeasurement (input, outputChannelData, numOutputChannels, numSamples);
 
     // Peak metering: compute peak from input and store for UI
@@ -467,7 +481,7 @@ void AudioEngine::renderClick (float* const* out, int numOutputChannels, int num
     const bool metroOn = tempoControl.metronomeOn.load (std::memory_order_relaxed);
     const bool countIn = rtCountInActive;
 
-    bool havePos = false, emit = false, usedIdle = false;
+    bool havePos = false, emit = false, usedIdle = false, drumsPrepared = false;
     int64_t base = 0;
 
     if (shape.valid())
@@ -507,12 +521,43 @@ void AudioEngine::renderClick (float* const* out, int numOutputChannels, int num
             }
         }
 
-        if (! havePos && metroOn)
+        // Drums (M14): they follow the loop lattice when there is one (count-in / master / first loop) and
+        // otherwise run on their own clock, which then also drives the click and the bar:beat display.
+        drumsPrepared = true;
         {
-            base = rtIdleClock;
-            rtIdleClock += numSamples;
-            usedIdle = havePos = emit = true;
+            drums::BlockInfo bi;
+            bi.barSamples = shape.barSamples();
+            bi.beatsPerBar = shape.beatsPerBar;
+            bi.latticeValid = havePos;
+            bi.latticeBase = base;
+            bi.silent = latencyMeasureActive || audioState.latencyMeasureRequested.load (std::memory_order_relaxed);
+            drumEngine.prepareBlock (bi, numSamples);
+            if (countIn && drumEngine.isRunning())
+                emit = false;   // the drums are the count-in
         }
+
+        if (! havePos)
+        {
+            const int64_t dp = drumEngine.positionNow();
+            if (dp != INT64_MIN)
+            {
+                base = dp;
+                havePos = true;
+                emit = metroOn;
+            }
+            else if (metroOn)
+            {
+                base = rtIdleClock;
+                rtIdleClock += numSamples;
+                usedIdle = havePos = emit = true;
+            }
+        }
+    }
+    if (! drumsPrepared)
+    {
+        drums::BlockInfo bi;   // no grid: the drums can't run, but commands/kits must still be serviced
+        bi.silent = latencyMeasureActive || audioState.latencyMeasureRequested.load (std::memory_order_relaxed);
+        drumEngine.prepareBlock (bi, numSamples);
     }
     if (! usedIdle)
         rtIdleClock = 0;
@@ -542,6 +587,14 @@ void AudioEngine::renderClick (float* const* out, int numOutputChannels, int num
 void AudioEngine::renderClickTail (float* const* out, int numOutputChannels, int numSamples) noexcept
 {
     rtIdleClock = 0;
+    {
+        drums::BlockInfo bi;   // gap block: keep the drums running on their own clock
+        bi.silent = false;
+        const auto shape = tempoControl.loadShape();
+        bi.barSamples = shape.barSamples();
+        bi.beatsPerBar = shape.beatsPerBar;
+        drumEngine.prepareBlock (bi, numSamples);
+    }
     metronome.render (out, std::min (numOutputChannels, 2), numSamples, false, 0, tempo::GridShape {},
                       Metronome::levelToGain (tempoControl.clickLevel.load (std::memory_order_relaxed)));
     tempoControl.displayPos.store (TempoControl::kNoPos, std::memory_order_relaxed);
@@ -633,6 +686,8 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     scratchOutput.setSize (2, bufferSize);
     scratchPtrs[0] = scratchOutput.getWritePointer (0);
     scratchPtrs[1] = scratchOutput.getWritePointer (1);
+
+    drumEngine.prepare (sampleRate);
 
     // Prepare all 4 LoopEngine instances
     for (int t = 0; t < NUM_TRACKS; ++t)

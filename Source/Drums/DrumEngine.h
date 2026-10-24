@@ -1,0 +1,154 @@
+#pragma once
+
+#include "DrumPlayer.h"
+#include "DrumSampler.h"
+
+#include <atomic>
+
+namespace drums
+{
+/** When a Start request takes effect (see DrumEngine::prepareBlock). */
+enum class StartKind : int
+{
+    Immediate = 0,    ///< now, bar phase 0 (free running)
+    AtBoundary = 1,   ///< on the next bar line of the loop lattice (or now when there is no lattice)
+    AtLoopStart = 2   ///< when the first loop starts recording (lattice position 0); waits (armed) until then
+};
+
+//==============================================================================
+/**
+    DrumControl -- atomics between the message thread and the drum engine (audio thread).
+    Commands are serial counters: the audio thread acts when a counter changed (parameters are written
+    first, the serial is bumped with release).
+*/
+struct DrumControl
+{
+    // message -> audio
+    std::atomic<float> level { 0.7f };            ///< 0..1 master level
+    std::atomic<int> startKind { 0 };
+    std::atomic<int> startSerial { 0 };
+    std::atomic<int> stopSerial { 0 };
+    std::atomic<int> fillSerial { 0 };            ///< each bump = "play a fill at the next bar"
+    std::atomic<int> fillEvery { 0 };             ///< 0 = only on request, else every N bars
+    std::atomic<int> previewSerial { 0 };
+    std::atomic<int> previewOn { 0 };
+    std::atomic<int64_t> previewBarSamples { 0 }; ///< preview tempo (set before previewSerial)
+    std::atomic<bool> stopAtLoopStart { false };  ///< "count-in only": stop the drums when the first loop starts (cleared by the engine)
+
+    // audio -> message (relaxed)
+    std::atomic<bool> running { false };
+    std::atomic<bool> armed { false };            ///< a Start is waiting for its moment
+    std::atomic<bool> fillPlaying { false };
+    std::atomic<int64_t> pos { -1 };              ///< position at the end of the last block (-1 = stopped)
+    std::atomic<int64_t> barSamples { 0 };        ///< length of a groove bar in samples (for pos)
+    std::atomic<bool> previewRunning { false };
+    std::atomic<int64_t> previewPos { -1 };
+    std::atomic<int64_t> previewBar { 0 };
+    std::atomic<int> voices { 0 };
+
+    void requestStart (StartKind k) noexcept
+    {
+        startKind.store ((int) k, std::memory_order_relaxed);
+        startSerial.fetch_add (1, std::memory_order_release);
+    }
+    void requestStop() noexcept { stopSerial.fetch_add (1, std::memory_order_release); }
+    void requestFill() noexcept { fillSerial.fetch_add (1, std::memory_order_release); }
+    void startPreview (int64_t barSamplesForPreview) noexcept
+    {
+        previewBarSamples.store (barSamplesForPreview, std::memory_order_relaxed);
+        previewOn.store (1, std::memory_order_relaxed);
+        previewSerial.fetch_add (1, std::memory_order_release);
+    }
+    void stopPreview() noexcept
+    {
+        previewOn.store (0, std::memory_order_relaxed);
+        previewSerial.fetch_add (1, std::memory_order_release);
+    }
+};
+
+/** What the engine needs to know about the loop lattice for one block. */
+struct BlockInfo
+{
+    int64_t barSamples = 0;       ///< bar length of the published tempo grid (0 = no grid)
+    int beatsPerBar = 4;          ///< the grid's beats per bar
+    bool latticeValid = false;    ///< the loops define the position of sample 0 (count-in, master, first loop)
+    int64_t latticeBase = 0;      ///< that position (negative during a count-in)
+    bool silent = false;          ///< e.g. latency measurement in progress: render nothing
+};
+
+//==============================================================================
+/**
+    DrumEngine -- sampler + the song's pattern player + the browser's preview player, driven by the
+    tempo grid. Owned by AudioEngine; output only (drums are ADDED to the output after every track has
+    consumed the input, so they can never be recorded into a loop).
+
+    Audio thread: prepareBlock() (once per block, commands + start timing + lattice follow), then render().
+    Message thread: control(), publishGroove/publishPreview/publishKit, collectGarbage().
+*/
+class DrumEngine
+{
+public:
+    DrumControl& control() noexcept { return ctl; }
+    DrumSampler& sampler() noexcept { return sampler_; }
+
+    // message thread
+    void publishGroove (std::unique_ptr<Groove> g) { grooves.publish (std::move (g)); }
+    void publishPreview (std::unique_ptr<Groove> g) { previews.publish (std::move (g)); }
+    void publishKit (std::unique_ptr<Kit> k) { sampler_.publishKit (std::move (k)); }
+    void collectGarbage()
+    {
+        grooves.collect();
+        previews.collect();
+        sampler_.collectGarbage();
+    }
+
+    /** Device start (not on the audio thread). */
+    void prepare (double sampleRate);
+
+    // audio thread ----------------------------------------------------------
+    void prepareBlock (const BlockInfo& info, int numSamples) noexcept;
+    /** Adds the drums into out[0..nCh) (L/R; mono output gets L only). */
+    void render (float* const* out, int nCh, int numSamples) noexcept;
+
+    bool isRunning() const noexcept { return main.isRunning(); }
+    /** Samples until the next downbeat of the song's drums (0 when not running). */
+    int64_t samplesToNextBar() const noexcept { return main.isRunning() ? main.samplesToNextBar (grooveBar) : 0; }
+    /** Position (samples) of sample 0 of the block just prepared (negative when the drums start later in this
+        block), INT64_MIN when not running. */
+    int64_t positionNow() const noexcept
+    {
+        if (! main.isRunning())
+            return INT64_MIN;
+        return startOffset > 0 ? -(int64_t) startOffset : main.position();
+    }
+    int64_t grooveBarSamples() const noexcept { return grooveBar; }
+
+private:
+    struct SamplerSink final : TriggerSink
+    {
+        DrumSampler* s = nullptr;
+        void trigger (int offset, int note, int velocity) noexcept override { s->noteOn (note, velocity, offset); }
+    };
+    struct NullSink final : TriggerSink
+    {
+        void trigger (int, int, int) noexcept override {}
+    };
+
+    DrumControl ctl;
+    DrumSampler sampler_;
+    RtHandoff<Groove> grooves, previews;
+    DrumPatternPlayer main, preview;
+    SamplerSink sink;
+    NullSink nullSink;
+
+    // audio-thread state
+    int seenStart = 0, seenStop = 0, seenFill = 0, seenPreview = 0;
+    bool waiting = false;
+    StartKind waitKind = StartKind::Immediate;
+    int startOffset = -1;           ///< >= 0: the song's drums start at this sample of the block being rendered
+    int64_t grooveBar = 0;          ///< bar length of the song groove (samples)
+    int64_t previewBar = 0;
+    bool silent = false;
+    bool previewActive = false;
+};
+} // namespace drums
