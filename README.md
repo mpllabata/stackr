@@ -1,0 +1,64 @@
+# Stackr
+
+A native macOS live looper for guitarists. Plug into an audio interface, stomp a MIDI pedal, and
+stack loops on four tracks with ultra-low-latency monitoring. Stage smoothness comes first:
+nothing that risks a glitch in the record/play/overdub path ships.
+
+> Status: **early, pre-release.** It is used live by its author but has rough edges.
+> See [TESTING.md](TESTING.md) for what is built and what still needs hardware verification.
+
+## Features
+
+- 4 loop tracks: record, play, overdub, undo/redo, clear; per-track volume, mute, solo
+- Later tracks lock to the first loop's length (1–8× multiples)
+- Sub-5 ms round-trip monitoring on Core Audio (64-sample buffers)
+- MIDI foot-pedal control with tap / hold / double-tap gestures, hot-plug for audio and MIDI devices
+- Input tone chain: host an AU / VST3 plugin (e.g. Guitar Rig 7) on the input so loops record
+  exactly what you hear
+- "Tape deck" stage UI
+
+## Keyboard
+
+| Key | Action |
+|-----|--------|
+| `1`–`4`, `↑`/`↓` | Select track |
+| `←`/`→` | Track volume |
+| `Space` | Stop all / resume all |
+| `⌘Z` / `⌘⇧Z` | Undo / redo overdub |
+| `⌫` | Clear track |
+| `⌘⇧⌫` | Clear all tracks |
+
+## Build
+
+Requirements: macOS 13+, Xcode 15+, CMake 3.25+.
+
+```bash
+git clone --recurse-submodules <this repo>
+cd stackr
+cmake -B build -G Xcode
+cmake --build build --config Debug
+open "build/MiggyLoops_artefacts/Debug/Stackr.app"
+```
+
+Tests:
+
+```bash
+cd build && ctest -C Debug --output-on-failure
+```
+
+The internal target/project name is still `MiggyLoops`; the shipped app is `Stackr.app`.
+
+## Architecture
+
+[CODEMAP.md](CODEMAP.md) is the wiring reference: threads, the real-time concurrency contract,
+module map and danger zones. Read it before touching the audio path.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+Stackr is licensed under the [GNU AGPL v3](LICENSE). It is built on [JUCE](https://juce.com),
+used under JUCE's AGPLv3 licence option. Third-party plugins you load (e.g. Guitar Rig) are
+your own and are not distributed with Stackr.
