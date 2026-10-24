@@ -73,6 +73,7 @@ void PlayView::resized()
         };
         place (slots.fileButton, 52, 28);
         place (slots.glitch, 14, 14);
+        place (slots.drum, 196, 36);
         if (slots.latency != nullptr)
         {
             const bool fits = x - 140 > ex.getX();

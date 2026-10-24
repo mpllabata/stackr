@@ -48,6 +48,7 @@ struct SessionModel
     juce::String toneId;            ///< opaque optional tone reference (tones module owns the meaning)
     juce::var    groups;            ///< opaque GroupsConfig JSON object (a legacy sections layout also loads; void = default)
     juce::var    tempo;             ///< opaque tempo object {state: TempoState JSON, masterBars} (void = none; M8)
+    juce::var    drums;             ///< opaque optional drums::DrumSettings JSON object (void = none; M14)
     juce::String appVersion;
     juce::String savedAt;           ///< ISO-8601 UTC
     std::array<TrackModel, NUM_TRACKS> tracks {};

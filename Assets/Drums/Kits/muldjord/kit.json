@@ -1,0 +1,285 @@
+{
+ "format": "stackr-kit",
+ "version": 1,
+ "id": "muldjord",
+ "name": "Studio kit",
+ "licence": "CC BY 4.0",
+ "credit": "Drum samples provided by DrumGizmo.org. MuldjordKit by Lars Muldjord (FreePats build 2020-10-18), CC BY 4.0, trimmed and level-matched for Stackr.",
+ "pieces": [
+  {
+   "note": 36,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "36_kdruml_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "36_kdruml_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "36_kdruml_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 38,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "38_snare_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "38_snare_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "38_snare_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 42,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "42_hihatclosed_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "42_hihatclosed_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "42_hihatclosed_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 46,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "46_hihatopen_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "46_hihatopen_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "46_hihatopen_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 43,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "43_tom4_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "43_tom4_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "43_tom4_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 47,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "47_tom2_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "47_tom2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "47_tom2_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 50,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "50_tom1_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "50_tom1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "50_tom1_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 49,
+   "chokeGroup": 0,
+   "gain": 0.9,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "49_crashr_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "49_crashr_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "49_crashr_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 51,
+   "chokeGroup": 0,
+   "gain": 0.9,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "51_rider_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "51_rider_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "51_rider_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 37,
+   "chokeGroup": 0,
+   "gain": 0.8,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "37_snare_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "37_snare_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "37_snare_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 44,
+   "chokeGroup": 1,
+   "gain": 0.8,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "44_hihatclosed_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "44_hihatclosed_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "44_hihatclosed_3.flac"
+     ]
+    }
+   ]
+  }
+ ]
+}

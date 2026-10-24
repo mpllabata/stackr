@@ -94,6 +94,7 @@ struct GigConfig
     float monitor = 0.0f;         ///< monitor gain (0 = output is loops + click only)
     bool exactModel = true;       ///< check output == sum of steady loops whenever that model applies
     bool tones = false;           ///< tone chain on, with a fake plugin
+    bool drums = false;           ///< drum engine with a tonal test kit (1200/1800 Hz: the click-in-recording checker sees any leak into a loop)
     bool discontinuity = true;    ///< click detector on
     double maxRecordingMs = 60000.0;
     uint32_t seed = 1;
@@ -113,6 +114,34 @@ inline AudioEngine& sharedEngine()
 {
     if (! enginePtr()) enginePtr() = std::make_unique<AudioEngine>();
     return *enginePtr();
+}
+
+//==============================================================================
+/** Test drum kit: every piece is a short decaying sine at 1200 or 1800 Hz, so any drum energy that leaks into a
+    recorded loop trips the existing click-in-recording (Goertzel 1200/1800 Hz) checker. */
+inline std::unique_ptr<drums::Kit> makeGigKit (double sr)
+{
+    auto k = std::make_unique<drums::Kit>();
+    k->sampleRate = sr;
+    for (int note : { 36, 37, 38, 42, 43, 44, 46, 47, 49, 50, 51 })
+    {
+        const double f = (note == 36 || note == 38 || note == 43 || note == 47 || note == 50) ? 1800.0 : 1200.0;   // cosine: the first sample is non-zero (hit onsets are exact)
+        drums::Sample smp;
+        const int len = (int) (0.06 * sr);
+        smp.left.resize ((size_t) len);
+        for (int i = 0; i < len; ++i)
+            smp.left[(size_t) i] = (float) (0.5 * std::cos (2.0 * 3.14159265358979 * f * i / sr) * std::exp (-i / (0.015 * sr)));
+        smp.right = smp.left;
+        const int si = k->addSample (std::move (smp));
+        drums::Piece p;
+        p.note = note;
+        drums::Layer l;
+        l.samples = { si };
+        p.layers.push_back (l);
+        if (note == 42 || note == 44 || note == 46) p.chokeGroup = drums::HAT_GROUP;
+        k->addPiece (std::move (p));
+    }
+    return k;
 }
 
 //==============================================================================
@@ -137,6 +166,14 @@ public:
         eng.getAudioState().roundTripLatencyMs.store (cfg.latencyMs);
         eng.getAudioState().monitorGain.store (cfg.monitor);
         eng.getAudioState().inputGain.store (1.0f);
+        eng.getDrums().control().stopAtLoopStart.store (false);
+        if (cfg.drums)
+        {
+            eng.getDrums().collectGarbage();
+            eng.getDrums().publishKit (makeGigKit (SR));
+            eng.getDrums().control().level.store (0.8f);
+            eng.getDrums().control().fillEvery.store (0);
+        }
 
         auto& chain = eng.getInputPluginChain();
         for (auto id : chain.getChainOrder()) chain.removePlugin (id);
@@ -186,6 +223,14 @@ public:
     bool quiet = false;                                ///< positive controls: don't print expected failures
 
     int64_t pos = 0;                                   ///< absolute sample index of the next block
+    float drumPeak = 0.0f;                             ///< loudest output block while drums were audible
+    bool trackOutput = false;                          ///< record the positions of audible (> 0.002) output samples while drums are audible
+    std::vector<int64_t> outNonZero;
+    bool drumsOn() const
+    {
+        auto& c = eng.getDrums().control();
+        return c.running.load() || c.voices.load() > 0 || c.previewRunning.load();
+    }
     double ms() const { return 1000.0 * (double) pos / SR; }
     int64_t samplesOf (double msv) const { return (int64_t) std::llround (msv * SR / 1000.0); }
     LoopState state (int t) const { return eng.getLoopEngine (t).getState(); }
@@ -410,6 +455,7 @@ public:
         }
         const float* ins[1] = { in.data() };
         float* outs[2] = { outL.data(), outR.data() };
+        eng.getDrums().collectGarbage();   // the app's ~60 Hz timer frees what the audio thread retired
         eng.audioDeviceIOCallbackWithContext (ins, 1, outs, 2, n, {});
 
         if (tamper) tamper (pos, outL.data(), outR.data(), n);   // positive controls only
@@ -731,6 +777,14 @@ private:
             if (outR[(size_t) i] != v) { fail ("level", -1, "left and right outputs differ"); break; }
         }
         if (peak > 8.0f) fail ("level", -1, "output level runaway: peak " + std::to_string (peak));
+        if (drumsOn())
+        {
+            drumPeak = std::max (drumPeak, peak);
+            if (trackOutput)
+                for (int i = 0; i < n; ++i)
+                    if (std::fabs (outL[(size_t) i]) > 0.002f && outNonZero.size() < 4000000)   // above the guitar's -80 dB dither
+                        outNonZero.push_back (pos + i);
+        }
 
         // (a) click / discontinuity ------------------------------------------------------------------
         if (cfg.discontinuity)
@@ -741,7 +795,7 @@ private:
                 auto cnt = [] (LoopState s) { return s == LoopState::Playing ? 1 : s == LoopState::Overdubbing ? 2 : 0; };
                 sources += std::max (cnt (x.before), cnt (x.after));
             }
-            const bool clickOn = eng.getTempo().metronomeOn.load() || countInPossible();
+            const bool clickOn = eng.getTempo().metronomeOn.load() || countInPossible() || drumsOn();
             const float thr = Guitar::maxStep() * (float) std::max (1, sources) * 1.3f + 0.004f;
             if (! clickOn)
             {
@@ -799,7 +853,7 @@ private:
         }
 
         // (b) dropout + exact output model --------------------------------------------------------------
-        if (cfg.exactModel && ! cfg.tones && ! eng.getTempo().metronomeOn.load() && ! countInPossible())
+        if (cfg.exactModel && ! cfg.tones && ! eng.getTempo().metronomeOn.load() && ! countInPossible() && ! drumsOn())
         {
             bool model = true, any = false;
             std::string contribution;

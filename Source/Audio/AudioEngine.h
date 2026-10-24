@@ -9,6 +9,7 @@
 #include "Groups.h"
 #include "TempoControl.h"
 #include "Metronome.h"
+#include "../Drums/DrumEngine.h"
 
 #include <atomic>
 
@@ -105,6 +106,10 @@ public:
         audio thread reads; displayPos flows back. The click is added to the OUTPUT only. */
     TempoControl& getTempo() { return tempoControl; }
 
+    /** Drum machine (M14): sampler + song/preview pattern players driven by the tempo grid. Output only (never
+        recorded). Message thread publishes kits/grooves and sends commands via getDrums().control(). */
+    drums::DrumEngine& getDrums() { return drumEngine; }
+
     /** Test hook: do what a device start does (buffers, click voices) without a device. */
     void prepareForTesting (double sampleRate, int bufferSize);
 
@@ -189,6 +194,8 @@ private:
     void renderClickTail (float* const* out, int numOutputChannels, int numSamples) noexcept;
     void renderClick (float* const* out, int numOutputChannels, int numSamples,
                       int64_t masterLen, bool timelineRan, int64_t clockAtStart) noexcept;
+
+    drums::DrumEngine drumEngine;      // M14: audio-thread state lives inside it
 
     groups::GroupControl groupControl;
     groups::GroupRuntime groupRuntime;     // audio thread only

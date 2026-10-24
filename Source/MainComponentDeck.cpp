@@ -47,6 +47,7 @@ void MainComponent::setupDeck()
     slots.latency = &latencyDisplay;
     slots.glitch = &glitchIndicator;
     slots.fileButton = &fileButton;
+    slots.drum = &drumIndicator;
     playContainer.setSlots (slots);
 
     loadTrackNames();

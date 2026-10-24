@@ -240,6 +240,9 @@ MainComponent::MainComponent()
     // Sessions: controller + File menu + FILE button
     setupSessions();
 
+    // Drums: controller + page (before the songs, whose restore applies a song's drums)
+    setupDrums();
+
     // Songs, set lists, sidebar + pages (restores the saved song/set list; loads no audio)
     setupSongs();
 
@@ -329,29 +332,47 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         {
             le.armRecordingAtBoundary();
         }
-        else if (tempoState.mode == tempo::Mode::SetTempo && tempoState.countInBars > 0)
+        else
         {
-            // One count-in at a time: a second request would overwrite countInTrack and leave the
-            // first track Armed with holdArm set forever.
-            for (int t = 0; t < NUM_TRACKS; ++t)
+            const bool setMode = tempoState.mode == tempo::Mode::SetTempo;
+            const bool drumsMayDrive = setMode && drumsOwnTempo();
+            if (setMode && (tempoState.countInBars > 0 || drumsMayDrive))
             {
-                const auto other = audioEngine.getLoopEngine (t).getState();
-                if (other == LoopState::Armed || other == LoopState::Recording)
+                // One count-in at a time: a second request would overwrite countInTrack and leave the
+                // first track Armed with holdArm set forever.
+                for (int t = 0; t < NUM_TRACKS; ++t)
                 {
-                    showNotice ("Finish the current count-in / recording first");
-                    return;
+                    const auto other = audioEngine.getLoopEngine (t).getState();
+                    if (other == LoopState::Armed || other == LoopState::Recording)
+                    {
+                        showNotice ("Finish the current count-in / recording first");
+                        return;
+                    }
                 }
             }
 
-            // Count-in: arm-and-hold, then tell the audio thread. It plays the click for N bars and
-            // starts the recording on the downbeat, sample-accurately (see TempoControl.h).
-            publishTempoShape();
-            le.armRecordingForCountIn();
-            audioEngine.getTempo().requestCountIn (trackIndex, tempoState.countInBars);
-        }
-        else
-        {
-            le.startRecording();
+            // Drums (M14): they may arm themselves for this recording (count-in from the drums, start with the
+            // loop, or wait for their next downbeat when already playing). Arm BEFORE the recording starts.
+            drums::DrumController::RecordPlan plan;
+            if (drumsMayDrive)
+            {
+                publishTempoShape();
+                plan = drumController->planFirstLoop (tempoState.countInBars);
+            }
+            const int countInBars = setMode ? (plan.countInBars >= 0 ? plan.countInBars : tempoState.countInBars) : 0;
+
+            if (setMode && countInBars > 0)
+            {
+                // Count-in: arm-and-hold, then tell the audio thread. It plays the click (or the drums) for N bars
+                // and starts the recording on the downbeat, sample-accurately (see TempoControl.h).
+                publishTempoShape();
+                le.armRecordingForCountIn();
+                audioEngine.getTempo().requestCountIn (trackIndex, countInBars);
+            }
+            else
+            {
+                le.startRecording();
+            }
         }
         trackRows[trackIndex]->startThumbnailRecording (
             audioEngine.getAudioState().currentSampleRate.load());
@@ -363,6 +384,8 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         // already recording, treat the press as the stop it now is.
         if (! le.cancelArm())
             handleMainButtonTap (trackIndex);
+        else if (drumController != nullptr)
+            drumController->cancelArm();
         lastThumbnailFeedPos[trackIndex] = 0;
     }
     else if (state == LoopState::Recording)
@@ -579,6 +602,8 @@ void MainComponent::clearTrack (int trackIndex)
 {
     auto& le = audioEngine.getLoopEngine (trackIndex);
     le.clear();
+    if (drumController != nullptr)
+        drumController->cancelArm();   // a drum start waiting for this recording
     trackRows[trackIndex]->flashClear();
     lastThumbnailFeedPos[trackIndex] = 0;
 
@@ -677,8 +702,11 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             if (songController != nullptr) songController->stepSong (-1);
             break;
 
-        // Reserved for later modules: defined in the layout format, no-ops for now.
         case PedalActionId::DrumsStartStop:
+            if (drumController != nullptr) drumController->toggleStartStop();
+            break;
+        case PedalActionId::DrumsFill:
+            if (drumController != nullptr) drumController->playFill();
             break;
 
         case PedalActionId::TapTempo:
@@ -820,6 +848,8 @@ void MainComponent::redoActiveTrack()
 
 void MainComponent::clearAllTracks()
 {
+    if (drumController != nullptr)
+        drumController->cancelArm();
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
         audioEngine.getLoopEngine (t).clear();
@@ -1096,6 +1126,8 @@ bool MainComponent::tempoLocked()
 
 void MainComponent::applyTempoState (bool persist)
 {
+    if (drumsOwnTempo())
+        tempoState.mode = tempo::Mode::SetTempo;   // the drum clock owns the grid (docs/.../drums-design.md)
     tempoState.sanitise();
     auto& tc = audioEngine.getTempo();
     const bool wasOn = tc.metronomeOn.load (std::memory_order_relaxed);
@@ -1187,6 +1219,11 @@ void MainComponent::tapTempoPressed()
 
 void MainComponent::changeMode()
 {
+    if (drumsOwnTempo())
+    {
+        showNotice ("Drums drive the tempo - choose NO DRUMS on the Drums page for Free mode");
+        return;
+    }
     if (tempoLocked())
     {
         showNotice ("Tempo mode is locked while loops exist - clear all first");
@@ -1366,6 +1403,11 @@ void MainComponent::timerCallback()
     }
 
     refreshGroupUi();
+    if (drumController != nullptr)
+    {
+        drumController->tick();
+        updateDrumIndicator();
+    }
     publishTempoShape();     // follows sample-rate changes; no-op when unchanged
     updateTempoStrip();
 
@@ -1424,7 +1466,7 @@ void MainComponent::resized()
             c->setVisible (true);
         }
 
-        const bool ownHeader = currentPage == Page::Groups;      // the restyled pages draw their own 92 px header
+        const bool ownHeader = currentPage == Page::Groups || currentPage == Page::Drums;      // the restyled pages draw their own 92 px header
         if (ownHeader)
         {
             titleLabel.setVisible (false);
@@ -1453,6 +1495,8 @@ void MainComponent::resized()
                                    (juce::Component*) audioPage.get() })
         if (page != nullptr)
             page->setBounds (content);
+    if (drumsPage != nullptr)
+        drumsPage->setBounds (content);
 
     layoutPlayOverlays();
 }
@@ -1473,6 +1517,8 @@ void MainComponent::setupSessions()
         t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
         t->setProperty ("masterBars", masterBars);
         ui.tempo = juce::var (t);
+        if (drumController != nullptr && drumController->hasGroove())
+            ui.drums = drumController->settings().toVar();
         return ui;
     };
     host.clearAll = [this] { clearAllTracks(); };
@@ -1555,6 +1601,13 @@ void MainComponent::applyLoadedSession (const session::SessionModel& m, const st
             publishTempoShape();
             updateTempoStrip();
         }
+    }
+
+    if (m.drums.isObject() && drumController != nullptr)
+    {
+        drums::DrumSettings ds;
+        if (drums::DrumSettings::fromVar (m.drums, ds))
+            drumController->applySettings (ds, false, false);   // the session's tempo stays as loaded
     }
 
     if (m.groups.isObject())
@@ -1727,13 +1780,6 @@ void MainComponent::setupSongs()
 
 void MainComponent::showPage (Page page)
 {
-    if (page == Page::Drums)
-    {
-        // The slot exists in the sidebar; its page ships with the drums module.
-        showNotice ("Drums arrive with the drums update");
-        sidebar.setCurrentPage (currentPage);
-        return;
-    }
     currentPage = page;
     playContainer.setVisible (page == Page::Play);
     groupsPage->setVisible (page == Page::Groups);
@@ -1741,6 +1787,7 @@ void MainComponent::showPage (Page page)
     tonesPage->setVisible (page == Page::Tones);
     pedalSetupPage->setVisible (page == Page::PedalSetup);
     audioPage->setVisible (page == Page::Audio);
+    drumsPage->setVisible (page == Page::Drums);
     sidebar.setCurrentPage (page);
 
     // The R-key record gesture must not fire while typing/browsing on another page.
@@ -1869,6 +1916,7 @@ void MainComponent::applyTempo (const juce::var& v)
 {
     // A song without tempo leaves the current tempo alone. SongController clears loops BEFORE applying,
     // so the tempo lock only matters for restore-at-launch / a stale call: skip rather than fight it.
+    songSuppliedTempo = v.isObject();
     if (! v.isObject())
         return;
     tempo::TempoState parsed;
@@ -1883,6 +1931,85 @@ void MainComponent::applyTempo (const juce::var& v)
         return;
     }
     tempoState = parsed;
+    applyTempoState (true);
+}
+
+//==============================================================================
+// Drums (M14)
+
+void MainComponent::setupDrums()
+{
+    drumController = std::make_unique<drums::DrumController> (audioEngine, static_cast<drums::DrumHost&> (*this),
+                                                              audioEngine.getUserSettings());
+    drumsPage = std::make_unique<DrumsPage> (*drumController);
+    addChildComponent (*drumsPage);
+
+    drumController->onChanged = [this]
+    {
+        if (drumsPage != nullptr)
+            drumsPage->refresh();
+        updateDrumIndicator();
+    };
+    drumController->onEdited = [this] (const drums::DrumSettings& s) { onDrumsEdited (s); };
+
+    drumIndicator.onToggle = [this] { drumController->toggleStartStop(); };
+    drumIndicator.onFill = [this] { drumController->playFill(); };
+    drumIndicator.onOpenPage = [this] { showPage (Page::Drums); };
+    addAndMakeVisible (drumIndicator);
+    updateDrumIndicator();
+}
+
+void MainComponent::updateDrumIndicator()
+{
+    if (drumController == nullptr)
+        return;
+    DrumIndicator::View v;
+    v.hasGroove = drumController->hasGroove();
+    v.running = drumController->isRunning();
+    v.armed = drumController->isArmed();
+    v.fillPlaying = drumController->isFillPlaying();
+    if (const auto* info = drumController->library().findInfo (drumController->settings().grooveId))
+        v.name = info->name;
+    drumIndicator.set (v);
+}
+
+void MainComponent::onDrumsEdited (const drums::DrumSettings& s)
+{
+    // Edits belong to the active song; without a song they are the app default (preferences only: kit, level, ...).
+    if (songController != nullptr)
+        if (const auto* song = songController->getActiveSong())
+            songController->setSongDrums (song->id, s.hasGroove() ? s.toVar() : juce::var());
+    if (auto* settings = audioEngine.getUserSettings())
+    {
+        settings->setValue ("drumSettings", juce::JSON::toString (s.toVar(), true));
+        settings->saveIfNeeded();
+    }
+}
+
+void MainComponent::applyDrums (const juce::var& v)
+{
+    if (drumController == nullptr)
+        return;
+    drums::DrumSettings ds;
+    if (drums::DrumSettings::fromVar (v, ds) && ds.hasGroove())
+    {
+        drumController->applySettings (ds, false, ! songSuppliedTempo);
+    }
+    else
+    {
+        auto cleared = drumController->settings();   // keep the user's kit / level preferences
+        cleared.grooveId = {};
+        drumController->applySettings (cleared, false);
+    }
+}
+
+void MainComponent::setDrumTempo (double bpm, int beatsPerBar)
+{
+    tempoState.mode = tempo::Mode::SetTempo;
+    if (bpm > 0.0)
+        tempoState.bpm = tempo::clampBpm (bpm);
+    tempoState.beatsPerBar = juce::jlimit (tempo::MIN_BEATS_PER_BAR, tempo::MAX_BEATS_PER_BAR, beatsPerBar);
+    tapTempo.reset();
     applyTempoState (true);
 }
 

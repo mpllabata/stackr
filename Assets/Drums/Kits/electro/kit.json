@@ -1,0 +1,285 @@
+{
+ "format": "stackr-kit",
+ "version": 1,
+ "id": "electro",
+ "name": "Electro kit",
+ "licence": "CC0",
+ "credit": "Synthesised by tools/drums/build_kits.py (CC0).",
+ "pieces": [
+  {
+   "note": 36,
+   "chokeGroup": 0,
+   "gain": 0.75,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "36_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "36_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "36_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 37,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "37_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "37_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "37_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 38,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "38_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "38_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "38_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 42,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "42_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "42_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "42_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 43,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "43_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "43_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "43_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 44,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "44_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "44_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "44_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 46,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "46_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "46_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "46_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 47,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "47_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "47_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "47_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 49,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "49_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "49_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "49_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 50,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "50_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "50_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "50_electro_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 51,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "51_electro_1.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "51_electro_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "51_electro_3.flac"
+     ]
+    }
+   ]
+  }
+ ]
+}

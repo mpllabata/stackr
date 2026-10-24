@@ -97,7 +97,6 @@ Sidebar::Sidebar()
         add (e);
     add (kBottom);
 
-    setPageEnabled (Page::Drums, false);   // slot present; the Drums page ships with the drums module
     setCurrentPage (Page::Play);
 }
 

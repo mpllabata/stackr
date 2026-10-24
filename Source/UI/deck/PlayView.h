@@ -27,6 +27,7 @@ public:
         juce::Component* latency = nullptr;        ///< header extras (right to left: FILE, glitch LED, latency)
         juce::Component* glitch = nullptr;
         juce::Component* fileButton = nullptr;
+        juce::Component* drum = nullptr;           ///< compact drum status (header extras, between glitch LED and latency)
     };
 
     PlayView();

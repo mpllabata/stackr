@@ -12,13 +12,14 @@ nothing that risks a glitch in the record/play/overdub path ships.
 - 4 loop tracks: record, play, overdub, undo/redo, clear; per-track volume, mute, solo
 - Boss RC-style sync: later loops start and stop on the first loop's boundary (1–8× multiples)
 - Tempo grid: set or tap a BPM, metronome click (never recorded), count-in
-- Track sections: split tracks into verse/chorus blocks that switch on the beat
+- Drums: real-drummer grooves (24, Groove MIDI Dataset) on a sample-based kit, preview and drag-to-song browser, count-in from the drums, fills on the pedal (never recorded into loops)
+- Groups (Boss RC-style): put tracks in groups A–D — Free, Exclusive (verse/chorus switch at loop end, bar or instantly; cut, fade or let ring) or Step (play N times, then hand over, manual or automatic)
 - Sub-5 ms round-trip monitoring on Core Audio (64-sample buffers)
 - MIDI foot pedal: learn any pedal (CC / note / program change), map tap / hold / double-tap per
   button; hot-plug for audio and MIDI devices
 - Input tone chain: host an AU / VST3 plugin (e.g. Guitar Rig 7) so loops record exactly what you
   hear; save tones and step through them from the pedal; crash-safe out-of-process plugin scanning
-- Songs and set lists: each song carries its tones, sections, tempo and pedal layout
+- Songs and set lists: each song carries its tones, groups, drums, tempo and pedal layout
 - Session save/load (`.stackr` bundles with WAV per track — see [docs/session-format.md](docs/session-format.md))
 - "Tape deck" stage UI with a sidebar
 
@@ -70,3 +71,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 Stackr is licensed under the [GNU AGPL v3](LICENSE). It is built on [JUCE](https://juce.com),
 used under JUCE's AGPLv3 licence option. Third-party plugins you load (e.g. Guitar Rig) are
 your own and are not distributed with Stackr.
+
+## Third-party content (drums)
+
+The drum patterns are derived from the **Groove MIDI Dataset** (Google LLC, CC BY 4.0) and the *Studio kit* samples
+are **MuldjordKit** by Lars Muldjord / DrumGizmo.org (FreePats build, CC BY 4.0). Drum samples provided by
+DrumGizmo.org. Full credits, the changes made and licence texts: `Assets/Drums/CREDITS.md` and `Assets/Drums/LICENSES/`.
+
