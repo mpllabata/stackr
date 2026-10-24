@@ -1,5 +1,7 @@
 #include "AudioEngine.h"
 
+static_assert (AudioEngine::NUM_TRACKS == sections::MAX_TRACKS, "sections assume 4 tracks");
+
 #include <cmath>
 
 namespace
@@ -255,43 +257,95 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         return false;
     };
 
-    MasterTimeline timeline;
-    timeline.masterLength = masterLen;
-    timeline.running = masterLen > 0 && timelineRunning();
-    if (! timeline.running)
-        rtClock = 0;
-    timeline.clock = rtClock;
-    if (masterLen > 0)
-        timeline.compensationSamples = rcsync::compensationSamples (
-            audioState.measuredLatencySamples.load (std::memory_order_relaxed),
-            audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
-            audioState.currentSampleRate.load (std::memory_order_relaxed));
+    const double sampleRateNow = audioState.currentSampleRate.load (std::memory_order_relaxed);
+    const int64_t compensation = masterLen > 0
+        ? rcsync::compensationSamples (audioState.measuredLatencySamples.load (std::memory_order_relaxed),
+                                       audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
+                                       sampleRateNow)
+        : 0;
 
-    // Main mixing loop: iterate all 4 tracks
+    const auto makeTimeline = [&] (int64_t clockOffset)
+    {
+        MasterTimeline tl;
+        tl.masterLength = masterLen;
+        tl.running = masterLen > 0 && timelineRunning();
+        if (! tl.running)
+            rtClock = 0;
+        tl.clock = rtClock + (tl.running ? clockOffset : 0);
+        tl.compensationSamples = compensation;
+        return tl;
+    };
+
+    // Track sections: a queued switch executes on the master boundary, sample-accurately. If the
+    // boundary falls inside this block the block is processed in two parts around it.
+    const auto sectionLayout = sectionControl.layout();
+    int     switchTarget = -1;
+    int64_t switchAt = 0;
+    if (sectionControl.queued() >= 0)
+        switchTarget = sectionControl.takeDue (makeTimeline (0), rcsync::graceSamples (sampleRateNow),
+                                               numSamples, switchAt);
+
+    constexpr int kMaxCh = sections::MAX_SPLIT_CHANNELS;
+
+    // Mixes samples [offset, offset + count) of the block through all tracks.
     // Monitoring is heard exactly once (not 4x): the first contributing track
     // gets the real monitorGain; all others get 0.0f.
-    bool monitorDone = false;
-
-    for (int t = 0; t < NUM_TRACKS; ++t)
+    const auto runTracks = [&] (int offset, int count, const MasterTimeline& timeline)
     {
-        const bool muted  = trackStates[t].muted.load  (std::memory_order_relaxed);
-        const bool soloed = trackStates[t].soloed.load (std::memory_order_relaxed);
-        const float vol   = trackStates[t].volume.load (std::memory_order_relaxed);
+        float* offOut[kMaxCh] = {};
+        float* offScratch[2] = { scratchPtrs[0] != nullptr ? scratchPtrs[0] + offset : nullptr,
+                                 scratchPtrs[1] != nullptr ? scratchPtrs[1] + offset : nullptr };
+        // Unsplit block: use the device's own channel array (any channel count). A split part
+        // (offset > 0) needs offset pointers; runBlockWithSwitch only splits when <= kMaxCh channels.
+        const int nCh = offset == 0 ? numOutputChannels : std::min (numOutputChannels, kMaxCh);
+        for (int ch = 0; ch < std::min (nCh, kMaxCh); ++ch)
+            offOut[ch] = outputChannelData[ch] != nullptr ? outputChannelData[ch] + offset : nullptr;
+        float* const* mainOut = offset == 0 ? outputChannelData : offOut;
+        const float* offInput = loopInput != nullptr ? loopInput + offset : nullptr;
 
-        // Solo overrides mute (Boss RC behavior): if soloed, always contribute.
-        // If no track is soloed: contribute unless muted.
-        const bool contributes = soloed || (!muted && !anySoloed);
+        bool monitorDone = false;
 
-        float* const* outBufs = contributes ? outputChannelData : scratchPtrs;
+        for (int t = 0; t < NUM_TRACKS; ++t)
+        {
+            const bool muted  = trackStates[t].muted.load  (std::memory_order_relaxed);
+            const bool soloed = trackStates[t].soloed.load (std::memory_order_relaxed);
+            const float vol   = trackStates[t].volume.load (std::memory_order_relaxed);
 
-        // First contributing track gets real monitoring; all others get 0
-        const float thisMonitorGain = (contributes && !monitorDone) ? monitorGainValue : 0.0f;
-        if (contributes && !monitorDone)
-            monitorDone = true;
+            // Solo overrides mute (Boss RC behavior): if soloed, always contribute.
+            // If no track is soloed: contribute unless muted.
+            const bool contributes = soloed || (!muted && !anySoloed);
 
-        loopEngines[t]->processBlock (loopInput, outBufs, numOutputChannels,
-                                      numSamples, inputGainValue, vol, thisMonitorGain, timeline);
-    }
+            float* const* outBufs = contributes ? mainOut : offScratch;
+
+            // First contributing track gets real monitoring; all others get 0
+            const float thisMonitorGain = (contributes && !monitorDone) ? monitorGainValue : 0.0f;
+            if (contributes && !monitorDone)
+                monitorDone = true;
+
+            // Muted/suppressed tracks write to the 2-channel scratch buffer: never pass it more channels.
+            const int trackCh = contributes ? nCh : std::min (nCh, 2);
+            loopEngines[t]->processBlock (offInput, outBufs, trackCh,
+                                          count, inputGainValue, vol, thisMonitorGain, timeline);
+        }
+
+        // If NO track contributed (all muted, no solo), add input monitoring manually
+        // so the player always hears themselves.
+        if (offInput != nullptr && !monitorDone)
+        {
+            for (int ch = 0; ch < nCh; ++ch)
+            {
+                if (mainOut[ch] != nullptr)
+                    juce::FloatVectorOperations::addWithMultiply (
+                        mainOut[ch], offInput, inputGainValue * monitorGainValue, count);
+            }
+        }
+    };
+
+    const auto fullTimeline = [&] (int offset) { return makeTimeline (offset); };
+    sections::runBlockWithSwitch (
+        numSamples, numOutputChannels, switchTarget, switchAt,
+        [&] (int offset, int count) { runTracks (offset, count, fullTimeline (offset)); },
+        [&] { executeSectionSwitch (switchTarget, sectionLayout); });
 
     // Advance the master clock by this block (evaluated after the tracks ran, so a
     // recording that just started from an idle timeline counts).
@@ -301,20 +355,6 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         rtClock = 0;
     masterSamplesToBoundary.store (masterLen > 0 && rtClock > 0 ? rcsync::samplesToNextBoundary (rtClock, masterLen) : -1,
                                    std::memory_order_relaxed);
-
-    // If NO track contributed (all muted, no solo), add input monitoring manually
-    // so the player always hears themselves.
-    if (loopInput != nullptr && !monitorDone)
-    {
-        for (int ch = 0; ch < numOutputChannels; ++ch)
-        {
-            if (outputChannelData[ch] != nullptr)
-            {
-                juce::FloatVectorOperations::addWithMultiply (
-                    outputChannelData[ch], loopInput, inputGainValue * monitorGainValue, numSamples);
-            }
-        }
-    }
 
     handleLatencyMeasurement (input, outputChannelData, numOutputChannels, numSamples);
 
@@ -331,6 +371,37 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     else
     {
         audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
+    }
+}
+
+//==============================================================================
+// Audio thread. Applies a queued section switch at (or right before) the sample where it is due.
+void AudioEngine::executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept
+{
+    sections::TrackStates states {};
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        states[(size_t) t] = static_cast<LoopState> (trackStates[t].loopState.load (std::memory_order_acquire));
+
+    const auto plan = sections::planSwitch (layout, target, states);
+    const double sr = audioState.currentSampleRate.load (std::memory_order_relaxed);
+
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        switch (plan[(size_t) t])
+        {
+            case sections::TrackAction::FadeOut:
+                loopEngines[t]->sectionFadeOutAndStop (
+                    sections::fadeSamples (layout.tailMs (layout.sectionForTrack (t)), sr));
+                break;
+            case sections::TrackAction::Resume:
+                loopEngines[t]->sectionResume (sections::fadeSamples (layout.tailMs (target), sr));
+                break;
+            case sections::TrackAction::CancelArm:
+                loopEngines[t]->sectionCancelArm();
+                break;
+            case sections::TrackAction::None:
+                break;
+        }
     }
 }
 

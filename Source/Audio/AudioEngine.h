@@ -6,6 +6,7 @@
 #include "TrackState.h"
 #include "LoopEngine.h"
 #include "InputPluginChain.h"
+#include "Sections.h"
 
 #include <atomic>
 
@@ -93,6 +94,10 @@ public:
         return masterSamplesToBoundary.load (std::memory_order_relaxed);
     }
 
+    /** Track sections (see Sections.h): layout publication + queued switch. Message thread writes,
+        audio thread executes the switch on the master-loop boundary. */
+    sections::SectionControl& getSections() { return sectionControl; }
+
     /** Convenience: number of tracks. */
     static constexpr int getNumTracks() { return NUM_TRACKS; }
 
@@ -157,6 +162,9 @@ private:
     int64_t rtMasterLength = 0;
     int64_t rtClock = 0;
     std::atomic<int64_t> masterSamplesToBoundary { -1 }; // audio thread -> message thread (tone switch quantize)
+
+    sections::SectionControl sectionControl;
+    void executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept;
 
     // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
     juce::AudioBuffer<float> scratchOutput;

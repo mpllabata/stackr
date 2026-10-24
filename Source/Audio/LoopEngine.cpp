@@ -237,6 +237,7 @@ void LoopEngine::processBlock (const float* input,
         default:
         {
             overdubEnvelope = 0.0f;
+            sectionGain = sectionTarget = 1.0f;   // no fade can be pending while not playing
             // Output is already cleared by AudioEngine before calling processBlock.
             break;
         }
@@ -373,9 +374,13 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
             mixOverdubInput (loopWrite + currentPlayPos, input != nullptr ? input + outOffset : nullptr,
                              chunk, inputGain, 0.0f);
 
+        const bool fading = sectionGain != sectionTarget;
         for (int ch = 0; ch < numOutputChannels; ++ch)
         {
-            if (outputChannelData[ch] != nullptr)
+            if (outputChannelData[ch] == nullptr)
+                continue;
+
+            if (! fading)
             {
                 juce::FloatVectorOperations::addWithMultiply (
                     outputChannelData[ch] + outOffset,
@@ -383,6 +388,27 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
                     playbackGain,
                     chunk);
             }
+            else
+            {
+                // Section switch fade: linear per-sample gain ramp (click-free in/out).
+                float*       out = outputChannelData[ch] + outOffset;
+                const float* src = loopData + currentPlayPos;
+                const float  dir = sectionTarget > sectionGain ? sectionStep : -sectionStep;
+                float g = sectionGain;
+                for (int i = 0; i < chunk; ++i)
+                {
+                    g += dir;
+                    g = dir > 0.0f ? std::min (g, sectionTarget) : std::max (g, sectionTarget);
+                    out[i] += src[i] * playbackGain * g;
+                }
+            }
+        }
+
+        if (fading)
+        {
+            const float dir = sectionTarget > sectionGain ? sectionStep : -sectionStep;
+            sectionGain += dir * static_cast<float> (chunk);
+            sectionGain = dir > 0.0f ? std::min (sectionGain, sectionTarget) : std::max (sectionGain, sectionTarget);
         }
 
         currentPlayPos += chunk;
@@ -394,6 +420,75 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
     }
 
     trackState.playbackPos.store (currentPlayPos, std::memory_order_relaxed);
+    finishSectionFadeIfDone();
+}
+
+//==============================================================================
+// Section switching -- AUDIO THREAD ONLY (see Sections.h / AudioEngine).
+
+// A completed fade-out stops the track; the gain is reset so any later resume() is at full level.
+void LoopEngine::finishSectionFadeIfDone() noexcept
+{
+    if (sectionTarget > 0.0f || sectionGain > 0.0f)
+        return;
+
+    for (auto s : { LoopState::Playing, LoopState::Overdubbing })
+    {
+        int expected = static_cast<int> (s);
+        if (trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Stopped),
+                                                          std::memory_order_acq_rel, std::memory_order_acquire))
+            break;
+    }
+    sectionGain = sectionTarget = 1.0f;
+    sectionStep = 0.0f;
+}
+
+void LoopEngine::sectionFadeOutAndStop (int fadeSamples) noexcept
+{
+    auto state = getState();
+    if (state == LoopState::Overdubbing)
+    {
+        // End the overdub here; the usual punch-out ramp (mixLoopSection) closes it cleanly.
+        int expected = static_cast<int> (LoopState::Overdubbing);
+        if (trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                          std::memory_order_acq_rel, std::memory_order_acquire))
+            trackState.overdubEndedByAudio.store (true, std::memory_order_release);
+        state = getState();
+    }
+    if (state != LoopState::Playing)
+        return;
+
+    sectionTarget = 0.0f;
+    sectionStep   = 1.0f / static_cast<float> (std::max (fadeSamples, 1));
+}
+
+void LoopEngine::sectionResume (int fadeSamples) noexcept
+{
+    const auto state = getState();
+    sectionStep = 1.0f / static_cast<float> (std::max (fadeSamples, 1));
+
+    if (state == LoopState::Stopped)
+    {
+        sectionGain   = 0.0f;
+        sectionTarget = 1.0f;
+        trackState.alignOnResume.store (true, std::memory_order_release);
+        // CAS: a concurrent clear() (-> Empty) must not be overwritten by Playing.
+        int expected = static_cast<int> (LoopState::Stopped);
+        if (! trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                            std::memory_order_acq_rel, std::memory_order_acquire))
+            trackState.alignOnResume.store (false, std::memory_order_relaxed);
+    }
+    else if (state == LoopState::Playing && sectionTarget < 1.0f)
+    {
+        sectionTarget = 1.0f;     // a pending fade-out is cancelled: ramp back up from where it is
+    }
+}
+
+void LoopEngine::sectionCancelArm() noexcept
+{
+    int expected = static_cast<int> (LoopState::Armed);
+    trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Empty),
+                                                  std::memory_order_acq_rel, std::memory_order_acquire);
 }
 
 //==============================================================================

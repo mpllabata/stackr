@@ -34,6 +34,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
+    Source/Audio/Sections.cpp
     Source/Audio/LoopEngine.cpp
     Source/Midi/PedalGestureRecognizer.cpp
     Source/Midi/PedalMidiParser.cpp
@@ -100,6 +101,16 @@ target_compile_options(LoopEngineTests PRIVATE -UNDEBUG)
 target_include_directories(LoopEngineTests PRIVATE Source/Audio)
 target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
+
+add_executable(SectionsTests
+    Tests/SectionsTests.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Sections.cpp
+)
+target_compile_options(SectionsTests PRIVATE -UNDEBUG)
+target_include_directories(SectionsTests PRIVATE Source/Audio)
+target_link_libraries(SectionsTests PRIVATE juce::juce_audio_basics juce::juce_core)
+add_test(NAME SectionsTests COMMAND SectionsTests)
 
 add_executable(RcSyncTests Tests/RcSyncTests.cpp)
 target_compile_options(RcSyncTests PRIVATE -UNDEBUG)

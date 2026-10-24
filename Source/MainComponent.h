@@ -15,6 +15,7 @@
 #include "UI/TrackRowComponent.h"
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
+#include "UI/SectionHeader.h"
 #include "UI/PedalSetupPanel.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
@@ -79,6 +80,17 @@ private:
     void clearAllTracks();
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
+
+    // Track sections (see docs/superpowers/specs/2026-10-24-sections-design.md)
+    void applySectionLayout (const sections::SectionLayout& layout, bool persist);
+    void refreshSectionUi();
+    void moveRowSection (int trackIndex, int direction);
+    bool trackMayPlayNow (int trackIndex);
+    bool outgoingSectionRecording (int targetSection);
+    void switchToSection (int section);
+    void switchToNextSection();
+    void showNotice (const juce::String& text);
+    int  defaultCurrentSection() const;
 
     //==========================================================================
     // MidiPedalController::Listener
@@ -147,6 +159,10 @@ private:
     /** Four track rows (one per track). Heap-allocated because TrackRowComponent
         constructor takes trackIndex. */
     std::unique_ptr<TrackRowComponent> trackRows[NUM_TRACKS];
+
+    /** Section layout (message-thread copy; the audio thread gets it via AudioEngine::getSections()). */
+    sections::SectionLayout sectionLayout;
+    std::unique_ptr<SectionHeader> sectionHeaders[sections::MAX_SECTIONS];
 
     /** Main control button (R key / click). Heap-allocated so it can be
         dynamically repositioned inline with the active track row. */

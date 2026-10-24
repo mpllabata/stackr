@@ -80,11 +80,78 @@ public:
         JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SoloIconButton)
     };
 
+    /** Left-edge handle for drag-to-split sections: drag the row down past its block edge to split it
+        into a new section below, drag it up to merge it into the section above. A plain click opens
+        the same two choices as a menu (fallback for fiddly drags). */
+    class SectionGrip : public juce::Component
+    {
+    public:
+        std::function<void (int)> onMove;          ///< +1 = down (split / move below), -1 = up (merge)
+
+        void paint (juce::Graphics& g) override
+        {
+            namespace th = miggy::theme;
+            const auto c = (dragDir != 0 ? th::stateArmed : th::fgTertiary);
+            g.setColour (c);
+            const auto b = getLocalBounds().toFloat();
+            for (int r = 0; r < 3; ++r)
+                for (int col = 0; col < 2; ++col)
+                    g.fillEllipse (b.getCentreX() - 5.0f + (float) col * 6.0f, b.getCentreY() - 8.0f + (float) r * 7.0f, 3.0f, 3.0f);
+            if (dragDir != 0)
+            {
+                g.setFont (th::labelFont (11.0f, true));
+                g.drawText (dragDir > 0 ? juce::CharPointer_UTF8 ("\xe2\x96\xbc") : juce::CharPointer_UTF8 ("\xe2\x96\xb2"),
+                            getLocalBounds().removeFromTop (14), juce::Justification::centred);
+            }
+        }
+
+        void mouseEnter (const juce::MouseEvent&) override { setMouseCursor (juce::MouseCursor::UpDownResizeCursor); }
+
+        void mouseDrag (const juce::MouseEvent& e) override
+        {
+            const int dir = directionFor (e.getDistanceFromDragStartY());
+            if (dir != dragDir) { dragDir = dir; repaint(); }
+        }
+
+        void mouseUp (const juce::MouseEvent& e) override
+        {
+            const int dir = e.mouseWasDraggedSinceMouseDown() ? directionFor (e.getDistanceFromDragStartY()) : 0;
+            dragDir = 0;
+            repaint();
+            if (dir != 0)
+            {
+                if (onMove) onMove (dir);
+                return;
+            }
+            if (e.mouseWasDraggedSinceMouseDown())
+                return;
+
+            juce::PopupMenu m;
+            m.addItem (1, "Split into new section below");
+            m.addItem (2, "Merge into section above");
+            m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
+                             [safe = juce::Component::SafePointer<SectionGrip> (this)] (int r)
+                             {
+                                 if (safe != nullptr && safe->onMove && r != 0)
+                                     safe->onMove (r == 1 ? 1 : -1);
+                             });
+        }
+
+    private:
+        int directionFor (int dy) const
+        {
+            const int threshold = juce::jmax (30, (getParentComponent() != nullptr ? getParentComponent()->getHeight() : 60) * 6 / 10);
+            return dy >= threshold ? 1 : (dy <= -threshold ? -1 : 0);
+        }
+        int dragDir = 0;
+    };
+
     //==========================================================================
     explicit TrackRowComponent (int trackIndex);
     ~TrackRowComponent() override;
 
     void paint (juce::Graphics& g) override;
+    void paintOverChildren (juce::Graphics& g) override;
     void resized() override;
 
     //==========================================================================
@@ -94,6 +161,8 @@ public:
     void setSoloed (bool soloed);
     void setVolume (float vol);
     void setMultiplierVisible (bool visible);
+    /** Dim the row when its (switching) section is not the one currently sounding. */
+    void setSectionDimmed (bool dimmed);
 
     //==========================================================================
     // Delegate methods to LoopTrackComponent
@@ -111,12 +180,15 @@ public:
     std::function<void()>       onMuteToggled;
     std::function<void()>       onSoloToggled;
     std::function<void (int)>   onMultiplierChanged;
+    std::function<void (int)>   onSectionDrag;     ///< +1 split/move down, -1 merge/move up
 
 private:
     int trackIndex;
     bool isActive = false;
     int currentMultiplier = 1;
 
+    bool sectionDimmed = false;
+    SectionGrip        sectionGrip;
     ReelPlayhead       reelPlayhead;
     LoopTrackComponent loopTrack;
     juce::Slider       volumeSlider;

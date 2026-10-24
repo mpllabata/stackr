@@ -5,6 +5,10 @@ TrackRowComponent::TrackRowComponent (int idx)
     : trackIndex (idx), reelPlayhead (idx + 1)
 {
     // ------------------------------------------------------------------
+    // Section grip (drag-to-split)
+    sectionGrip.onMove = [this] (int dir) { if (onSectionDrag) onSectionDrag (dir); };
+    addAndMakeVisible (sectionGrip);
+
     // Reel playhead: shows track number, state colour, and sweep progress
     addAndMakeVisible (reelPlayhead);
 
@@ -83,6 +87,22 @@ void TrackRowComponent::paint (juce::Graphics& g)
     g.drawRect (bounds, selectAlpha > 0.5f ? 2 : 1);
 }
 
+void TrackRowComponent::paintOverChildren (juce::Graphics& g)
+{
+    if (! sectionDimmed)
+        return;
+    g.setColour (miggy::theme::bgApp.withAlpha (0.45f));
+    g.fillRect (getLocalBounds().withTrimmedLeft (20));   // leave the grip fully visible
+}
+
+void TrackRowComponent::setSectionDimmed (bool dimmed)
+{
+    if (sectionDimmed == dimmed)
+        return;
+    sectionDimmed = dimmed;
+    repaint();
+}
+
 //==============================================================================
 void TrackRowComponent::resized()
 {
@@ -102,6 +122,8 @@ void TrackRowComponent::resized()
     fb.alignItems = juce::FlexBox::AlignItems::center;
     fb.justifyContent = juce::FlexBox::JustifyContent::flexStart;
 
+    fb.items.add (juce::FlexItem (sectionGrip).withWidth (16.0f).withHeight ((float) h)
+                      .withMargin (juce::FlexItem::Margin (0, 2, 0, 0)));
     fb.items.add (juce::FlexItem (reelPlayhead).withWidth ((float) reelSize).withHeight ((float) reelSize)
                       .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
