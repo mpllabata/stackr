@@ -107,8 +107,31 @@ MainComponent::MainComponent()
             trackMultiplier[t] = m;
         };
 
+        trackRows[t]->onSectionDrag = [this, t] (int dir) { moveRowSection (t, dir); };
+
         addAndMakeVisible (*trackRows[t]);
     }
+
+    // Section headers (dividers between section blocks; visible only with >1 section)
+    for (int s = 0; s < sections::MAX_SECTIONS; ++s)
+    {
+        sectionHeaders[s] = std::make_unique<SectionHeader>();
+        sectionHeaders[s]->onToggleMode = [this, s]
+        {
+            auto l = sectionLayout;
+            l.mode[(size_t) s] = l.mode[(size_t) s] == sections::Mode::Switching ? sections::Mode::Free
+                                                                                  : sections::Mode::Switching;
+            applySectionLayout (l, true);
+        };
+        sectionHeaders[s]->onCycleTail = [this, s]
+        {
+            auto l = sectionLayout;
+            l.tail[(size_t) s] = (l.tail[(size_t) s] + 1) % sections::NUM_TAILS;
+            applySectionLayout (l, true);
+        };
+        addChildComponent (*sectionHeaders[s]);
+    }
+
 
     // Track rows are opaque and always-visible, so bring these two overlay
     // labels back in front of them (otherwise they're permanently hidden).
@@ -190,6 +213,19 @@ MainComponent::MainComponent()
     pedalSetupButton.onClick = [this] { openPedalSetup(); };
 
     // ------------------------------------------------------------------
+    // Restore the saved section layout (needs every component to exist: it triggers resized())
+    {
+        sections::SectionLayout initial = sections::SectionLayout::makeDefault();
+        if (auto* settings = audioEngine.getUserSettings())
+            if (settings->containsKey ("sectionLayout"))
+            {
+                sections::SectionLayout saved;
+                if (sections::SectionLayout::fromJson (settings->getValue ("sectionLayout").toStdString(), saved))
+                    initial = saved;     // malformed data falls back to the default layout
+            }
+        applySectionLayout (initial, false);
+    }
+
     // Initialize active track and visibility
     setActiveTrack (0);
     updateTrackVisibility();
@@ -223,6 +259,35 @@ void MainComponent::handleMainButtonTap (int trackIndex)
 {
     auto& le = audioEngine.getLoopEngine (trackIndex);
     auto state = le.getState();
+
+    // Sections: activating a track in a switching section that isn't current queues a switch
+    // that lands on the next master-loop boundary (the audio thread does the actual switch).
+    {
+        auto& ctl = audioEngine.getSections();
+        const int sec = sectionLayout.sectionForTrack (trackIndex);
+        const auto plan = sections::planPress (sectionLayout, trackIndex, state, ctl.current(), ctl.queued(),
+                                               outgoingSectionRecording (sec));
+        switch (plan)
+        {
+            case sections::PressPlan::Proceed:
+                break;
+            case sections::PressPlan::QueueThenProceed:
+                ctl.requestSwitch (sec);
+                break;
+            case sections::PressPlan::QueueOnly:
+                ctl.requestSwitch (sec);
+                return;
+            case sections::PressPlan::CancelQueueThenProceed:
+                ctl.cancelSwitch();
+                break;
+            case sections::PressPlan::CancelQueueOnly:
+                ctl.cancelSwitch();
+                return;
+            case sections::PressPlan::Refuse:
+                showNotice ("Finish recording before switching sections");
+                return;
+        }
+    }
 
     if (state == LoopState::Empty)
     {
@@ -349,6 +414,13 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
         return true;
     }
 
+    // N = switch to the next section (keyboard twin of the pedal action)
+    if (kc == 'N' && ! key.getModifiers().isAnyModifierKeyDown())
+    {
+        switchToNextSection();
+        return true;
+    }
+
     // Spacebar = master transport (stop ALL playing/overdubbing, or resume ALL stopped)
     if (key.getKeyCode() == juce::KeyPress::spaceKey)
     {
@@ -358,7 +430,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
             auto state = le.getState();
             if (state == LoopState::Playing || state == LoopState::Overdubbing)
                 le.stop();
-            else if (state == LoopState::Stopped)
+            else if (state == LoopState::Stopped && trackMayPlayNow (t))
                 le.resume();
             else if (state == LoopState::Armed)
                 le.cancelArm();
@@ -475,12 +547,19 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             setActiveTrack ((activeTrack + NUM_TRACKS - 1) % NUM_TRACKS);
             break;
 
+        case PedalActionId::SwitchSection:
+            switchToSection (action.track);
+            break;
+
+        case PedalActionId::NextSection:
+            switchToNextSection();
+            break;
+
         // Reserved for later modules: defined in the layout format, no-ops for now.
         case PedalActionId::NextTone:
         case PedalActionId::PrevTone:
         case PedalActionId::NextSong:
         case PedalActionId::PrevSong:
-        case PedalActionId::SwitchSection:
         case PedalActionId::DrumsStartStop:
         case PedalActionId::TapTempo:
             break;
@@ -557,7 +636,7 @@ void MainComponent::pedalResumeAll()
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
         auto& le = audioEngine.getLoopEngine (t);
-        if (le.getState() == LoopState::Stopped)
+        if (le.getState() == LoopState::Stopped && trackMayPlayNow (t))
             le.resume();
     }
 }
@@ -595,7 +674,142 @@ void MainComponent::clearAllTracks()
     }
     masterLoopLength = 0;
     audioEngine.setMasterLength (0, 0);
+    audioEngine.getSections().setCurrent (defaultCurrentSection());   // drops any queued switch
     updateTrackVisibility();
+}
+
+//==============================================================================
+// Track sections
+
+int MainComponent::defaultCurrentSection() const
+{
+    for (int s = 0; s < sectionLayout.numSections(); ++s)
+        if (sectionLayout.isSwitching (s))
+            return s;
+    return 0;
+}
+
+void MainComponent::applySectionLayout (const sections::SectionLayout& l, bool persist)
+{
+    const auto old = sectionLayout;
+    auto& ctl = audioEngine.getSections();
+    const int oldCur = ctl.current();
+    ctl.cancelSwitch();          // drop any queued switch BEFORE the new layout is visible (indices change)
+    sectionLayout = l;
+    ctl.publish (l);
+
+    // Keep "current" on the same TRACKS: remap through the old layout. Only fall back to
+    // playing-state / first switching section if that does not give a switching section.
+    int cur = l.sectionForTrack (old.firstTrack (oldCur));
+    if (! l.isSwitching (cur))
+    {
+        cur = -1;
+        for (int t = 0; t < NUM_TRACKS && cur < 0; ++t)
+        {
+            const auto st = audioEngine.getLoopEngine (t).getState();
+            if ((st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
+                && l.isSwitching (l.sectionForTrack (t)))
+                cur = l.sectionForTrack (t);
+        }
+        if (cur < 0)
+            cur = defaultCurrentSection();
+    }
+    ctl.setCurrent (cur);
+
+    if (persist)
+        if (auto* settings = audioEngine.getUserSettings())
+        {
+            settings->setValue ("sectionLayout", juce::String (l.toJson()));
+            settings->saveIfNeeded();
+        }
+
+    refreshSectionUi();
+    resized();
+}
+
+void MainComponent::refreshSectionUi()
+{
+    auto& ctl = audioEngine.getSections();
+    const int cur = ctl.current(), queued = ctl.queued();
+    const int n = sectionLayout.numSections();
+
+    for (int s = 0; s < sections::MAX_SECTIONS; ++s)
+    {
+        const bool shown = n > 1 && s < n;
+        sectionHeaders[s]->setVisible (shown);
+        if (shown)
+        {
+            sectionHeaders[s]->setInfo (s, sectionLayout.isSwitching (s), sectionLayout.tailMs (s));
+            sectionHeaders[s]->setStatus (s == cur, s == queued);
+        }
+    }
+
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const int s = sectionLayout.sectionForTrack (t);
+        trackRows[t]->setSectionDimmed (n > 1 && sectionLayout.isSwitching (s) && s != cur);
+    }
+}
+
+void MainComponent::moveRowSection (int trackIndex, int direction)
+{
+    auto l = sectionLayout;
+    const bool changed = direction > 0 ? l.dragRowDown (trackIndex) : l.dragRowUp (trackIndex);
+    if (changed)
+        applySectionLayout (l, true);
+}
+
+bool MainComponent::trackMayPlayNow (int trackIndex)
+{
+    const int s = sectionLayout.sectionForTrack (trackIndex);
+    return ! sectionLayout.isSwitching (s) || s == audioEngine.getSections().current();
+}
+
+bool MainComponent::outgoingSectionRecording (int targetSection)
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const int s = sectionLayout.sectionForTrack (t);
+        if (s != targetSection && sectionLayout.isSwitching (s)
+            && audioEngine.getLoopEngine (t).getState() == LoopState::Recording)
+            return true;
+    }
+    return false;
+}
+
+void MainComponent::switchToSection (int section)
+{
+    if (! sectionLayout.isSwitching (section))
+        return;
+
+    auto& ctl = audioEngine.getSections();
+    if (section == ctl.current() || section == ctl.queued())
+    {
+        ctl.cancelSwitch();           // already there / already queued: toggles the pending switch off
+        return;
+    }
+    if (outgoingSectionRecording (section))
+    {
+        showNotice ("Finish recording before switching sections");
+        return;
+    }
+    ctl.requestSwitch (section);
+    setActiveTrack (sectionLayout.firstTrack (section));
+}
+
+void MainComponent::switchToNextSection()
+{
+    auto& ctl = audioEngine.getSections();
+    const int from = ctl.queued() >= 0 ? ctl.queued() : ctl.current();
+    const int next = sections::nextSwitchingSection (sectionLayout, from);
+    if (next >= 0)
+        switchToSection (next);
+}
+
+void MainComponent::showNotice (const juce::String& text)
+{
+    sampleRateNoticeLabel.setText (text, juce::dontSendNotification);
+    sampleRateNoticeEndMs = juce::Time::getMillisecondCounterHiRes() + 2500.0;
 }
 
 //==============================================================================
@@ -680,6 +894,13 @@ void MainComponent::timerCallback()
 
         trackRows[t]->updateLoopState (state, frac, undoA, redoA, nowMs);
 
+        // A section switch ended this track's overdub on the audio thread: refresh its layer view.
+        if (ts.overdubEndedByAudio.exchange (false, std::memory_order_acq_rel))
+        {
+            le.refreshOverdubSnapshot();
+            rebuildLayerThumbnails (t);
+        }
+
         // Feed waveform thumbnail during recording or overdubbing
         if (state == LoopState::Recording || state == LoopState::Overdubbing)
         {
@@ -693,6 +914,8 @@ void MainComponent::timerCallback()
             }
         }
     }
+
+    refreshSectionUi();
 
     // Update MainButton display state from active track
     auto activeState = audioEngine.getLoopEngine (activeTrack).getState();
@@ -794,9 +1017,17 @@ void MainComponent::resized()
 
     juce::FlexBox lanes;
     lanes.flexDirection = juce::FlexBox::Direction::column;
-    for (int t = 0; t < NUM_TRACKS; ++t)
-        lanes.items.add (juce::FlexItem (*trackRows[t]).withFlex (1.0f).withMinHeight (56.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 0, 6, 0)));
+    const int numSections = sectionLayout.numSections();
+    for (int sec = 0; sec < numSections; ++sec)
+    {
+        if (numSections > 1)
+            lanes.items.add (juce::FlexItem (*sectionHeaders[sec]).withHeight (26.0f)
+                                 .withMargin (juce::FlexItem::Margin (2, 0, 2, 0)));
+        for (int t = 0; t < NUM_TRACKS; ++t)
+            if (sectionLayout.sectionForTrack (t) == sec)
+                lanes.items.add (juce::FlexItem (*trackRows[t]).withFlex (1.0f).withMinHeight (56.0f)
+                                     .withMargin (juce::FlexItem::Margin (0, 0, 6, 0)));
+    }
 
     lanes.performLayout (laneArea.toFloat());
 
