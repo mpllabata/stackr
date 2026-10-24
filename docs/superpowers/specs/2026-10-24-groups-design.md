@@ -1,0 +1,41 @@
+# M12 - Groups (replaces M4 sections)
+
+Research: `docs/research/2026-10-24-looper-groups.md`. Code: `Source/Audio/Groups.h/.cpp`, `AudioEngine::executeGroupEvent`, `Source/UI/GroupHeader.h`, `GroupsPage`.
+
+## Model
+- 4 tracks, each in exactly one of groups A-D (default: all in A, Free = plain looper).
+- Mode: **Free** (independent), **Exclusive**, **Step**. The *exclusive set* = Exclusive + Step groups; exactly one is LIVE (`current`, may be none). Free groups are never touched. Step groups also form the **sequence** in A-D order.
+- Per set group: change timing (Immediate / Loop end / Next bar), outgoing (Cut / Fade out / Let it finish), incoming (Start now / Fade in). Step only: repeats (1,2,4,8,endless), after repeats (Keep looping / Next step / Back to first). Global: sequence advance (Manual / Auto), end of list (Start over / Stop / Keep last), fade time (auto = one beat, 250 ms without a grid; 100/250/500/1000 ms).
+- Defaults (stage-safe): timing Loop end, outgoing Cut (30 ms de-click fade, never a hard cut), incoming Start now (10 ms), repeats endless, keep looping, Manual, Start over.
+
+## Precise definitions
+- *Timing belongs to the group being entered; outgoing to the group being left; incoming to the group entered.*
+- **Cycle track** = longest sounding track of the live group (lowest index on ties). **Repeat** = one pass (wrap) of the cycle track. **Loop end** = next wrap of the live group's cycle track (a wrap passed within 80 ms counts as now); with nothing sounding in it, the next master boundary (now if no master). **Next bar** = next bar line of the tempo grid on the master clock; no grid or no running master -> Loop end.
+- Incoming tracks start from the **top** of their loop when the change is at a boundary (Loop end/Next bar/auto); for **Immediate** they rejoin the master phase (stay in time with free drums). The loop's phase origin becomes the start clock, so later rejoins stay consistent.
+- **Let it finish**: each outgoing sounding track plays to its own next loop end (a 3 ms micro fade), then stops; an overdub is ended at the change. Going back to the group cancels it.
+- Counter: first pass after a change starts at 0; each cycle wrap increments; with Advance=Auto and finite repeats, completion at the wrap performs *After repeats* at that exact sample. Manual advance: counter runs, nothing moves. Auto is suppressed while a track of the live group is Recording or while any manual request is pending (manual wins; the new group resets the counter).
+- Sequence nav (pedal Next/Prev step, N/B): next non-empty Step after the live (or queued) group; past the last step -> End of list; Prev never wraps. From a non-step group, Next enters at the next/first step.
+
+## Pedal / press behaviour
+- Pressing a track of a non-live set group queues that group (NEXT); pressing again cancels; pedal double-tap right after the queuing tap = switch Immediately. Pressing a live-group track while a change is pending cancels it. A recording in progress in another set group makes the press refuse.
+- Actions: Switch to group N, Next step, Previous step (old `switch_section`/`next_section` names load as SwitchGroup/NextStep).
+
+## Tricky cases (decisions)
+- **Recording into an inactive group**: record arms (RC sync); the change is queued with timing = master boundary (the recording's own start), so the playing group is not touched until then; with no master it is immediate (nothing is playing). First recording keeps RC-sync master length. If the target is empty at fire time (arm cancelled) the change is dropped.
+- **Empty groups**: skipped in sequences; switching to an empty group is refused (notice) and a queued change to one is dropped - the live group is never silenced. Armed counts as content (user is recording there).
+- **Overdub while a change is queued**: allowed; any timing except Loop end is promoted to Loop end while an outgoing track overdubs, so the layer commits at the loop end.
+- **Unequal lengths**: Loop end follows the outgoing cycle track; Let it finish lets shorter/longer tracks end on their own wraps.
+- Loops shorter than one audio block are not supported for repeat counting (one wrap per block counted).
+- Editing groups while loops play: tracks that end up in a non-live set group are stopped; splitting a Free group via drag/menu makes both halves Exclusive; new groups inherit their source's settings; emptied groups reset.
+
+## Engine
+`GroupRuntime::plan` (audio thread, no alloc) per block -> POD `BlockPlan` (<= 8 events: Change / TrackStop). `runBlockWithEvents` splits the block at each event offset (`runBlockWithSwitch` replaced). State: `GroupControl` atomics (packed 64-bit config, `current`, queue word, `repeatDone`, `changeSerial`). Public renames: `AudioEngine::getSections()` -> `getGroups()` (`groups::GroupControl`: `publish(GroupsConfig)`, `current()`, `queued()`, `requestSwitch(group, timingOverride)`, `cancelSwitch()`, `setCurrent()`); `LoopEngine::section*` fade methods unchanged, added `sectionStartFromTop`, `sectionEndOverdub`.
+
+## Persistence / migration
+Settings key `groupsConfig` (JSON v2: `groups[{name,tracks,mode,timing,outgoing,incoming,repeats,afterRepeats}]`, `sequence{advance,endOfList}`, `fadeMs`); old `sectionLayout` setting, song `sections`, session `sections` and the legacy JSON load through `GroupsConfig::fromJson` (sections -> groups in order, switching -> Exclusive, free -> Free, tail > 50 ms -> Fade out + fade time; a lone switching section -> Free). Songs/sessions now write `groups`.
+
+## UI (minimal; full redesign is next)
+Play: group headers (letter, name, mode, STEP x/n, REPEAT k/N, NEXT pulse, LIVE flash); drag a row by its grip to another group or the "+ New group" zone (~150 ms slide); right-click rows (Move to group, Clear, Undo/Redo, Track settings) and headers (Mode, timing, outgoing, Rename, Switch now, Group settings). Groups page (sidebar): assignment, all settings, presets (All free / Verse / chorus / Song in steps), plain-English summary.
+
+## Tests
+`GroupsTests` (pure: packing, JSON/migration, timing, exclusive, let-finish, fades, steps, end-of-list, cancel/immediate, empty, recording-inactive, overdub, block splitting, engine fades), `GroupsEngineTests` (real callback, boundary-sample exactness for several block sizes, unequal let-finish, auto step sequence, overdub), plus Pedal/Songs/Session migration tests.

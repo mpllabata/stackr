@@ -298,3 +298,34 @@ if(APPLE)
     target_link_libraries(TempoEngineTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME TempoEngineTests COMMAND TempoEngineTests)
+
+# End-to-end groups through the real AudioEngine callback (no device): change lands on the loop-end sample,
+# let-it-finish with unequal lengths, step sequence repeat counting + auto advance.
+add_executable(GroupsEngineTests
+    Tests/GroupsEngineTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Groups.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(GroupsEngineTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(GroupsEngineTests PRIVATE -UNDEBUG)
+target_include_directories(GroupsEngineTests PRIVATE Source Source/Audio)
+target_link_libraries(GroupsEngineTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_processors juce::juce_core
+    juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(GroupsEngineTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME GroupsEngineTests COMMAND GroupsEngineTests)
