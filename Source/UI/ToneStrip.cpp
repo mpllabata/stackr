@@ -87,7 +87,7 @@ public:
         for (int t = 0; t < AudioEngine::NUM_TRACKS; ++t)
         {
             const auto st = engine.getLoopEngine (t).getState();
-            if (st == LoopState::Armed || st == LoopState::Recording || st == LoopState::Overdubbing)
+            if (st == LoopState::Armed || st == LoopState::Recording)
                 return true;
         }
         return false;

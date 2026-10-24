@@ -84,5 +84,5 @@ no gain discontinuity, state applied), plus the reload fallback.
 
 ## Integration fixes (M11)
 
-- A switch is deferred (stays pending, status "queued - recording") while any track is Armed, Recording or Overdubbing, and applies once the recording closes; the mute dip is therefore never captured into a loop (also avoids landing on RC-sync boundaries).
+- A switch is deferred (stays pending, status "queued - recording") while any track is Armed or Recording, and applies once the recording closes; the mute dip is therefore never captured at a loop start/end seam. Overdubbing does NOT defer: players switch tone to overdub a lead, and a ~15 ms dip inside an overdub layer is acceptable (also avoids landing on RC-sync boundaries).
 - The settings write after a tone apply is debounced (2 s idle) instead of synchronous, so pedal events do not queue behind chain-state serialisation.

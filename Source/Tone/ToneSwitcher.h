@@ -15,8 +15,8 @@ public:
     virtual void applyTone (const Tone& tone, std::function<void (bool ok, double silentMs)> done) = 0;
     /** Milliseconds to the next master-loop boundary; < 0 when there is no running master loop. */
     virtual double msToMasterBoundary() const = 0;
-    /** True while any loop track is Armed/Recording/Overdubbing: the switch's mute dip would be recorded
-        into the loop (loop input = chain output), so the switcher holds the switch until this is false. */
+    /** True while any loop track is Armed/Recording: the switch's mute dip would be recorded
+        into the loop seam (loop input = chain output). Overdubbing is deliberately NOT included, so the switcher holds the switch until this is false. */
     virtual bool recordingActive() const { return false; }
 };
 
