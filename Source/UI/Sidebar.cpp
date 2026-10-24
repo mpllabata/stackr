@@ -1,92 +1,144 @@
 #include "Sidebar.h"
 #include "Theme.h"
+#include "deck/Icons.h"
+#include "deck/Logo.h"
 
 namespace th = miggy::theme;
+namespace dk = miggy::deck;
 
-const std::array<Sidebar::Entry, (size_t) Page::Count>& Sidebar::entries()
+namespace
 {
-    static const std::array<Entry, (size_t) Page::Count> e {{
-        { "Play",              "P", true  },
-        { "Groups",            "G", true  },
-        { "Songs & Set Lists", "S", true  },
-        { "Tones",             "T", true  },
-        { "Pedal Setup",       "M", true  },
-        { "Audio",             "A", true  },
-        { "Drums",             "D", true  },
-    }};
-    return e;
+    struct Entry { Page page; dk::Icon icon; const char* tip; };
+
+    // Visual order, top to bottom. Audio is pinned to the bottom (after a spacer).
+    constexpr Entry kTop[] = {
+        { Page::Play,       dk::Icon::Play,   "Play" },
+        { Page::Songs,      dk::Icon::Songs,  "Songs and set lists" },
+        { Page::Tones,      dk::Icon::Tones,  "Tones" },
+        { Page::Drums,      dk::Icon::Drums,  "Drums" },
+        { Page::Groups,     dk::Icon::Groups, "Groups and track settings" },
+        { Page::PedalSetup, dk::Icon::Pedal,  "Pedal setup" },
+    };
+    constexpr Entry kBottom = { Page::Audio, dk::Icon::Audio, "Audio settings" };
+
+    constexpr int kButton = 52, kGap = 8, kTop0 = 16;
+    constexpr int kMonogramH = 40, kMonogramGap = 14;
+
+    const Entry& entryFor (Page p)
+    {
+        for (auto& e : kTop)
+            if (e.page == p)
+                return e;
+        return kBottom;
+    }
 }
 
-Sidebar::Sidebar()
+//==============================================================================
+class Sidebar::NavButton final : public juce::Button
 {
-    for (size_t i = 0; i < buttons.size(); ++i)
+public:
+    NavButton (const Entry& e, Sidebar& o) : juce::Button (e.tip), entry (e), owner (o)
     {
-        auto& b = buttons[i];
-        b.setClickingTogglesState (false);
-        b.setEnabled (entries()[i].enabled);
-        b.setColour (juce::TextButton::textColourOffId, entries()[i].enabled ? th::fgSecondary : th::fgDisabled);
-        b.setColour (juce::TextButton::textColourOnId, th::statePlay);
-        b.setTooltip (entries()[i].full);
-        b.onClick = [this, i]
-        {
-            setCurrentPage ((Page) i);
-            if (onPageSelected)
-                onPageSelected ((Page) i);
-        };
-        addAndMakeVisible (b);
+        setTooltip (e.tip);
+        setWantsKeyboardFocus (false);
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
     }
 
-    collapseButton.setColour (juce::TextButton::textColourOffId, th::fgTertiary);
-    collapseButton.setTooltip ("Collapse / expand the sidebar");
-    collapseButton.onClick = [this]
+    void paintButton (juce::Graphics& g, bool over, bool down) override
     {
-        setCollapsed (! collapsed);
-        if (onCollapsedChanged)
-            onCollapsedChanged();
-    };
-    addAndMakeVisible (collapseButton);
+        const bool active = owner.current == entry.page;
+        auto r = getLocalBounds().toFloat().reduced (0.5f);
 
-    refreshLabels();
+        juce::Colour icon = th::fgSecondary;
+        if (! isEnabled())
+            icon = th::fgDisabled;
+        else if (active)
+            icon = th::statePlay;
+        else if (over || down)
+            icon = th::fgPrimary;
+
+        if (active)
+        {
+            g.setColour (th::bgLaneElevated);
+            g.fillRoundedRectangle (r, 12.0f);
+            g.setColour (th::lineBorder);
+            g.drawRoundedRectangle (r, 12.0f, 1.0f);
+        }
+        else if (isEnabled() && (over || down))
+        {
+            g.setColour (th::bgBlock.withAlpha (down ? 1.0f : 0.85f));
+            g.fillRoundedRectangle (r, 12.0f);
+        }
+
+        dk::drawIcon (g, entry.icon, juce::Rectangle<float> (22.0f, 22.0f).withCentre (r.getCentre()), icon, 1.8f);
+    }
+
+private:
+    Entry entry;
+    Sidebar& owner;
+};
+
+//==============================================================================
+Sidebar::Sidebar()
+{
+    auto add = [this] (const Entry& e)
+    {
+        auto b = std::make_unique<NavButton> (e, *this);
+        b->onClick = [this, p = e.page]
+        {
+            setCurrentPage (p);
+            if (onPageSelected)
+                onPageSelected (p);
+        };
+        addAndMakeVisible (*b);
+        buttons[(size_t) e.page] = std::move (b);
+    };
+    for (auto& e : kTop)
+        add (e);
+    add (kBottom);
+
     setCurrentPage (Page::Play);
 }
 
-void Sidebar::refreshLabels()
+Sidebar::~Sidebar() = default;
+
+void Sidebar::setPageEnabled (Page p, bool enabled)
 {
-    for (size_t i = 0; i < buttons.size(); ++i)
-        buttons[i].setButtonText (collapsed ? entries()[i].initial : entries()[i].full);
-    collapseButton.setButtonText (collapsed ? ">>" : "<<");
+    auto& b = buttons[(size_t) p];
+    if (b == nullptr)
+        return;
+    b->setEnabled (enabled);
+    b->setTooltip (enabled ? juce::String (entryFor (p).tip) : juce::String (entryFor (p).tip) + " (coming soon)");
 }
 
 void Sidebar::setCurrentPage (Page p)
 {
+    if (current == p)
+        return;
     current = p;
-    for (size_t i = 0; i < buttons.size(); ++i)
-        buttons[i].setToggleState ((Page) i == p, juce::dontSendNotification);
-    repaint();
-}
-
-void Sidebar::setCollapsed (bool shouldCollapse)
-{
-    collapsed = shouldCollapse;
-    refreshLabels();
-    resized();
+    for (auto& b : buttons)
+        if (b != nullptr)
+            b->repaint();
 }
 
 void Sidebar::resized()
 {
-    auto r = getLocalBounds().reduced (4, 8);
-    for (auto& b : buttons)
-        b.setBounds (r.removeFromTop (collapsed ? 34 : 38).reduced (0, 2));
-    collapseButton.setBounds (r.removeFromBottom (28).reduced (0, 2));
+    const int x = (getWidth() - kButton) / 2;
+    int y = kTop0 + kMonogramH + kMonogramGap;
+    for (auto& e : kTop)
+    {
+        buttons[(size_t) e.page]->setBounds (x, y, kButton, kButton);
+        y += kButton + kGap;
+    }
+    buttons[(size_t) Page::Audio]->setBounds (x, getHeight() - kTop0 - kButton, kButton, kButton);
 }
 
 void Sidebar::paint (juce::Graphics& g)
 {
-    g.fillAll (th::bgLane);
+    g.fillAll (th::bgSidebar);
     g.setColour (th::lineHairline);
-    g.drawVerticalLine (getWidth() - 1, 0.0f, (float) getHeight());
+    g.fillRect (getWidth() - 1, 0, 1, getHeight());
 
-    const auto& b = buttons[(size_t) current];
-    g.setColour (th::stateOverdub);
-    g.fillRect (0, b.getY() + 4, 3, b.getHeight() - 8);
+    dk::drawLogo (g, juce::Rectangle<float> ((float) kMonogramH, (float) kMonogramH)
+                         .withCentre ({ (float) (getWidth() - 1) * 0.5f, (float) (kTop0 + kMonogramH / 2) }));
 }

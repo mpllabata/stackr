@@ -4,43 +4,43 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 
+/** Pages of the app. The ORDER of this enum is only an id; the visual order of the sidebar is in Sidebar.cpp. */
 enum class Page { Play = 0, Groups, Songs, Tones, PedalSetup, Audio, Drums, Count };
 
 //==============================================================================
 /**
-    Sidebar -- left navigation: Play · Groups · Songs & Set Lists · Tones · Pedal Setup · Audio · Drums. Collapsible to a thin strip of initials so Play stays clean. Message thread only.
+    Sidebar -- design A left rail (76 px wide, #0F0C0A): "S" monogram, then 52 px rounded icon buttons
+    (Play, Songs, Tones, Drums, Groups, Pedal), a spacer, and Audio at the bottom. Active page = #241D16
+    fill + amber icon; hover = lighter icon + faint fill; disabled = dim icon. Tooltips name every page.
+    Message thread only.
 */
 class Sidebar final : public juce::Component
 {
 public:
-    static constexpr int expandedWidth  = 150;
-    static constexpr int collapsedWidth = 40;
+    static constexpr int width = 76;
 
     Sidebar();
+    ~Sidebar() override;
 
     void setCurrentPage (Page p);
     Page getCurrentPage() const noexcept { return current; }
-    void setCollapsed (bool shouldCollapse);
-    bool isCollapsed() const noexcept { return collapsed; }
-    int getDesiredWidth() const noexcept { return collapsed ? collapsedWidth : expandedWidth; }
+
+    /** Pages whose content does not exist yet can be greyed out (tooltip explains). */
+    void setPageEnabled (Page p, bool enabled);
+
+    int getDesiredWidth() const noexcept { return width; }
 
     std::function<void (Page)> onPageSelected;
-    std::function<void()> onCollapsedChanged;   ///< fired after the user toggles (owner re-lays out + persists)
 
     void resized() override;
     void paint (juce::Graphics& g) override;
 
 private:
-    void refreshLabels();
-
-    struct Entry { const char* full; const char* initial; bool enabled; };
-    static const std::array<Entry, (size_t) Page::Count>& entries();
-
-    std::array<juce::TextButton, (size_t) Page::Count> buttons;
-    juce::TextButton collapseButton;
+    class NavButton;
+    std::array<std::unique_ptr<NavButton>, (size_t) Page::Count> buttons;
     Page current = Page::Play;
-    bool collapsed = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Sidebar)
 };

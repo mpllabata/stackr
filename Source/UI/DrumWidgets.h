@@ -21,12 +21,14 @@ public:
         const auto b = getLocalBounds().toFloat().reduced (0.5f);
         const bool on = getToggleState();
         const bool dis = ! isEnabled();
-        g.setColour (on ? accent : (highlighted || down ? th::bgLaneElevated : th::bgLane));
-        g.fillRoundedRectangle (b, 8.0f);
-        g.setColour (on ? accent : th::lineStrong);
-        g.drawRoundedRectangle (b, 8.0f, 1.0f);
-        g.setColour (dis ? th::fgDisabled : (on ? th::bgApp : th::drumHat));
-        g.setFont (th::labelFont (13.0f, true));
+        // design A pill (see deck/Widgets.h PillButton): radius 10, #241D16 idle, amber when on, Barlow 700
+        const float radius = getHeight() >= 34 ? 10.0f : 8.0f;
+        g.setColour (on ? accent : (highlighted || down ? th::bgLaneElevated.brighter (0.12f) : th::bgLaneElevated));
+        g.fillRoundedRectangle (b, radius);
+        g.setColour (on ? accent : (highlighted ? th::lineBorder.brighter (0.3f) : th::lineBorder));
+        g.drawRoundedRectangle (b, radius, 1.0f);
+        g.setColour (dis ? th::fgDisabled : (on ? th::bgApp : th::fgSoft));
+        g.setFont (miggy::deck::Fonts::make (miggy::deck::Face::Barlow, 14.0f, 700));
         g.drawText (getButtonText(), getLocalBounds().reduced (6, 0), juce::Justification::centred, true);
     }
 

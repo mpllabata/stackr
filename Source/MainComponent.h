@@ -12,10 +12,10 @@
 #include "UI/InputMeterComponent.h"
 #include "UI/LatencyDisplay.h"
 #include "UI/GlitchIndicator.h"
-#include "UI/TrackRowComponent.h"
+#include "UI/deck/PlayView.h"
+#include "UI/deck/TrackLane.h"
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
-#include "UI/GroupHeader.h"
 #include "UI/GroupsPage.h"
 #include "UI/TempoStrip.h"
 #include "Audio/TempoGrid.h"
@@ -118,21 +118,9 @@ private:
     void stepGroups (int direction);
     int  defaultCurrentGroup() const;
     void moveTrackToGroup (int trackIndex, int group);          ///< group == MAX_GROUPS: a new group
-    void showTrackMenu (int trackIndex);
-    void showGroupMenu (int group);
     void renameGroup (int group);
     void openGroupsPage (int group);
-    void onTrackDragGesture (int trackIndex, TrackRowComponent::GroupGrip::Phase phase, juce::Point<int> screenPos);
     void onGroupChangedLive();
-    struct LaneLayout
-    {
-        std::array<juce::Rectangle<int>, NUM_TRACKS> row;
-        std::array<juce::Rectangle<int>, groups::MAX_GROUPS> header, block;
-        std::array<bool, groups::MAX_GROUPS> headerShown {};
-        juce::Rectangle<int> newZone;
-    };
-    LaneLayout computeLaneLayout (juce::Rectangle<int> area) const;
-    void layoutLanes (bool animate);
     void showNotice (const juce::String& text, double durationMs = 2500.0);
 
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
@@ -204,6 +192,25 @@ private:
     void notice (const juce::String& text) override { showNotice (text, 4000.0); }
 
     //==========================================================================
+    // Design A "deck" UI wiring (Source/MainComponentDeck.cpp; spec docs/superpowers/specs/2026-10-24-ui-deck-design.md)
+    void setupDeck();
+    void refreshDeckBlocks();
+    void updateDeckChrome();
+    void sampleDeckTransport();
+    void layoutPlayOverlays();
+    void showTrackMenu (int trackIndex, juce::Point<int> screenPos);
+    void showGroupMenu (int group, juce::Point<int> screenPos);
+    void renameTrack (int trackIndex);
+    void loadTrackNames();
+    void saveTrackNames();
+    juce::String pedalHintText() const;
+    bool initialFocusDone = false;       ///< keyboard focus is taken once the window is up (shortcuts work without a first click)
+    bool deckDemo = false;               ///< STACKR_DEMO=1|2: synthetic loops for screenshots (audio only; default off)
+    std::array<juce::String, NUM_TRACKS> trackNames;
+    std::uint64_t deckSignature = 0;
+    juce::TooltipWindow tooltipWindow { this, 450 };
+
+    //==========================================================================
     // Custom look-and-feel ("Tape Deck" design system)
     MiggyLookAndFeel lookAndFeel;
 
@@ -257,25 +264,14 @@ private:
 
     /** Four track rows (one per track). Heap-allocated because TrackRowComponent
         constructor takes trackIndex. */
-    std::unique_ptr<TrackRowComponent> trackRows[NUM_TRACKS];
+    std::unique_ptr<miggy::deck::TrackLane> trackRows[NUM_TRACKS];
 
     /** Group config (message-thread copy; the audio thread gets it via AudioEngine::getGroups()). */
     groups::GroupsConfig groupsConfig;
-    std::unique_ptr<GroupHeader> groupHeaders[groups::MAX_GROUPS];
-    GroupDropZone groupDropZone;
     std::unique_ptr<GroupsPage> groupsPage;
-    juce::Rectangle<int> lanesRect;                  ///< Play-screen lane area (playContainer coordinates)
     int lastGroupSerial = 0;
     bool lastPressWasQueueOnly = false;              ///< the last track press only queued a group change (double-tap target)
     std::array<bool, NUM_TRACKS> lastTapQueuedGroup {};
-    struct DragState
-    {
-        bool active = false;
-        int track = -1;
-        int grabDy = 0;
-        int hover = -1;                              ///< group under the cursor, MAX_GROUPS = the new-group zone, -1 none
-        bool canCreateGroup = false;
-    } drag;
 
     /** Tempo strip + message-thread tempo state (settings key "tempoState"). */
     TempoStrip tempoStrip;
@@ -333,7 +329,7 @@ private:
 
     // Navigation + pages (M7). The Play view lives in playContainer so a page switch is one setVisible.
     Sidebar sidebar;
-    juce::Component playContainer;
+    miggy::deck::PlayView playContainer;
     Page currentPage = Page::Play;
     juce::Label statusLabel;
     juce::String lastStatusText;

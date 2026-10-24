@@ -21,6 +21,22 @@ juce_add_gui_app(MiggyLoops
     NEEDS_MIDI_OUTPUT           FALSE
 )
 
+# Bundled typefaces (Barlow, Barlow Condensed, JetBrains Mono -- SIL OFL, licences in Assets/Fonts)
+juce_add_binary_data(StackrFonts
+    HEADER_NAME StackrFontData.h
+    NAMESPACE   StackrFontData
+    SOURCES
+        Assets/Fonts/Barlow-Regular.ttf
+        Assets/Fonts/Barlow-Medium.ttf
+        Assets/Fonts/Barlow-SemiBold.ttf
+        Assets/Fonts/Barlow-Bold.ttf
+        Assets/Fonts/BarlowCondensed-Medium.ttf
+        Assets/Fonts/BarlowCondensed-SemiBold.ttf
+        Assets/Fonts/BarlowCondensed-Bold.ttf
+        Assets/Fonts/JetBrainsMono-Medium.ttf
+        Assets/Fonts/JetBrainsMono-Bold.ttf
+)
+
 target_compile_definitions(MiggyLoops PRIVATE
     STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums"
     JUCE_PLUGINHOST_VST3=1
@@ -80,6 +96,13 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/TonesPage.cpp
     Source/UI/PedalSetupPage.cpp
     Source/UI/AudioPage.cpp
+    Source/UI/deck/Fonts.cpp
+    Source/UI/deck/Icons.cpp
+    Source/UI/deck/TrackLane.cpp
+    Source/UI/deck/GroupBlock.cpp
+    Source/UI/deck/DeckChrome.cpp
+    Source/UI/deck/PlayView.cpp
+    Source/MainComponentDeck.cpp
     Source/UI/DrumsPage.cpp
 )
 
@@ -95,6 +118,7 @@ endforeach()
 source_group("Drum Assets" FILES ${STACKR_DRUM_ASSETS})
 
 target_link_libraries(MiggyLoops PRIVATE
+    StackrFonts
     juce::juce_animation
     juce::juce_audio_basics
     juce::juce_audio_devices
@@ -146,6 +170,12 @@ target_compile_options(GroupsTests PRIVATE -UNDEBUG)
 target_include_directories(GroupsTests PRIVATE Source/Audio)
 target_link_libraries(GroupsTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME GroupsTests COMMAND GroupsTests)
+
+add_executable(DeckMotionTests Tests/DeckMotionTests.cpp)
+target_compile_options(DeckMotionTests PRIVATE -UNDEBUG)
+target_compile_features(DeckMotionTests PRIVATE cxx_std_17)
+target_include_directories(DeckMotionTests PRIVATE Source/UI/deck)
+add_test(NAME DeckMotionTests COMMAND DeckMotionTests)
 
 add_executable(RcSyncTests Tests/RcSyncTests.cpp)
 target_compile_options(RcSyncTests PRIVATE -UNDEBUG)
@@ -470,6 +500,8 @@ add_executable(DrumsPageSnapshot
     tools/drums/DrumsPageSnapshot.cpp
     Source/UI/DrumsPage.cpp
     Source/UI/MiggyLookAndFeel.cpp
+    Source/UI/deck/Fonts.cpp
+    Source/UI/deck/Icons.cpp
     Source/Drums/DrumController.cpp
     Source/Drums/DrumLibrary.cpp
     Source/Drums/DrumSettings.cpp
@@ -496,6 +528,7 @@ target_compile_definitions(DrumsPageSnapshot PRIVATE
 )
 target_include_directories(DrumsPageSnapshot PRIVATE Source Source/Audio)
 target_link_libraries(DrumsPageSnapshot PRIVATE
+    StackrFonts
     juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_audio_processors
     juce::juce_audio_utils juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_graphics
     juce::juce_gui_basics juce::juce_gui_extra juce::juce_animation

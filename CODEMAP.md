@@ -227,16 +227,22 @@ MIDI pedal control design: `docs/superpowers/specs/2026-09-10-midi-pedal-control
 
 ### UI layer — `Source/UI/` (all message-thread)
 
-As of the "Tape Deck" UI redesign, `Theme.h` is the single colour/type/spacing source for every
-component this redesign touched (no hard-coded `juce::Colour` literals in those files) — with one
-known exception, `InputMeterComponent` (see its row below), which this plan never converted.
-`MiggyLookAndFeel` is the one
-`LookAndFeel_V4` subclass set on `MainComponent` (owns rotary/linear-slider fill and flat-button
-chrome), and top-level/per-row layout is fluid `FlexBox`, not hand-coded pixel math. Two motions
-are driven by `juce_animation` (`juce::Animator` + `juce::VBlankAnimatorUpdater`, since an
-`Animator` built via `ValueAnimatorBuilder` does nothing until something calls `update()` each
-frame): `ReelPlayhead`'s state-colour crossfade and `TrackRowComponent`'s lane-select highlight
-glide.
+**Design A "deck" UI (M13, `docs/superpowers/specs/2026-10-24-ui-deck-design.md`).** `Theme.h` holds the tokens and returns the bundled
+fonts (Barlow, Barlow Condensed, JetBrains Mono; `Assets/Fonts`, embedded as target `StackrFonts`, registered by `deck/Fonts.cpp`).
+The Play screen is `deck::PlayView` (`playContainer`): header + `GroupsView` (one `GroupBlock` per used group, each holding the real
+`TrackLane`s) + footer + tone/tempo drawers. **All motion is driven by one `juce::VBlankAttachment` in `PlayView`** (timestamp =
+`FrameClock::now()`); `TrackLane::frame()` reads `TrackState` atomics (no audio-thread change), smooths the position with
+`PositionInterpolator` and repaints only dirty rectangles. `MainComponent`'s 60 Hz timer is logic only and never repaints. `MainComponent`
+wiring for the deck is in `Source/MainComponentDeck.cpp` (`setupDeck`, `refreshDeckBlocks`, `updateDeckChrome`, track/group menus, rename,
+`STACKR_DEMO`). Foreign widgets (tempo strip, tone strip, meter, knobs, latency, glitch LED, FILE, drum indicator) stay owned by
+`MainComponent` and are placed by `PlayView::Slots`. Keyboard focus: deck widgets never take it; lanes call `grabKeyboardFocus()`.
+`TrackRowComponent`, `LoopTrackComponent`, `ReelPlayhead`, `GroupHeader`, `SectionHeader` are legacy (no longer instantiated).
+
+| File | Role | Notes |
+|------|------|-------|
+| `deck/Fonts.*`, `Icons.*`, `Logo.h`, `Widgets.h`, `PillRow.h`, `Motion.h`, `Perf.h` | Typefaces, sidebar/footer icon paths, logo, shared pill/round/chip widgets + card/section-label/page-header helpers, `AnimatedValue` / `PositionInterpolator` / `FrameClock` (pure, tested), opt-in frame-cost probe (`STACKR_PERF=1`). | `Motion.h` has no JUCE dependency. |
+| `deck/TrackLane.*`, `GroupBlock.*` (+`GroupsView`), `DeckChrome.*`, `PlayView.*` | The Play screen components (see above). | Lane waveform = `AudioThumbnail` layers -> min/max bars. |
+| `GroupsPage.*` | Groups page, mockup layout, M12 logic. | Edits call `onChanged(config)`. |
 
 | File | Role | Notes |
 |------|------|-------|
