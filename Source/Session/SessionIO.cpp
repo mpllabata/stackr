@@ -75,19 +75,22 @@ bool writeWav (const juce::File& file, const std::vector<float>& samples, double
     return writer->flush();   // destroying the writer (scope exit) closes the stream
 }
 
-bool readWav (const juce::File& file, std::vector<float>& out, double& sampleRate)
+bool readWav (const juce::File& file, std::vector<float>& out, double& sampleRate,
+              int64_t maxFrames, int64_t* fileFrames)
 {
     out.clear();
     juce::WavAudioFormat wav;
     auto stream = file.createInputStream();
     if (stream == nullptr) return false;
     std::unique_ptr<juce::AudioFormatReader> reader (wav.createReaderFor (stream.release(), true));
-    if (reader == nullptr || reader->numChannels < 1 || reader->lengthInSamples <= 0
-        || reader->lengthInSamples > (juce::int64) INT32_MAX)
+    if (reader == nullptr || reader->numChannels < 1 || reader->lengthInSamples <= 0)
         return false;
 
     sampleRate = reader->sampleRate;
-    const auto total = (int64_t) reader->lengthInSamples;
+    const auto real = (int64_t) reader->lengthInSamples;
+    if (fileFrames != nullptr) *fileFrames = real;
+    const auto total = std::min<int64_t> ({ real, maxFrames, (int64_t) INT32_MAX });
+    if (total <= 0) return false;
     out.assign ((size_t) total, 0.0f);
 
     juce::AudioBuffer<float> tmp ((int) reader->numChannels, 1 << 16);
@@ -117,8 +120,21 @@ bool looksLikeBundle (const juce::File& folder)
 }
 
 //==============================================================================
+bool recoverInterruptedSave (const juce::File& dest)
+{
+    const auto old = dest.getSiblingFile (dest.getFileName() + ".replaced");
+    return ! dest.exists() && old.isDirectory() && old.moveFileTo (dest);
+}
+
 juce::Result saveBundle (const juce::File& dest, SessionModel model, const AudioSet& audio)
 {
+    recoverInterruptedSave (dest);   // the .replaced folder may be the only copy of the previous save
+
+    if (dest.exists() && ! looksLikeBundle (dest)
+        && ! (dest.isDirectory() && dest.getNumberOfChildFiles (juce::File::findFilesAndDirectories) == 0))
+        return juce::Result::fail ("\"" + dest.getFileName() + "\" already exists and is not a Stackr session. "
+                                   "Choose another name so nothing is overwritten.");
+
     const auto tmp = dest.getSiblingFile (dest.getFileName() + ".saving");
     const auto old = dest.getSiblingFile (dest.getFileName() + ".replaced");
 
@@ -211,7 +227,13 @@ LoadResult loadBundle (const juce::File& src, double targetRate, int64_t maxLoop
 
     const double srcRate = parsed.model.sampleRate;
     const bool needResample = std::abs (srcRate - targetRate) >= 0.5;
-    const int64_t srcMaster = parsed.model.masterLoopLength;
+    constexpr int64_t kSane = (int64_t) INT32_MAX;     // nothing in a session can exceed an int-sized buffer
+    int64_t srcMaster = parsed.model.masterLoopLength;
+    if (srcMaster > kSane)
+    {
+        r.notices.add ("Master loop length is not plausible and was ignored.");
+        srcMaster = 0;
+    }
     const int64_t newMaster = needResample ? convertLength (srcMaster, srcRate, targetRate) : srcMaster;
 
     for (int i = 0; i < NUM_TRACKS; ++i)
@@ -231,57 +253,59 @@ LoadResult loadBundle (const juce::File& src, double targetRate, int64_t maxLoop
             continue;
         }
 
+        // Decide the final size BEFORE allocating anything: a hostile/corrupt length must never
+        // reach vector::resize.
         const int64_t declared = t.length;
+        int64_t newLen = 0;
+        if (declared > 0 && declared <= kSane)
+        {
+            newLen = needResample ? ((srcMaster > 0 && declared % srcMaster == 0)
+                                         ? newMaster * (declared / srcMaster)
+                                         : convertLength (declared, srcRate, targetRate))
+                                  : declared;
+        }
+        if (newLen <= 0 || newLen > maxLoopSamples || newLen > kSane)
+        {
+            r.notices.add (label + ": loop length is " + (declared > kSane ? juce::String ("not plausible")
+                           : "longer than this build can hold (" + juce::String (newLen / std::max (1.0, targetRate), 1) + " s)")
+                           + " - track left empty.");
+            emptyTrack();
+            continue;
+        }
+
         double wavRate = srcRate;
         std::vector<float> loop;
-        const auto wavFile = src.getChildFile (t.audioFile);
-
-        if (! readWav (wavFile, loop, wavRate))
+        int64_t fileFrames = 0;
+        if (! readWav (src.getChildFile (t.audioFile), loop, wavRate, declared, &fileFrames))
         {
             r.notices.add (label + ": audio file " + t.audioFile + " is missing or damaged - track left empty.");
             emptyTrack();
             continue;
         }
-        if ((int64_t) loop.size() != declared)
+        if (fileFrames != declared)
         {
             r.notices.add (label + ": audio length differs from session.json ("
-                           + juce::String ((juce::int64) loop.size()) + " vs " + juce::String ((juce::int64) declared)
-                           + " samples)" + ((int64_t) loop.size() < declared ? ", padded with silence." : ", truncated."));
-            loop.resize ((size_t) declared, 0.0f);
+                           + juce::String ((juce::int64) fileFrames) + " vs " + juce::String ((juce::int64) declared)
+                           + " samples)" + (fileFrames < declared ? ", padded with silence." : ", truncated."));
+            loop.resize ((size_t) declared, 0.0f);     // declared <= newLen-bounded above
         }
 
         std::vector<float> undo;
         if (t.hasUndo)
         {
             double ur = srcRate;
-            if (! readWav (src.getChildFile (t.undoFile), undo, ur) || (int64_t) undo.size() != declared)
+            int64_t uf = 0;
+            if (! readWav (src.getChildFile (t.undoFile), undo, ur, declared, &uf) || uf != declared)
             {
                 r.notices.add (label + ": undo layer unavailable - loaded without undo.");
                 undo.clear();
             }
         }
 
-        int64_t newLen = declared;
         int64_t newOrigin = t.phaseOrigin;
         if (needResample)
         {
-            // Keep exact multiples of the master so quantised/RC-synced relationships survive.
-            newLen = (srcMaster > 0 && declared % srcMaster == 0)
-                         ? newMaster * (declared / srcMaster)
-                         : convertLength (declared, srcRate, targetRate);
-            newOrigin = newLen > 0 ? convertLength (t.phaseOrigin, srcRate, targetRate) % newLen : 0;
-        }
-
-        if (newLen <= 0 || newLen > maxLoopSamples)
-        {
-            r.notices.add (label + ": loop (" + juce::String (newLen / std::max (1.0, targetRate), 1)
-                           + " s) is longer than this build can hold - track left empty.");
-            emptyTrack();
-            continue;
-        }
-
-        if (needResample)
-        {
+            newOrigin = convertLength (t.phaseOrigin, srcRate, targetRate) % newLen;
             loop = resampleLoop (loop, newLen);
             if (! undo.empty()) undo = resampleLoop (undo, newLen);
         }
@@ -294,21 +318,38 @@ LoadResult loadBundle (const juce::File& src, double targetRate, int64_t maxLoop
         a.undo = std::move (undo);
     }
 
-    // Master: only meaningful if some track survived; its defining track must have content.
-    r.model.masterLoopLength = newMaster;
-    int firstWithAudio = -1;
+    // Master: it must be a bar that the surviving loops are whole multiples of, and the master track
+    // must be one of them. Otherwise recompute it from the survivors and say so.
+    std::vector<int> alive;
     for (int i = 0; i < NUM_TRACKS; ++i)
-        if (! r.audio[(size_t) i].loop.empty()) { firstWithAudio = i; break; }
+        if (! r.audio[(size_t) i].loop.empty()) alive.push_back (i);
 
-    if (firstWithAudio < 0)
-        r.model.masterLoopLength = 0;
-    else if (r.audio[(size_t) r.model.masterTrack].loop.empty())
-        r.model.masterTrack = firstWithAudio;
+    const auto len = [&] (int i) { return r.model.tracks[(size_t) i].length; };
+    bool masterValid = ! alive.empty() && newMaster > 0 && r.model.masterTrack >= 0
+                       && ! r.audio[(size_t) r.model.masterTrack].loop.empty()
+                       && len (r.model.masterTrack) == newMaster;
+    for (int i : alive)
+        masterValid = masterValid && newMaster > 0 && len (i) % newMaster == 0;
 
-    if (r.model.masterLoopLength <= 0 && firstWithAudio >= 0)
+    if (alive.empty())
     {
-        r.model.masterLoopLength = r.model.tracks[(size_t) firstWithAudio].length;   // never leave loops without a master
-        r.model.masterTrack = firstWithAudio;
+        r.model.masterLoopLength = 0;
+    }
+    else if (masterValid)
+    {
+        r.model.masterLoopLength = newMaster;
+    }
+    else
+    {
+        int best = alive.front();
+        for (int i : alive) if (len (i) < len (best)) best = i;
+        r.model.masterTrack = best;
+        r.model.masterLoopLength = len (best);
+        bool multiples = true;
+        for (int i : alive) multiples = multiples && len (i) % len (best) == 0;
+        r.notices.add (multiples ? "The master loop was unavailable; the shortest remaining loop is now the master."
+                                 : "Loop lengths no longer fit one master bar (a track failed to load); the shortest loop is now the master, "
+                                   "other loops may not line up.");
     }
 
     r.model.sampleRate = targetRate;

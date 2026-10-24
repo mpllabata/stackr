@@ -25,6 +25,7 @@ using AudioSet = std::array<TrackAudio, NUM_TRACKS>;
 /** Writes the whole bundle atomically: files go to "<dest>.saving", then replace dest
     (the previous bundle is parked as "<dest>.replaced" until the swap succeeds and is restored
     if it fails). `model` file names are normalised from `audio`. */
+/** Refuses (and touches nothing) if `dest` exists and is neither a session bundle nor an empty folder. */
 juce::Result saveBundle (const juce::File& dest, SessionModel model, const AudioSet& audio);
 
 struct LoadResult
@@ -54,7 +55,14 @@ int64_t convertLength (int64_t length, double sourceRate, double targetRate);
 
 /** Writes/reads one mono 32-bit float WAV. */
 bool writeWav (const juce::File& file, const std::vector<float>& samples, double sampleRate);
-bool readWav (const juce::File& file, std::vector<float>& out, double& sampleRate);
+/** Reads at most `maxFrames` frames (never allocates more than that); `fileFrames` (optional) receives the
+    real length of the file so callers can tell a longer file from an exact one. */
+bool readWav (const juce::File& file, std::vector<float>& out, double& sampleRate,
+              int64_t maxFrames = INT32_MAX, int64_t* fileFrames = nullptr);
+
+/** If a save was interrupted between "dest -> .replaced" and "tmp -> dest" (dest missing, .replaced present),
+    moves the previous bundle back. Returns true if it restored something. */
+bool recoverInterruptedSave (const juce::File& dest);
 
 /** Appends ".stackr" if the file name has no such extension. */
 juce::File withBundleExtension (const juce::File& f);

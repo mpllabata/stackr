@@ -575,6 +575,10 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             setActiveTrack ((activeTrack + NUM_TRACKS - 1) % NUM_TRACKS);
             break;
 
+        case PedalActionId::NextTone:  toneStrip->nextTone();  break;
+        case PedalActionId::PrevTone:  toneStrip->prevTone();  break;
+        case PedalActionId::FirstTone: toneStrip->firstTone(); break;
+
         case PedalActionId::SwitchSection:
             switchToSection (action.track);
             break;
@@ -584,8 +588,6 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             break;
 
         // Reserved for later modules: defined in the layout format, no-ops for now.
-        case PedalActionId::NextTone:
-        case PedalActionId::PrevTone:
         case PedalActionId::NextSong:
         case PedalActionId::PrevSong:
         case PedalActionId::DrumsStartStop:
@@ -1095,7 +1097,8 @@ void MainComponent::setupSessions()
     };
     host.notice = [this] (const juce::String& s) { showNotice (s); };
     host.stateChanged = [this] { updateWindowTitle(); };
-    // host.getToneId / applyToneId: wired by the tones module (opaque id stored in the session).
+    host.getToneId = [this] { return toneStrip->getActiveToneId(); };
+    host.applyToneId = [this] (const juce::String& id) { return toneStrip->switchToToneId (id); };
 
     sessionController = std::make_unique<SessionController> (audioEngine, std::move (host));
 

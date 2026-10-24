@@ -353,6 +353,8 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         rtClock += numSamples;
     else
         rtClock = 0;
+    masterSamplesToBoundary.store (masterLen > 0 && rtClock > 0 ? rcsync::samplesToNextBoundary (rtClock, masterLen) : -1,
+                                   std::memory_order_relaxed);
 
     handleLatencyMeasurement (input, outputChannelData, numOutputChannels, numSamples);
 

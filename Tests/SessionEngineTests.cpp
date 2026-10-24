@@ -2,8 +2,11 @@
 #include "SessionIO.h"
 
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <atomic>
+#include <thread>
 #include <vector>
 
 namespace
@@ -98,6 +101,72 @@ int main()
     Rig d;
     assert (d.e.installLoop (baseLoop.data(), 800, nullptr, 0));
     assert (! d.ts.undoAvailable.load() && d.ts.layerCount.load() == 1);
+
+    //---- Armed track at save: no content, snapshot is empty and saving is allowed
+    {
+        Rig armed;
+        armed.e.armRecordingAtBoundary();
+        assert (armed.e.getState() == LoopState::Armed);
+        LoopEngine::SaveSnapshot s;
+        assert (armed.e.captureForSave (s) && s.loop.empty());
+    }
+
+    //---- phaseOrigin survives install and is honoured on resume with an active timeline
+    {
+        Rig p;
+        std::vector<float> ramp (800);
+        for (size_t i = 0; i < ramp.size(); ++i) ramp[i] = (float) i / 1000.0f;
+        assert (p.e.installLoop (ramp.data(), 800, nullptr, 300));
+        p.e.resume();
+        MasterTimeline tl;
+        tl.masterLength = 800; tl.clock = 1000; tl.running = true;
+        std::vector<float> one (1, 0.0f), o (1, 0.0f), o2 (1, 0.0f);
+        float* outs[2] = { o.data(), o2.data() };
+        p.e.processBlock (one.data(), outs, 2, 1, 1.0f, 1.0f, 0.0f, tl);
+        // clock 1000, origin 300, length 800 -> loop index 700
+        assert (std::abs (o[0] - ramp[700]) < 1e-5f);
+        LoopEngine::SaveSnapshot s;
+        p.e.captureForSave (s);
+        assert (s.phaseOrigin == 300);
+    }
+
+    //---- Capturing while the audio thread runs processBlock: output never drops out
+    {
+        Rig live;
+        std::vector<float> in (64, 0.5f), o;
+        live.e.startRecording();
+        for (int i = 0; i < 40; ++i) live.process (in, o);              // 2560 samples
+        live.e.stopRecordingAndPlay();
+        std::vector<float> quiet (64, 0.0f);
+        live.process (quiet, o);
+
+        std::atomic<bool> stop { false };
+        std::atomic<int> dropouts { 0 }, blocks { 0 };
+        std::thread audio ([&]
+        {
+            std::vector<float> l (64), r (64), inp (64, 0.0f);
+            while (! stop.load())
+            {
+                std::fill (l.begin(), l.end(), 0.0f);
+                std::fill (r.begin(), r.end(), 0.0f);
+                float* outs[2] = { l.data(), r.data() };
+                live.e.processBlock (inp.data(), outs, 2, 64, 1.0f, 1.0f, 0.0f);
+                float peak = 0; for (float v : l) peak = std::max (peak, std::abs (v));
+                if (peak < 0.01f) ++dropouts;
+                ++blocks;
+            }
+        });
+        for (int i = 0; i < 300; ++i)
+        {
+            LoopEngine::SaveSnapshot s;
+            assert (live.e.captureForSave (s) && s.loop.size() == 2560);
+            std::this_thread::sleep_for (std::chrono::microseconds (200));
+        }
+        stop = true;
+        audio.join();
+        assert (blocks.load() > 100);
+        assert (dropouts.load() == 0);
+    }
 
     std::printf ("SessionEngineTests: all passed\n");
     return 0;

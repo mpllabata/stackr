@@ -15,7 +15,7 @@ SessionModel sampleModel()
     SessionModel m;
     m.sampleRate = 48000.0;
     m.masterLoopLength = 1000;
-    m.masterTrack = 1;
+    m.masterTrack = 3;
     m.toneId = "tone-42";
     m.appVersion = "0.1.0";
     m.savedAt = "2026-10-24T10:00:00Z";
@@ -57,7 +57,7 @@ int main()
         const auto m = sampleModel();
         const auto r = fromJson (toJson (m));
         assert (r.ok && r.notices.isEmpty());
-        assert (r.model.sampleRate == 48000.0 && r.model.masterLoopLength == 1000 && r.model.masterTrack == 1);
+        assert (r.model.sampleRate == 48000.0 && r.model.masterLoopLength == 1000 && r.model.masterTrack == 3);
         assert (r.model.toneId == "tone-42");
         assert (r.model.tracks[1].length == 2000 && r.model.tracks[1].multiplier == 2);
         assert (std::abs (r.model.tracks[1].volume - 0.5f) < 1e-6f && r.model.tracks[1].muted);
@@ -139,7 +139,7 @@ int main()
         assert (lr.ok && lr.notices.isEmpty() && ! lr.resampled);
         assert (bitEqual (lr.audio[1].loop, audio[1].loop) && bitEqual (lr.audio[1].undo, audio[1].undo));
         assert (bitEqual (lr.audio[3].loop, audio[3].loop) && lr.audio[0].loop.empty());
-        assert (lr.model.masterLoopLength == 1000 && lr.model.masterTrack == 1 && lr.model.toneId == "tone-42");
+        assert (lr.model.masterLoopLength == 1000 && lr.model.masterTrack == 3 && lr.model.toneId == "tone-42");
         assert (lr.model.tracks[1].phaseOrigin == 500 && lr.model.tracks[1].volume == 0.5f && lr.model.tracks[1].muted);
         assert (lr.model.tracks[3].soloed && lr.model.tracks[1].hasUndo && ! lr.model.tracks[3].hasUndo);
 
@@ -214,7 +214,7 @@ int main()
         assert (lr.ok);
         assert (lr.audio[0].loop.empty() && lr.audio[1].loop.empty());
         assert (lr.audio[2].loop.size() == 1000);                       // padded
-        assert (lr.notices.size() == 3);
+        assert (lr.notices.size() == 4);
         assert (lr.model.masterTrack == 2 && lr.model.masterLoopLength == 1000);   // master moved to a survivor
 
         // Everything gone -> loads as an empty session, no master
@@ -231,6 +231,94 @@ int main()
         dest.getChildFile ("session.json").replaceWithText (R"({"format":"stackr-session","version":99,"sampleRate":48000})");
         const auto tooNew = loadBundle (dest, 48000.0, 1000);
         assert (! tooNew.ok && tooNew.error.contains ("newer"));
+        dir.deleteRecursively();
+    }
+
+    //---- Corrupt / hostile lengths never allocate or crash
+    {
+        const auto dir = tempDir ("huge");
+        const auto dest = dir.getChildFile ("h.stackr");
+        AudioSet audio;
+        audio[0].loop = sine (1000, 2);
+        SessionModel m; m.sampleRate = 48000.0; m.masterLoopLength = 1000; m.masterTrack = 0;
+        m.tracks[0].length = 1000;
+        assert (saveBundle (dest, m, audio).wasOk());
+
+        for (const char* huge : { "2147483647", "9000000000000000", "4294967296" })
+        {
+            auto text = dest.getChildFile ("session.json").loadFileAsString();
+            auto j = juce::JSON::parse (text);
+            j["tracks"].getArray()->getReference (0).getDynamicObject()->setProperty ("length", juce::var (juce::String (huge).getLargeIntValue()));
+            j.getDynamicObject()->setProperty ("masterLoopLength", juce::var (juce::String (huge).getLargeIntValue()));
+            dest.getChildFile ("session.json").replaceWithText (juce::JSON::toString (j));
+            auto lr = loadBundle (dest, 48000.0, 48000 * 300);
+            assert (lr.ok && lr.audio[0].loop.empty() && lr.model.masterLoopLength == 0 && ! lr.notices.isEmpty());
+            lr = loadBundle (dest, 44100.0, 44100 * 300);          // resampling path too
+            assert (lr.ok && lr.audio[0].loop.empty());
+        }
+        // Declared small, WAV much longer: only the declared part is read (truncated notice)
+        AudioSet big; big[0].loop = sine (5000, 2);
+        SessionModel mb; mb.sampleRate = 48000.0; mb.masterLoopLength = 5000; mb.tracks[0].length = 5000;
+        assert (saveBundle (dest, mb, big).wasOk());
+        auto j = juce::JSON::parse (dest.getChildFile ("session.json").loadFileAsString());
+        j["tracks"].getArray()->getReference (0).getDynamicObject()->setProperty ("length", 100);
+        j.getDynamicObject()->setProperty ("masterLoopLength", 100);
+        dest.getChildFile ("session.json").replaceWithText (juce::JSON::toString (j));
+        auto lr = loadBundle (dest, 48000.0, 48000 * 300);
+        assert (lr.ok && lr.audio[0].loop.size() == 100 && lr.notices.size() == 1);
+        dir.deleteRecursively();
+    }
+
+    //---- saveBundle refuses a non-session destination; accepts an empty folder; recovers .replaced
+    {
+        const auto dir = tempDir ("guard");
+        AudioSet audio; audio[0].loop = sine (1000, 2);
+        SessionModel m; m.sampleRate = 48000.0; m.masterLoopLength = 1000; m.tracks[0].length = 1000;
+
+        const auto precious = dir.getChildFile ("Documents.stackr");
+        precious.createDirectory();
+        precious.getChildFile ("thesis.txt").replaceWithText ("keep me");
+        assert (saveBundle (precious, m, audio).failed());
+        assert (precious.getChildFile ("thesis.txt").existsAsFile() && ! looksLikeBundle (precious));
+        assert (! dir.getChildFile ("Documents.stackr.saving").exists() && ! dir.getChildFile ("Documents.stackr.replaced").exists());
+
+        const auto plainFile = dir.getChildFile ("file.stackr");
+        plainFile.replaceWithText ("x");
+        assert (saveBundle (plainFile, m, audio).failed() && plainFile.existsAsFile());
+
+        const auto emptyDir = dir.getChildFile ("empty.stackr");
+        emptyDir.createDirectory();
+        assert (saveBundle (emptyDir, m, audio).wasOk() && looksLikeBundle (emptyDir));
+
+        // Interrupted save: dest was moved to .replaced and the new one never arrived
+        const auto dest = dir.getChildFile ("crash.stackr");
+        assert (saveBundle (dest, m, audio).wasOk());
+        const auto old = dir.getChildFile ("crash.stackr.replaced");
+        assert (dest.moveFileTo (old) && ! dest.exists());
+        assert (recoverInterruptedSave (dest) && looksLikeBundle (dest) && ! old.exists());
+        assert (! recoverInterruptedSave (dest));
+        // ... and a normal save after an interrupted one keeps no stale folders and never loses data
+        assert (dest.moveFileTo (old));
+        AudioSet audio2; audio2[1].loop = sine (1000, 3);
+        SessionModel m2 = m; m2.tracks = {}; m2.tracks[1].length = 1000;
+        assert (saveBundle (dest, m2, audio2).wasOk());
+        assert (! old.exists() && dest.getChildFile ("track2.wav").existsAsFile());
+        dir.deleteRecursively();
+    }
+
+    //---- Master validation after a damaged master track
+    {
+        const auto dir = tempDir ("master");
+        const auto dest = dir.getChildFile ("m.stackr");
+        AudioSet audio;
+        audio[0].loop = sine (1000, 2); audio[1].loop = sine (3000, 3); audio[2].loop = sine (2000, 3);
+        SessionModel m; m.sampleRate = 48000.0; m.masterLoopLength = 1000; m.masterTrack = 0;
+        m.tracks[0].length = 1000; m.tracks[1].length = 3000; m.tracks[2].length = 2000;
+        assert (saveBundle (dest, m, audio).wasOk());
+        dest.getChildFile ("track1.wav").deleteFile();
+        auto lr = loadBundle (dest, 48000.0, 48000 * 300);
+        assert (lr.ok && lr.model.masterLoopLength == 2000 && lr.model.masterTrack == 2);   // shortest survivor
+        assert (lr.notices.size() == 2);                                                   // missing + "no longer fit"
         dir.deleteRecursively();
     }
 

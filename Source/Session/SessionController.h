@@ -43,7 +43,7 @@ public:
         std::function<void (const juce::String&)> notice;      ///< short transient status line
         std::function<void()> stateChanged;       ///< title / dirty marker may need a refresh
         std::function<juce::String()> getToneId;  ///< optional (tones module); may be empty/unset
-        std::function<void (const juce::String&)> applyToneId;  ///< optional
+        std::function<bool (const juce::String&)> applyToneId;  ///< optional; false = no such tone
     };
 
     SessionController (AudioEngine& engineToUse, Host hostToUse);
@@ -81,8 +81,10 @@ private:
     void saveThen (std::function<void (bool)> done);
     void chooseSaveFile (std::function<void (juce::File)> chosen);
     void saveTo (const juce::File& dest, std::function<void (bool)> done);
-    void loadFrom (const juce::File& src);
-    void finishLoad (session::LoadResult result, const juce::File& src, double targetRate);
+    void loadFrom (const juce::File& src, const juce::String& signatureAtStart);
+    void finishLoad (session::LoadResult result, const juce::File& src, double targetRate, const juce::String& signatureAtStart);
+    void applyLoad (session::LoadResult result, const juce::File& src);
+    void finishOperation();                  ///< busy off + run a queued quit
     void doNew();
     void say (const juce::String& s) const { if (host.notice) host.notice (s); }
     void remember (const juce::File& f);
@@ -97,6 +99,7 @@ private:
     juce::String loadedToneId;
     bool dirty = false;
     bool busy = false;
+    std::function<void()> pendingQuit;      ///< quit requested while a save/load was running
 
     std::unique_ptr<juce::FileChooser> chooser;
     juce::ThreadPool pool { 1 };

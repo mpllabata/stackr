@@ -66,3 +66,11 @@ WAVs hold exactly `length` samples at the session `sampleRate`. They are bit-exa
 
 Files are written to `<name>.stackr.saving`, then swapped in (`<name>.stackr.replaced` holds the previous bundle until the
 swap succeeded and is restored on failure). A crash mid-save leaves the previous bundle intact.
+
+## Hardening notes (review fixes)
+
+- Lengths are validated before any allocation (nothing above INT32_MAX samples, nothing above the loop buffer); WAV reads are capped at the declared length.
+- Saving refuses to touch a destination that exists and is neither a session bundle nor an empty folder.
+- If `<name>.stackr` is missing but `<name>.stackr.replaced` exists (crash mid-swap), the previous bundle is restored before the next save/reopen.
+- After loading, the master must be a bar that the surviving loops are whole multiples of (and the master track one of them); otherwise the shortest survivor becomes the master, with a notice.
+- `toneId` = the active tone id; on load the tone is selected through the tone system, or a notice is shown if it no longer exists. The tone is not part of "unsaved changes".

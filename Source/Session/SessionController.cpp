@@ -63,9 +63,7 @@ juce::String SessionController::computeSignature() const
           << juce::roundToInt (ts.volume.load (std::memory_order_relaxed) * 1000.0f) << ','
           << (int) ts.muted.load (std::memory_order_relaxed) << (int) ts.soloed.load (std::memory_order_relaxed) << ';';
     }
-    if (host.getToneId)
-        s << host.getToneId();
-    return s;
+    return s;   // the active tone is deliberately not part of 'unsaved changes' (pedal tone changes are performance, not edits)
 }
 
 void SessionController::refreshDirty()
@@ -165,9 +163,21 @@ void SessionController::chooseSaveFile (std::function<void (juce::File)> chosen)
                           [self, chosen] (const juce::FileChooser& fc)
                           {
                               if (self == nullptr) return;
-                              const auto f = fc.getResult();
-                              if (f != juce::File())
-                                  chosen (session::withBundleExtension (f));
+                              const auto typed = fc.getResult();
+                              if (typed == juce::File())
+                                  return;
+                              const auto f = session::withBundleExtension (typed);
+                              if (f != typed && f.exists())
+                              {
+                                  // The native panel only checked the name as typed; ".stackr" was appended afterwards.
+                                  juce::AlertWindow::showAsync (
+                                      juce::MessageBoxOptions::makeOptionsOkCancel (
+                                          juce::MessageBoxIconType::WarningIcon, "Replace existing session?",
+                                          "\"" + f.getFileName() + "\" already exists. Replace it?", "Replace", "Cancel"),
+                                      [self, f, chosen] (int result) { if (self != nullptr && result == 1) chosen (f); });
+                                  return;
+                              }
+                              chosen (f);
                           });
 }
 
@@ -246,11 +256,14 @@ void SessionController::saveTo (const juce::File& dest, std::function<void (bool
     juce::WeakReference<SessionController> self (this);
     pool.addJob ([self, dest, model, audio, sigAtSnapshot, done]
     {
-        const auto result = session::saveBundle (dest, *model, *audio);
+        juce::Result result = juce::Result::ok();
+        try { result = session::saveBundle (dest, *model, *audio); }
+        catch (const std::exception& e) { result = juce::Result::fail (juce::String ("Unexpected error while saving: ") + e.what()); }
+        catch (...) { result = juce::Result::fail ("Unexpected error while saving."); }
         juce::MessageManager::callAsync ([self, dest, result, sigAtSnapshot, done]
         {
             if (self == nullptr) return;
-            self->busy = false;
+            self->finishOperation();
             if (result.wasOk())
             {
                 self->currentFile = dest;
@@ -279,20 +292,21 @@ void SessionController::openSession()
     confirmDiscardThen ("opening another session", true, [self]
     {
         if (self == nullptr) return;
+        const auto sigAtConfirm = self->computeSignature();   // anything recorded after this asks again
         const auto start = self->currentFile != juce::File() ? self->currentFile.getParentDirectory() : defaultLocation();
         self->chooser = std::make_unique<juce::FileChooser> ("Open session (choose a .stackr folder)", start);
         self->chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
-                                    [self] (const juce::FileChooser& fc)
+                                    [self, sigAtConfirm] (const juce::FileChooser& fc)
                                     {
                                         if (self == nullptr) return;
                                         const auto f = fc.getResult();
                                         if (f != juce::File())
-                                            self->loadFrom (f);
+                                            self->loadFrom (f, sigAtConfirm);
                                     });
     });
 }
 
-void SessionController::loadFrom (const juce::File& src)
+void SessionController::loadFrom (const juce::File& src, const juce::String& sigAtStart)
 {
     if (busy) { say ("Busy - try again in a moment"); return; }
 
@@ -307,23 +321,37 @@ void SessionController::loadFrom (const juce::File& src)
     busy = true;
     say ("Loading " + nameForFile (src) + "...");
     juce::WeakReference<SessionController> self (this);
-    pool.addJob ([self, src, rate, capacity]
+    pool.addJob ([self, src, rate, capacity, sigAtStart]
     {
-        auto result = std::make_shared<session::LoadResult> (session::loadBundle (src, rate, capacity));
-        juce::MessageManager::callAsync ([self, src, rate, result]
+        auto result = std::make_shared<session::LoadResult>();
+        try { *result = session::loadBundle (src, rate, capacity); }
+        catch (const std::exception& e) { result->ok = false; result->error = juce::String ("Unexpected error while reading the session: ") + e.what(); }
+        catch (...) { result->ok = false; result->error = "Unexpected error while reading the session."; }
+        juce::MessageManager::callAsync ([self, src, rate, result, sigAtStart]
         {
             if (self == nullptr) return;
-            self->finishLoad (std::move (*result), src, rate);
+            self->finishLoad (std::move (*result), src, rate, sigAtStart);
         });
     });
 }
 
-void SessionController::finishLoad (session::LoadResult r, const juce::File& src, double targetRate)
+void SessionController::finishOperation()
 {
     busy = false;
+    if (pendingQuit)
+    {
+        auto q = std::move (pendingQuit);
+        pendingQuit = nullptr;
+        requestQuit (std::move (q));
+    }
+}
 
+void SessionController::finishLoad (session::LoadResult r, const juce::File& src, double targetRate,
+                                    const juce::String& sigAtStart)
+{
     if (! r.ok)
     {
+        finishOperation();
         say ("Open failed");
         juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "Could not open session", r.error);
         return;
@@ -332,9 +360,37 @@ void SessionController::finishLoad (session::LoadResult r, const juce::File& src
     const double rateNow = engine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
     if (std::abs (rateNow - targetRate) >= 0.5)
     {
+        finishOperation();
         say ("Audio device changed while loading - open the session again");
         return;
     }
+
+    // Loading replaces every track. If anything changed since the user confirmed (recorded during the
+    // dialog or the background read), ask again instead of silently wiping it.
+    if (computeSignature() != sigAtStart)
+    {
+        auto held = std::make_shared<session::LoadResult> (std::move (r));
+        juce::WeakReference<SessionController> self (this);
+        juce::AlertWindow::showAsync (
+            juce::MessageBoxOptions::makeOptionsOkCancel (
+                juce::MessageBoxIconType::WarningIcon, "Replace new changes?",
+                "You changed the loops while the session was loading. Opening it will discard those changes.",
+                "Open Anyway", "Cancel"),
+            [self, held, src] (int result)
+            {
+                if (self == nullptr) return;
+                if (result == 1) self->applyLoad (std::move (*held), src);
+                else { self->finishOperation(); self->say ("Open cancelled"); }
+            });
+        return;
+    }
+
+    applyLoad (std::move (r), src);
+}
+
+void SessionController::applyLoad (session::LoadResult r, const juce::File& src)
+{
+    finishOperation();
 
     // Replace whatever is running. Engines are Empty after clearAll, which installLoop requires.
     if (host.clearAll) host.clearAll();
@@ -364,8 +420,8 @@ void SessionController::finishLoad (session::LoadResult r, const juce::File& src
 
     if (host.applyLoaded) host.applyLoaded (r.model, installed);
     loadedToneId = r.model.toneId;
-    if (host.applyToneId && r.model.toneId.isNotEmpty())
-        host.applyToneId (r.model.toneId);
+    if (host.applyToneId && r.model.toneId.isNotEmpty() && ! host.applyToneId (r.model.toneId))
+        r.notices.add ("The tone saved with this session (" + r.model.toneId + ") no longer exists; the current tone was kept.");
 
     currentFile = src;
     remember (src);
@@ -393,7 +449,8 @@ void SessionController::requestQuit (std::function<void()> quitNow)
 {
     if (busy)
     {
-        say ("Finishing the save - quit again in a moment");
+        pendingQuit = std::move (quitNow);   // runs (after the dirty check) when the save/load finishes
+        say ("Finishing the current save/load, then quitting...");
         return;
     }
     confirmDiscardThen ("quitting", false, std::move (quitNow));
@@ -415,13 +472,23 @@ void SessionController::offerReopenLast()
     if (settings == nullptr || ! settings->containsKey (kLastSessionKey))
         return;
     const juce::File f (settings->getValue (kLastSessionKey));
+    session::recoverInterruptedSave (f);
     if (! session::looksLikeBundle (f))
         return;
 
+    refreshDirty();
+    if (dirty || busy)
+        return;    // never offer to replace work that already exists
+    const auto sigAtOffer = computeSignature();
     juce::WeakReference<SessionController> self (this);
     juce::AlertWindow::showAsync (
         juce::MessageBoxOptions::makeOptionsOkCancel (
             juce::MessageBoxIconType::QuestionIcon, "Reopen last session?",
             "Open \"" + nameForFile (f) + "\"? Loops come up stopped.", "Open", "Not now"),
-        [self, f] (int result) { if (self != nullptr && result == 1) self->loadFrom (f); });
+        [self, f, sigAtOffer] (int result)
+        {
+            if (self == nullptr || result != 1) return;
+            // Anything recorded while the prompt was open: loadFrom/finishLoad re-checks and asks.
+            self->loadFrom (f, sigAtOffer);
+        });
 }
