@@ -60,7 +60,7 @@ public:
             press-down (act-on-press). DoubleTap arrives INSTEAD of a second Tap,
             after the first Tap already took effect -- the listener must
             revert/adapt that effect (see PedalDoubleTapPlan). */
-        virtual void onPedalAction (const PedalActionRef& action, PedalGesture gesture) = 0;
+        virtual void onPedalAction (const PedalActionRef& action, PedalGesture gesture, int buttonIndex) = 0;
     };
 
     /**

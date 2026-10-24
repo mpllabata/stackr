@@ -82,11 +82,11 @@ private:
 
     //==========================================================================
     // MidiPedalController::Listener
-    void onPedalAction (const PedalActionRef& action, PedalGesture gesture) override;
+    void onPedalAction (const PedalActionRef& action, PedalGesture gesture, int buttonIndex) override;
 
     // Pedal action implementations (message thread)
-    void pedalTrackCycle (int trackIndex);
-    void pedalTrackStop (int trackIndex, PedalGesture gesture);
+    void pedalTrackCycle (int trackIndex, int buttonIndex);
+    void pedalTrackStop (int trackIndex, PedalGesture gesture, int buttonIndex);
     void pedalStopAll();
     void pedalResumeAll();
     void applyPedalLayout (const PedalLayout& layout);
@@ -192,9 +192,11 @@ private:
     // State of each track BEFORE its last pedal Tap (act-on-press): lets a
     // following DoubleTap revert that tap. See PedalDoubleTapPlan.
     std::array<LoopState, NUM_TRACKS> stateBeforeLastPedalTap {};
-    // True while the track's most recent pedal action was a TrackCycle tap, i.e. a
-    // DoubleTap-mapped TrackStop should revert that tap (otherwise it is a plain stop).
-    std::array<bool, NUM_TRACKS> lastPedalActionWasCycle {};
+    // The track's most recent pedal TrackCycle tap: a DoubleTap-mapped TrackStop reverts it.
+    // Only valid for the same button, within the double-tap window (so a stale flag from a
+    // long-ago tap, or one followed by mouse/keyboard use, can never trigger a revert).
+    struct LastCycle { int button = -1; double timeMs = 0.0; };
+    std::array<LastCycle, NUM_TRACKS> lastPedalCycle {};
 
     //==========================================================================
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)

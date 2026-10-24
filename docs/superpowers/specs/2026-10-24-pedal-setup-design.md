@@ -39,7 +39,8 @@ away from the gesture path, so it can never fire looper actions.
 - Raising the button count adds unbound buttons that do nothing until learned.
 - A DoubleTap mapped to "nothing" falls back to the Tap action so a quick second press is not swallowed.
 - Lone-message CC with no second press = SinglePerPress (dispatches the same as latching).
-- A momentary button held >3 s during learn may be mis-detected as latching; re-learn fixes it.
+- A lone CC after 3 s asks for extra presses: a late release (0) needs one more press; a release after it means a slow-held Momentary, no release means LatchingToggle. Silence there fails (retry).
+- Load validates: version must be 1, out-of-range tracks become "nothing", later duplicate bindings become unbound.
 - Undo/redo/select act on the active track. Resume all resumes every stopped track.
 - Out of scope: per-song overrides (layout is a plain value, so a song can later carry its own copy),
   placeholder action behaviour.

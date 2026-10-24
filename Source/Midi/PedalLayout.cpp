@@ -180,8 +180,15 @@ void PedalLayout::sanitise()
         if (! b.supportsHold())
             b.hold = {};
         for (auto* a : { &b.tap, &b.hold, &b.doubleTap })
-            a->track = std::max (0, a->track);
+            if (a->takesTrack() && (a->track < 0 || a->track >= DEFAULT_TRACKS))
+                *a = {};   // track no longer exists: drop the action
     }
+
+    // A message may drive only one button: later duplicates become unbound.
+    for (int i = 0; i < numButtons(); ++i)
+        if (buttons[(size_t) i].bound && findConflict (buttons[(size_t) i].binding, i) >= 0
+            && findConflict (buttons[(size_t) i].binding, i) < i)
+            buttons[(size_t) i].bound = false;
 }
 
 bool PedalLayout::operator== (const PedalLayout& o) const
@@ -280,6 +287,9 @@ std::optional<PedalLayout> PedalLayout::fromJson (const std::string& json)
 {
     const auto root = juce::JSON::parse (juce::String (json));
     if (! root.isObject())
+        return std::nullopt;
+
+    if ((int) root.getProperty ("version", 0) != 1)
         return std::nullopt;
 
     const auto* list = root["buttons"].getArray();

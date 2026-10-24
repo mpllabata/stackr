@@ -3,6 +3,7 @@
 void PedalLearner::start (int64_t nowMs)
 {
     currentPhase = Phase::WaitingForPress;
+    confirmStep = 0;
     phaseStartMs = nowMs;
     resultValue.reset();
     failure.clear();
@@ -71,8 +72,36 @@ void PedalLearner::feed (const PedalRawMessage& m)
         {
             if (! sameKey (m))
                 return;
-            const bool alternates = m.value != first.value && (m.value == 0 || first.value == 0);
-            finish (alternates ? PedalBehaviour::LatchingToggle : PedalBehaviour::SinglePerPress);
+
+            if (confirmStep == 0)
+            {
+                if (m.value == first.value)            // same value again: one message per press
+                    finish (PedalBehaviour::SinglePerPress);
+                else if (m.value == 0 && first.value > 0)
+                {
+                    // Either the late release of a slow-held momentary button, or the
+                    // second press of a latching one. Needs one more press to tell.
+                    confirmStep = 1;
+                    phaseStartMs = m.timeMs;
+                }
+                else
+                    finish (PedalBehaviour::SinglePerPress);
+                return;
+            }
+
+            if (confirmStep == 1)
+            {
+                if (m.value > 0)                       // third press (or momentary's next press)
+                {
+                    confirmStep = 2;
+                    phaseStartMs = m.timeMs;
+                }
+                return;
+            }
+
+            // confirmStep == 2: a release (value 0) soon after means momentary.
+            if (m.value == 0)
+                finish (PedalBehaviour::Momentary);
             return;
         }
 
@@ -101,14 +130,29 @@ void PedalLearner::tick (int64_t nowMs)
                 else
                 {
                     currentPhase = Phase::ConfirmPress;        // lone CC: momentary or latching?
+                    confirmStep = 0;
                     phaseStartMs = nowMs;
                 }
             }
             break;
 
         case Phase::ConfirmPress:
-            if (nowMs - phaseStartMs >= CONFIRM_TIMEOUT_MS)
-                finish (PedalBehaviour::SinglePerPress);
+            if (confirmStep == 2)
+            {
+                // Pressed again and no release followed: values alternate, no release = latching.
+                if (nowMs - phaseStartMs >= RELEASE_WINDOW_MS)
+                    finish (PedalBehaviour::LatchingToggle);
+            }
+            else if (nowMs - phaseStartMs >= CONFIRM_TIMEOUT_MS)
+            {
+                if (confirmStep == 0)
+                    finish (PedalBehaviour::SinglePerPress);
+                else
+                {
+                    currentPhase = Phase::Failed;
+                    failure = "Couldn't tell how this button behaves. Please try again.";
+                }
+            }
             break;
 
         case Phase::Idle: case Phase::Done: case Phase::Failed:
@@ -123,7 +167,10 @@ std::string PedalLearner::prompt() const
         case Phase::Idle:            return "";
         case Phase::WaitingForPress: return "Press and hold the pedal button for about a second, then release.";
         case Phase::Capturing:       return "Got it - keep holding, then release...";
-        case Phase::ConfirmPress:    return "Now press the same button once more.";
+        case Phase::ConfirmPress:
+            if (confirmStep == 0) return "Release the button, then press the same button once more.";
+            if (confirmStep == 1) return "Once more: press the button and release it.";
+            return "Checking...";
         case Phase::Done:            return "Learned.";
         case Phase::Failed:          return failure;
     }

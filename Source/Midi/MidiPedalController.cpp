@@ -35,7 +35,7 @@ MidiPedalController::MidiPedalController (juce::AudioDeviceManager& deviceManage
             }
 
             if (action.id != PedalActionId::None)
-                listener.onPedalAction (action, gesture);
+                listener.onPedalAction (action, gesture, i);
         });
     }
 }
@@ -215,6 +215,10 @@ void MidiPedalController::handleIncomingMidiMessage (juce::MidiInput*, const juc
         return;
     }
 
+    // Read the generation BEFORE the layout: setLayout() stores the layout and then bumps
+    // the generation, so a racing swap can only make this event look older (dropped),
+    // never stamp an old-layout match with the new generation.
+    const auto generation = layoutGeneration.load (std::memory_order_acquire);
     const auto current = getLayout();
     const auto event = current->match (*raw);
     if (! event.has_value())
@@ -223,7 +227,6 @@ void MidiPedalController::handleIncomingMidiMessage (juce::MidiInput*, const juc
     const int buttonIndex = event->buttonIndex;
     const bool isDown = event->isDown;
     const bool oneShot = event->oneShot;
-    const auto generation = layoutGeneration.load (std::memory_order_acquire);
 
     if (! oneShot)
         physicallyDown[(size_t) buttonIndex].store (isDown, std::memory_order_release);

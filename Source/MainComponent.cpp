@@ -419,7 +419,7 @@ void MainComponent::clearTrack (int trackIndex)
 }
 
 //==============================================================================
-void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture gesture)
+void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture gesture, int buttonIndex)
 {
     if (action.takesTrack() && ! juce::isPositiveAndBelow (action.track, NUM_TRACKS))
         return;
@@ -428,7 +428,7 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
     // non-track action may have changed things, so disarm every track
     // (track actions manage their own track's flag).
     if (! action.takesTrack())
-        lastPedalActionWasCycle.fill (false);
+        for (auto& c : lastPedalCycle) c.button = -1;
 
     switch (action.id)
     {
@@ -436,15 +436,15 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             break;
 
         case PedalActionId::TrackCycle:
-            pedalTrackCycle (action.track);
+            pedalTrackCycle (action.track, buttonIndex);
             break;
 
         case PedalActionId::TrackStop:
-            pedalTrackStop (action.track, gesture);
+            pedalTrackStop (action.track, gesture, buttonIndex);
             break;
 
         case PedalActionId::TrackClear:
-            lastPedalActionWasCycle[(size_t) action.track] = false;
+            lastPedalCycle[(size_t) action.track].button = -1;
             setActiveTrack (action.track);
             clearTrack (action.track);
             break;
@@ -487,26 +487,29 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
     }
 }
 
-void MainComponent::pedalTrackCycle (int trackIndex)
+void MainComponent::pedalTrackCycle (int trackIndex, int buttonIndex)
 {
     // Act-on-press: this runs on press-down. Remember the pre-tap state so a
     // DoubleTap arriving next can revert it (PedalDoubleTapPlan).
     stateBeforeLastPedalTap[(size_t) trackIndex] = audioEngine.getLoopEngine (trackIndex).getState();
-    lastPedalActionWasCycle[(size_t) trackIndex] = true;
+    lastPedalCycle[(size_t) trackIndex] = { buttonIndex, juce::Time::getMillisecondCounterHiRes() };
 
     setActiveTrack (trackIndex);
     handleMainButtonTap (trackIndex);
 }
 
-void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture)
+void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture, int buttonIndex)
 {
     setActiveTrack (trackIndex);
     auto& le = audioEngine.getLoopEngine (trackIndex);
     auto live = le.getState();
 
+    const auto last = lastPedalCycle[(size_t) trackIndex];
     const bool revertsFirstTap = gesture == PedalGesture::DoubleTap
-                              && lastPedalActionWasCycle[(size_t) trackIndex];
-    lastPedalActionWasCycle[(size_t) trackIndex] = false;
+                              && last.button == buttonIndex
+                              && juce::Time::getMillisecondCounterHiRes() - last.timeMs
+                                     <= (double) PedalConfig::DOUBLE_TAP_WINDOW_MS + 150.0;
+    lastPedalCycle[(size_t) trackIndex].button = -1;
 
     if (! revertsFirstTap)
     {

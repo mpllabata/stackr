@@ -20,17 +20,17 @@
            - Note-on only, no note-off            -> SinglePerPress
            - Lone CC message (nothing more after CAPTURE_WINDOW_MS)
                                                   -> ambiguous: step 2
-      2. "Now press the same button once more." (ConfirmPress)
-           - second CC value differs from the first and one is 0 (127 then 0)
-                                                  -> LatchingToggle
-           - same value again                     -> SinglePerPress
-           - no second press within CONFIRM_TIMEOUT_MS -> SinglePerPress (conservative;
-             both dispatch identically, only Hold availability is unaffected)
+      2. ConfirmPress (lone CC), three sub-steps:
+           0. extra message with the same value -> SinglePerPress. A value of 0 is
+              ambiguous (late release of a slow-held momentary button, or the 2nd
+              press of a latching one) -> step 1. Silence -> SinglePerPress.
+           1. "press once more": a value >0 -> step 2.
+           2. a release (0) within RELEASE_WINDOW_MS -> Momentary (a slow hold);
+              none -> LatchingToggle (alternating, no release in between).
+           Silence in step 1 fails the attempt (retry).
       Nothing at all within NO_MESSAGE_TIMEOUT_MS fails the attempt.
 
-    Caveat: a momentary pedal held for longer than CAPTURE_WINDOW_MS is seen as a
-    lone message and its late release as a "second press" (-> LatchingToggle); the
-    user can simply Learn again and release sooner.
+    A down->up pair is Momentary however slowly the button is held.
 
     No MIDI, no clocks: the owner feeds raw messages (with arrival timestamps) and
     calls tick(now) periodically. Not thread-safe (message thread only). The
@@ -51,6 +51,7 @@ public:
     static constexpr int64_t NO_MESSAGE_TIMEOUT_MS = 10000;
     static constexpr int64_t CAPTURE_WINDOW_MS     = 3000;
     static constexpr int64_t CONFIRM_TIMEOUT_MS    = 6000;
+    static constexpr int64_t RELEASE_WINDOW_MS     = 1500;
 
     void start (int64_t nowMs);
     void cancel();                              // -> Idle
@@ -75,6 +76,7 @@ private:
     bool sameKey (const PedalRawMessage& m) const noexcept;
 
     Phase currentPhase = Phase::Idle;
+    int confirmStep = 0;   // ConfirmPress sub-step: 0 first extra press, 1 another press, 2 waiting for a release
     int64_t phaseStartMs = 0;
     PedalRawMessage first;
     std::optional<Result> resultValue;

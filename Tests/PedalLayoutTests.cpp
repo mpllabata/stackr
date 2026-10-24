@@ -181,7 +181,10 @@ int main()
         L.tick (100 + PedalLearner::CAPTURE_WINDOW_MS);
         assert (L.phase() == PedalLearner::Phase::ConfirmPress);
         assert (L.prompt().find ("once more") != std::string::npos);
-        L.feed (cc (50, 0, 4000));
+        L.feed (cc (50, 0, 4000));                       // alternating value (or a late release)
+        assert (L.phase() == PedalLearner::Phase::ConfirmPress);
+        L.feed (cc (50, 127, 6000));                     // third press, again one message
+        L.tick (6000 + PedalLearner::RELEASE_WINDOW_MS); // no release followed
         assert (L.phase() == PedalLearner::Phase::Done && L.result()->behaviour == PedalBehaviour::LatchingToggle);
     }
 
@@ -192,6 +195,63 @@ int main()
         L.tick (100 + PedalLearner::CAPTURE_WINDOW_MS);
         L.feed (cc (50, 127, 4000));
         assert (L.phase() == PedalLearner::Phase::Done && L.result()->behaviour == PedalBehaviour::SinglePerPress);
+    }
+
+    // --- Learner: slow-held momentary (release arrives after the capture window) ---
+    {
+        PedalLearner L; L.start (0);
+        L.feed (cc (50, 127, 100));
+        L.tick (100 + PedalLearner::CAPTURE_WINDOW_MS);              // still held
+        assert (L.phase() == PedalLearner::Phase::ConfirmPress);
+        L.feed (cc (50, 0, 4500));                                   // late release: ambiguous, not latching yet
+        assert (L.phase() == PedalLearner::Phase::ConfirmPress);
+        L.feed (cc (50, 127, 6000));                                 // asked to press once more
+        L.feed (cc (50, 0, 6200));                                   // ...which releases
+        assert (L.phase() == PedalLearner::Phase::Done && L.result()->behaviour == PedalBehaviour::Momentary);
+
+        // confirm step 1 with no further press fails rather than guessing
+        PedalLearner F; F.start (0);
+        F.feed (cc (50, 127, 100));
+        F.tick (100 + PedalLearner::CAPTURE_WINDOW_MS);
+        F.feed (cc (50, 0, 4500));
+        F.tick (4500 + PedalLearner::CONFIRM_TIMEOUT_MS);
+        assert (F.phase() == PedalLearner::Phase::Failed);
+    }
+
+    // --- Load validation: version, tracks, duplicate bindings ---
+    {
+        auto l = PedalLayout::makeDefault();
+        auto json = l.toJson();
+        std::string bad = json;
+        bad.replace (bad.find ("\"version\": 1"), 12, "\"version\": 2");
+        assert (! PedalLayout::fromJson (bad).has_value());
+
+        auto t = PedalLayout::makeDefault();
+        t.button (0).tap = { PedalActionId::TrackCycle, 9 };
+        auto back = PedalLayout::fromJson (t.toJson());
+        assert (back && back->button (0).tap.id == PedalActionId::None);
+
+        auto d = PedalLayout::makeDefault();
+        d.button (2).binding = d.button (1).binding;
+        auto loaded = PedalLayout::fromJson (d.toJson());
+        assert (loaded && loaded->button (1).bound && ! loaded->button (2).bound);
+    }
+
+    // --- Hold / DoubleTap / None fallbacks resolve per layout ---
+    {
+        auto l = PedalLayout::makeDefault();
+        // Hold present for momentary, gone for single-press
+        assert (l.button (1).actionFor (PedalGesture::Hold).id == PedalActionId::TrackClear);
+        l.button (1).hold = {};
+        assert (l.button (1).actionFor (PedalGesture::Hold).id == PedalActionId::None);
+        // DoubleTap None: layout reports None; the controller then falls back to the Tap action
+        l.button (1).doubleTap = {};
+        assert (l.button (1).actionFor (PedalGesture::DoubleTap).id == PedalActionId::None);
+        assert (l.button (1).actionFor (PedalGesture::Tap).id == PedalActionId::TrackCycle);
+        // changing a gesture's action doesn't touch the others
+        l.button (1).setAction (PedalGesture::DoubleTap, { PedalActionId::StopAll, 0 });
+        assert (l.button (1).actionFor (PedalGesture::DoubleTap).id == PedalActionId::StopAll);
+        assert (l.button (1).actionFor (PedalGesture::Tap).id == PedalActionId::TrackCycle);
     }
 
     // --- Learner: no second press -> conservative SinglePerPress ---
