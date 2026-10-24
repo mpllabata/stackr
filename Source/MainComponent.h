@@ -12,10 +12,10 @@
 #include "UI/InputMeterComponent.h"
 #include "UI/LatencyDisplay.h"
 #include "UI/GlitchIndicator.h"
-#include "UI/TrackRowComponent.h"
+#include "UI/deck/PlayView.h"
+#include "UI/deck/TrackLane.h"
 #include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
-#include "UI/SectionHeader.h"
 #include "UI/TempoStrip.h"
 #include "Audio/TempoGrid.h"
 #include "UI/PedalSetupPanel.h"
@@ -168,6 +168,26 @@ private:
     void notice (const juce::String& text) override { showNotice (text, 4000.0); }
 
     //==========================================================================
+    // Design A "deck" UI wiring (Source/MainComponentDeck.cpp; spec docs/superpowers/specs/2026-10-24-ui-deck-design.md)
+    void setupDeck();
+    void refreshDeckBlocks (bool force = false);
+    void updateDeckChrome();
+    void sampleDeckTransport();
+    void layoutPlayOverlays();
+    void showTrackMenu (int trackIndex, juce::Point<int> screenPos);
+    void showBlockMenu (int block, juce::Point<int> screenPos);
+    void renameTrack (int trackIndex);
+    void moveLaneToBlock (int trackIndex, int fromBlock, int toBlock);
+    void toggleSectionMode (int section);
+    void loadTrackNames();
+    void saveTrackNames();
+    juce::String pedalHintText() const;
+    bool deckDemo = false;               ///< STACKR_DEMO=1|2: synthetic loops for screenshots (UI only; default off)
+    std::array<juce::String, NUM_TRACKS> trackNames;
+    std::uint64_t deckSignature = 0;
+    juce::TooltipWindow tooltipWindow { this, 450 };
+
+    //==========================================================================
     // Custom look-and-feel ("Tape Deck" design system)
     MiggyLookAndFeel lookAndFeel;
 
@@ -219,13 +239,11 @@ private:
     //==========================================================================
     // Phase 3 Plan 02: Multi-track UI
 
-    /** Four track rows (one per track). Heap-allocated because TrackRowComponent
-        constructor takes trackIndex. */
-    std::unique_ptr<TrackRowComponent> trackRows[NUM_TRACKS];
+    /** Four track lanes (design A, UI/deck/TrackLane). Placed into the group blocks by PlayView::groups. */
+    std::unique_ptr<miggy::deck::TrackLane> trackRows[NUM_TRACKS];
 
     /** Section layout (message-thread copy; the audio thread gets it via AudioEngine::getSections()). */
     sections::SectionLayout sectionLayout;
-    std::unique_ptr<SectionHeader> sectionHeaders[sections::MAX_SECTIONS];
 
     /** Tempo strip + message-thread tempo state (settings key "tempoState"). */
     TempoStrip tempoStrip;
@@ -283,7 +301,7 @@ private:
 
     // Navigation + pages (M7). The Play view lives in playContainer so a page switch is one setVisible.
     Sidebar sidebar;
-    juce::Component playContainer;
+    miggy::deck::PlayView playContainer;
     Page currentPage = Page::Play;
     juce::Label statusLabel;
     juce::String lastStatusText;

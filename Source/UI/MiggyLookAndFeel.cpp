@@ -9,9 +9,10 @@ MiggyLookAndFeel::MiggyLookAndFeel()
     setColour (juce::ComboBox::textColourId, miggy::theme::fgPrimary);
     setColour (juce::ComboBox::arrowColourId, miggy::theme::fgSecondary);
 
-    setColour (juce::PopupMenu::backgroundColourId, miggy::theme::bgLaneElevated);
+    // alpha 0xFE keeps the popup window non-opaque so the rounded corners are see-through
+    setColour (juce::PopupMenu::backgroundColourId, miggy::theme::bgLaneElevated.withAlpha ((juce::uint8) 0xFE));
     setColour (juce::PopupMenu::textColourId, miggy::theme::fgPrimary);
-    setColour (juce::PopupMenu::highlightedBackgroundColourId, miggy::theme::stateOverdub.withAlpha (0.3f));
+    setColour (juce::PopupMenu::highlightedBackgroundColourId, juce::Colour (0xFF33291D));
     setColour (juce::PopupMenu::highlightedTextColourId, miggy::theme::fgPrimary);
 
     setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
@@ -92,8 +93,8 @@ void MiggyLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& bu
                                              bool /*shouldDrawButtonAsDown*/)
 {
     auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
-    g.setColour (miggy::theme::lineHairline.withAlpha (shouldDrawButtonAsHighlighted ? 0.9f : 0.6f));
-    g.drawRoundedRectangle (bounds, miggy::theme::radius4, 1.0f);
+    g.setColour (miggy::theme::lineBorder.brighter (shouldDrawButtonAsHighlighted ? 0.25f : 0.0f));
+    g.drawRoundedRectangle (bounds, miggy::theme::radius8, 1.0f);
 }
 
 //==============================================================================
@@ -105,4 +106,92 @@ juce::Font MiggyLookAndFeel::getComboBoxFont (juce::ComboBox&)
 juce::Font MiggyLookAndFeel::getLabelFont (juce::Label&)
 {
     return miggy::theme::labelFont (12.0f);
+}
+
+juce::Font MiggyLookAndFeel::getTextButtonFont (juce::TextButton&, int)
+{
+    return miggy::theme::labelFont (13.0f, true);
+}
+
+juce::Font MiggyLookAndFeel::getPopupMenuFont()
+{
+    return miggy::theme::labelFont (14.0f);
+}
+
+//==============================================================================
+void MiggyLookAndFeel::drawPopupMenuBackground (juce::Graphics& g, int width, int height)
+{
+    auto b = juce::Rectangle<float> (0.0f, 0.0f, (float) width, (float) height);
+    g.setColour (miggy::theme::bgLaneElevated);
+    g.fillRoundedRectangle (b, 10.0f);
+    g.setColour (miggy::theme::lineBorder);
+    g.drawRoundedRectangle (b.reduced (0.5f), 10.0f, 1.0f);
+}
+
+void MiggyLookAndFeel::getIdealPopupMenuItemSize (const juce::String& text, bool isSeparator, int /*standardMenuItemHeight*/,
+                                                  int& idealWidth, int& idealHeight)
+{
+    if (isSeparator)
+    {
+        idealWidth = 50;
+        idealHeight = 9;
+        return;
+    }
+    idealHeight = 38;
+    idealWidth = juce::roundToInt (getPopupMenuFont().getStringWidthFloat (text)) + 14 + 14 + 24;
+    idealWidth = juce::jmax (idealWidth, 200);
+}
+
+void MiggyLookAndFeel::drawPopupMenuItem (juce::Graphics& g, const juce::Rectangle<int>& area, bool isSeparator,
+                                          bool isActive, bool isHighlighted, bool isTicked, bool hasSubMenu,
+                                          const juce::String& text, const juce::String& shortcutKeyText,
+                                          const juce::Drawable*, const juce::Colour* textColour)
+{
+    namespace th = miggy::theme;
+    if (isSeparator)
+    {
+        g.setColour (th::lineHairline);
+        g.fillRect (area.reduced (8, 0).withHeight (1).withCentre (area.getCentre()));
+        return;
+    }
+
+    auto r = area.toFloat();
+    if (isHighlighted && isActive)
+    {
+        g.setColour (findColour (juce::PopupMenu::highlightedBackgroundColourId));
+        g.fillRoundedRectangle (r, 6.0f);
+    }
+
+    auto colour = textColour != nullptr ? *textColour : th::fgPrimary;
+    if (! isActive)
+        colour = th::fgTertiary;
+    g.setColour (colour);
+    g.setFont (getPopupMenuFont());
+
+    auto textArea = area.reduced (14, 0);
+    if (isTicked)
+    {
+        g.setColour (th::statePlay);
+        g.fillEllipse (r.getX() + 5.0f, r.getCentreY() - 2.5f, 5.0f, 5.0f);
+        g.setColour (colour);
+    }
+    if (hasSubMenu)
+    {
+        g.setColour (th::fgSecondary);
+        juce::Path chev;
+        const float cx = r.getRight() - 14.0f, cy = r.getCentreY();
+        chev.startNewSubPath (cx - 2.0f, cy - 4.0f);
+        chev.lineTo (cx + 2.0f, cy);
+        chev.lineTo (cx - 2.0f, cy + 4.0f);
+        g.strokePath (chev, juce::PathStrokeType (1.5f));
+        g.setColour (colour);
+        textArea.removeFromRight (14);
+    }
+    g.drawText (text, textArea, juce::Justification::centredLeft, true);
+    if (shortcutKeyText.isNotEmpty())
+    {
+        g.setColour (th::fgTertiary);
+        g.setFont (th::numericFont (12.0f));
+        g.drawText (shortcutKeyText, textArea, juce::Justification::centredRight, true);
+    }
 }

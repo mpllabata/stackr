@@ -13,7 +13,7 @@ MainComponent::MainComponent()
     // Title label
     titleLabel.setText ("STACKR", juce::dontSendNotification);
     titleLabel.setColour (juce::Label::textColourId, miggy::theme::fgPrimary);
-    titleLabel.setFont (miggy::theme::displayFont (15.0f, true));
+    titleLabel.setFont (miggy::theme::displayFont (24.0f, true));
     titleLabel.setJustificationType (juce::Justification::centredLeft);
     addAndMakeVisible (titleLabel);
 
@@ -115,13 +115,8 @@ MainComponent::MainComponent()
     // Phase 3 Plan 02: 4-track row components
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
-        trackRows[t] = std::make_unique<TrackRowComponent> (t);
-
-        // Volume callback: write to TrackState atomic
-        trackRows[t]->onVolumeChanged = [this, t] (float v)
-        {
-            audioEngine.getTrackState (t).volume.store (v, std::memory_order_relaxed);
-        };
+        trackRows[t] = std::make_unique<miggy::deck::TrackLane> (t);
+        trackRows[t]->attach (&audioEngine.getTrackState (t), &audioEngine.getAudioState());
 
         // Mute toggle callback: flip muted flag, update button visual
         trackRows[t]->onMuteToggled = [this, t]()
@@ -141,37 +136,8 @@ MainComponent::MainComponent()
             trackRows[t]->setSoloed (!wasSoloed);
         };
 
-        // Multiplier callback: store per-track multiplier
-        trackRows[t]->onMultiplierChanged = [this, t] (int m)
-        {
-            trackMultiplier[t] = m;
-        };
-
-        trackRows[t]->onSectionDrag = [this, t] (int dir) { moveRowSection (t, dir); };
-
-        playContainer.addAndMakeVisible (*trackRows[t]);
+        // lanes are parented into the group blocks by PlayView::groups (see setupDeck / refreshDeckBlocks)
     }
-
-    // Section headers (dividers between section blocks; visible only with >1 section)
-    for (int s = 0; s < sections::MAX_SECTIONS; ++s)
-    {
-        sectionHeaders[s] = std::make_unique<SectionHeader>();
-        sectionHeaders[s]->onToggleMode = [this, s]
-        {
-            auto l = sectionLayout;
-            l.mode[(size_t) s] = l.mode[(size_t) s] == sections::Mode::Switching ? sections::Mode::Free
-                                                                                  : sections::Mode::Switching;
-            applySectionLayout (l, true);
-        };
-        sectionHeaders[s]->onCycleTail = [this, s]
-        {
-            auto l = sectionLayout;
-            l.tail[(size_t) s] = (l.tail[(size_t) s] + 1) % sections::NUM_TAILS;
-            applySectionLayout (l, true);
-        };
-        playContainer.addChildComponent (*sectionHeaders[s]);
-    }
-
 
     // Track rows are opaque and always-visible, so bring these two overlay
     // labels back in front of them (otherwise they're permanently hidden).
@@ -184,7 +150,7 @@ MainComponent::MainComponent()
 
     mainButton->onSingleTap  = [this]() { handleMainButtonTap(); };
 
-    playContainer.addAndMakeVisible (*mainButton);
+    // The MainButton is no longer shown (lanes are pressed directly); it stays as the R-key gesture detector.
 
     // Required for keyStateChanged to reach MainButton via addKeyListener
     setWantsKeyboardFocus (true);
@@ -194,10 +160,7 @@ MainComponent::MainComponent()
 
     // ------------------------------------------------------------------
     // Control buttons: wire callbacks (styling comes from MiggyLookAndFeel)
-    playContainer.addAndMakeVisible (clearButton);
-    playContainer.addAndMakeVisible (undoButton);
-    playContainer.addAndMakeVisible (redoButton);
-    playContainer.addAndMakeVisible (stopButton);
+    // (clear / undo / redo / stop are reachable from the lane context menu and keyboard; these buttons are not shown)
 
     clearButton.onClick = [this]() { clearActiveTrack(); };
 
@@ -273,12 +236,15 @@ MainComponent::MainComponent()
     // Songs, set lists, sidebar + pages (restores the saved song/set list; loads no audio)
     setupSongs();
 
+    // Design A deck UI: callbacks, slots, track names, optional demo (needs every component to exist)
+    setupDeck();
+
     // Poll audio state at 60 fps for smooth UI updates
     lastPrepareEpoch = audioEngine.getAudioState().prepareEpoch.load (std::memory_order_relaxed);
     startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
-    setSize (940, 820 + ToneStrip::preferredHeight + TempoStrip::preferredHeight);
+    setSize (1280, 800);
 
     // Offer (never force) the previous session once the window is up.
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
@@ -574,8 +540,6 @@ void MainComponent::setActiveTrack (int index)
     for (int t = 0; t < NUM_TRACKS; ++t)
         trackRows[t]->setMultiplierVisible (
             masterLoopLength > 0 && audioEngine.getLoopEngine (t).getState() == LoopState::Empty);
-
-    resized();  // repositions MainButton inline with active track
 }
 
 //==============================================================================
@@ -869,26 +833,7 @@ void MainComponent::applySectionLayout (const sections::SectionLayout& l, bool p
 
 void MainComponent::refreshSectionUi()
 {
-    auto& ctl = audioEngine.getSections();
-    const int cur = ctl.current(), queued = ctl.queued();
-    const int n = sectionLayout.numSections();
-
-    for (int s = 0; s < sections::MAX_SECTIONS; ++s)
-    {
-        const bool shown = n > 1 && s < n;
-        sectionHeaders[s]->setVisible (shown);
-        if (shown)
-        {
-            sectionHeaders[s]->setInfo (s, sectionLayout.isSwitching (s), sectionLayout.tailMs (s));
-            sectionHeaders[s]->setStatus (s == cur, s == queued);
-        }
-    }
-
-    for (int t = 0; t < NUM_TRACKS; ++t)
-    {
-        const int s = sectionLayout.sectionForTrack (t);
-        trackRows[t]->setSectionDimmed (n > 1 && sectionLayout.isSwitching (s) && s != cur);
-    }
+    refreshDeckBlocks();     // header / letter / badge / dimming of the group blocks (MainComponentDeck.cpp)
 }
 
 void MainComponent::moveRowSection (int trackIndex, int direction)
@@ -1184,7 +1129,7 @@ void MainComponent::timerCallback()
         glitchIndicator.flash();
 
     // Show/hide "no device" label and meter based on connection
-    noDeviceLabel .setVisible (!displayConnected && currentPage == Page::Play);
+    noDeviceLabel .setVisible (!displayConnected && currentPage == Page::Play && ! deckDemo);
     inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
     measureLatencyButton.setVisible (displayConnected);
@@ -1205,7 +1150,9 @@ void MainComponent::timerCallback()
         bool undoA  = ts.undoAvailable.load (std::memory_order_relaxed);
         bool redoA  = ts.redoAvailable.load (std::memory_order_relaxed);
 
-        trackRows[t]->updateLoopState (state, frac, undoA, redoA, nowMs);
+        // (lane motion -- playhead, state colour, pulses -- is driven by the display-refresh clock in PlayView)
+        juce::ignoreUnused (frac, undoA, redoA);
+        trackRows[t]->setReferenceLength (masterLoopLength * trackMultiplier[t]);
 
         // A section switch ended this track's overdub on the audio thread: refresh its layer view.
         if (ts.overdubEndedByAudio.exchange (false, std::memory_order_acq_rel))
@@ -1247,9 +1194,7 @@ void MainComponent::timerCallback()
                             || activeState == LoopState::Stopped);
 
     updateStatusLine();
-
-    // Trigger repaint for background/title
-    repaint();
+    updateDeckChrome();
 }
 
 //==============================================================================
@@ -1261,104 +1206,56 @@ void MainComponent::paint (juce::Graphics& g)
 //==============================================================================
 void MainComponent::resized()
 {
-    // NOTE: FlexBox items wrap Components, not other FlexBox objects -- each
-    // section below is its own FlexBox, laid out into a rectangle sliced off
-    // the content area via removeFromTop/removeFromBottom, rather than nested
-    // inside a single outer FlexBox. This is the safe, unambiguous JUCE
-    // pattern for composing multiple flex regions in one resized().
     auto window = getLocalBounds();
     sidebar.setBounds (window.removeFromLeft (sidebar.getDesiredWidth()));
+    isNarrowWidth = window.getWidth() < 1100;
 
-    // ---- Top strip (all pages): wordmark + stage status line + glitch LED + FILE
-    const bool iconOnly = window.getWidth() < 650; // fluid threshold, spec section 7
-    isNarrowWidth = iconOnly;
-    auto topStripBounds = window.removeFromTop (52).reduced (8, 4);
+    const bool onPlay = currentPage == Page::Play;
+    juce::Rectangle<int> content = window;
 
-    juce::FlexBox topStrip;
-    topStrip.flexDirection = juce::FlexBox::Direction::row;
-    topStrip.alignItems = juce::FlexBox::AlignItems::center;
+    if (onPlay)
+    {
+        // Play: the PlayView carries its own header (wordmark, song, tempo, bar.beat) and footer.
+        titleLabel.setVisible (false);
+        statusLabel.setVisible (false);
+        playContainer.setBounds (content);
+        playContainer.refreshSlots();
+    }
+    else
+    {
+        // Other pages keep a slim strip: wordmark + stage status line + glitch LED + FILE.
+        titleLabel.setVisible (true);
+        statusLabel.setVisible (true);
+        playContainer.setBounds (window);   // (before re-parenting: PlayView::resized re-claims the header extras)
+        for (juce::Component* c : { (juce::Component*) &glitchIndicator, (juce::Component*) &fileButton })
+        {
+            if (c->getParentComponent() != this)
+                addAndMakeVisible (c);
+            c->setVisible (true);
+        }
 
-    topStrip.items.add (juce::FlexItem (titleLabel).withWidth (iconOnly ? 70.0f : 100.0f).withHeight (24.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
-    topStrip.items.add (juce::FlexItem (statusLabel).withFlex (1.0f, 1.0f, 120.0f).withHeight (32.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    topStrip.items.add (juce::FlexItem (fileButton).withWidth (iconOnly ? 44.0f : 52.0f).withHeight (22.0f));
-    topStrip.performLayout (topStripBounds.toFloat());
+        auto topStripBounds = window.removeFromTop (52).reduced (16, 4);
+        juce::FlexBox topStrip;
+        topStrip.flexDirection = juce::FlexBox::Direction::row;
+        topStrip.alignItems = juce::FlexBox::AlignItems::center;
+        topStrip.items.add (juce::FlexItem (titleLabel).withWidth (120.0f).withHeight (32.0f)
+                                 .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+        topStrip.items.add (juce::FlexItem (statusLabel).withFlex (1.0f, 1.0f, 120.0f).withHeight (32.0f)
+                                 .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
+        topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
+                                 .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
+        topStrip.items.add (juce::FlexItem (fileButton).withWidth (52.0f).withHeight (28.0f));
+        topStrip.performLayout (topStripBounds.toFloat());
+        content = window;
+        playContainer.setBounds (content);
+    }
 
-    // ---- Content area: either a page or the Play view
-    const auto content = window;
-    playContainer.setBounds (content);
     for (juce::Component* page : { (juce::Component*) songsPage.get(), (juce::Component*) tonesPage.get(),
                                    (juce::Component*) pedalSetupPage.get(), (juce::Component*) audioPage.get() })
         if (page != nullptr)
             page->setBounds (content);
 
-    // Everything below is laid out in playContainer-local coordinates.
-    auto bounds = content.withZeroOrigin();
-
-    // ---- Tone strip: Guitar Rig 7 host, above track 1
-    toneStrip->setBounds (bounds.removeFromTop (ToneStrip::preferredHeight).reduced (8, 2));
-
-    // ---- Tempo strip: mode / BPM / tap / metronome / count-in / bar:beat ----
-    tempoStrip.setBounds (bounds.removeFromTop (TempoStrip::preferredHeight).reduced (8, 0));
-
-    // ---- Transport row: REC + input/monitor knobs + control buttons + latency ----
-    // Height budget: 80px so the 72px-tall GainKnobs (18px label + 18px textbox
-    // + ~28px rotary, per GainKnob::resized()) fit after the 8px vertical
-    // reduction below.
-    auto transportBounds = bounds.removeFromBottom (80).reduced (8, 4);
-
-    juce::FlexBox transport;
-    transport.flexDirection = juce::FlexBox::Direction::row;
-    transport.alignItems = juce::FlexBox::AlignItems::center;
-
-    const float btnSize = (float) juce::jlimit (44, 60, getHeight() / 12);
-    transport.items.add (juce::FlexItem (*mainButton).withWidth (btnSize).withHeight (btnSize)
-                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
-    transport.items.add (juce::FlexItem (inputMeter).withWidth (18.0f).withHeight (44.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    transport.items.add (juce::FlexItem (*inputGainKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (72.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 6, 0, 0)));
-    transport.items.add (juce::FlexItem (*monitorVolumeKnob).withWidth (iconOnly ? 40.0f : 64.0f).withHeight (72.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
-    transport.items.add (juce::FlexItem (undoButton).withWidth (48.0f).withHeight (24.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
-    transport.items.add (juce::FlexItem (redoButton).withWidth (48.0f).withHeight (24.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
-    transport.items.add (juce::FlexItem (clearButton).withWidth (48.0f).withHeight (24.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 4, 0, 0)));
-    transport.items.add (juce::FlexItem (stopButton).withWidth (48.0f).withHeight (24.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
-    transport.items.add (juce::FlexItem().withFlex (1.0f));
-    transport.items.add (juce::FlexItem (latencyDisplay).withWidth (iconOnly ? 90.0f : 140.0f).withHeight (28.0f));
-
-    transport.performLayout (transportBounds.toFloat());
-
-    // ---- 4 track lanes fill whatever's left (always visible, fluid height) ----
-    auto laneArea = bounds.reduced (8, 4);
-
-    juce::FlexBox lanes;
-    lanes.flexDirection = juce::FlexBox::Direction::column;
-    const int numSections = sectionLayout.numSections();
-    for (int sec = 0; sec < numSections; ++sec)
-    {
-        if (numSections > 1)
-            lanes.items.add (juce::FlexItem (*sectionHeaders[sec]).withHeight (26.0f)
-                                 .withMargin (juce::FlexItem::Margin (2, 0, 2, 0)));
-        for (int t = 0; t < NUM_TRACKS; ++t)
-            if (sectionLayout.sectionForTrack (t) == sec)
-                lanes.items.add (juce::FlexItem (*trackRows[t]).withFlex (1.0f).withMinHeight (56.0f)
-                                     .withMargin (juce::FlexItem::Margin (0, 0, 6, 0)));
-    }
-
-    lanes.performLayout (laneArea.toFloat());
-
-    // "No device" / notice overlays (children of this, in window coordinates)
-    const auto overlayArea = laneArea.translated (content.getX(), content.getY());
-    noDeviceLabel.setBounds (overlayArea.reduced (8).removeFromTop (overlayArea.getHeight() / 2));
-    sampleRateNoticeLabel.setBounds (noDeviceLabel.getBounds().translated (0, 44).withHeight (30));
+    layoutPlayOverlays();
 }
 
 //==============================================================================
@@ -1600,17 +1497,6 @@ void MainComponent::setupSongs()
 
     addAndMakeVisible (sidebar);
     sidebar.onPageSelected = [this] (Page p) { showPage (p); };
-    sidebar.onCollapsedChanged = [this]
-    {
-        if (auto* st = audioEngine.getUserSettings())
-        {
-            st->setValue ("sidebarCollapsed", sidebar.isCollapsed());
-            st->saveIfNeeded();
-        }
-        resized();
-    };
-    if (settings != nullptr)
-        sidebar.setCollapsed (settings->getBoolValue ("sidebarCollapsed", false));
 
     // Overlays above the new siblings
     noDeviceLabel.toFront (false);
@@ -1641,6 +1527,14 @@ void MainComponent::setupSongs()
 
 void MainComponent::showPage (Page page)
 {
+    if (page == Page::Groups || page == Page::Drums)
+    {
+        // Slots exist in the sidebar; their pages ship with the groups / drums modules.
+        showNotice (page == Page::Groups ? "Groups arrive with the groups update - for now, edit sections on the Play screen"
+                                         : "Drums arrive with the drums update");
+        sidebar.setCurrentPage (currentPage);
+        return;
+    }
     currentPage = page;
     playContainer.setVisible (page == Page::Play);
     songsPage->setVisible (page == Page::Songs);
