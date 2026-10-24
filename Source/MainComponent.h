@@ -98,6 +98,8 @@ private:
     void clearActiveTrack();
     void clearTrack (int trackIndex);
     void clearAllTracks();
+    void undoActiveTrack();
+    void redoActiveTrack();
     void updateTrackVisibility();
     void rebuildLayerThumbnails (int trackIndex);
 
@@ -248,6 +250,7 @@ private:
     /** Master loop length in samples (0 = not yet defined; set after first
         track finishes recording). All subsequent tracks align to this length
         (multiplied by their trackMultiplier). */
+    unsigned lastPrepareEpoch = 0;   ///< AudioState::prepareEpoch last seen by timerCallback
     unsigned loopEpochCounter = 0;   ///< bumped whenever loops are cleared (SongHost::loopEpoch)
     int64_t masterLoopLength = 0;
 

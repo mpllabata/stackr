@@ -23,9 +23,18 @@ void ToneSwitcher::tick()
     if (tone == nullptr || id == appliedId)
     {
         pending = false; // nothing (more) to do
+        deferred = false;
         lastBoundaryMs = -1.0;
         return;
     }
+
+    if (backend.recordingActive())
+    {
+        deferred = true;       // hold until the recording closes; the timer keeps ticking while pending
+        lastBoundaryMs = -1.0;
+        return;
+    }
+    deferred = false;
 
     if (quantizeToLoop)
     {

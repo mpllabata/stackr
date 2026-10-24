@@ -81,3 +81,8 @@ measuring GR7 CPU. Risk: GR7 and AUv3 instance memory, plugin-licence/instance l
 sequencing/coalescing/failure/quantize with a fake backend, and `switchToPreset` with a fake
 `AudioPluginInstance` on a live audio thread (no overlap between `processBlock` and `setStateInformation`,
 no gain discontinuity, state applied), plus the reload fallback.
+
+## Integration fixes (M11)
+
+- A switch is deferred (stays pending, status "queued - recording") while any track is Armed or Recording, and applies once the recording closes; the mute dip is therefore never captured at a loop start/end seam. Overdubbing does NOT defer: players switch tone to overdub a lead, and a ~15 ms dip inside an overdub layer is acceptable (also avoids landing on RC-sync boundaries).
+- The settings write after a tone apply is debounced (2 s idle) instead of synchronous, so pedal events do not queue behind chain-state serialisation.

@@ -82,6 +82,17 @@ public:
             });
     }
 
+    bool recordingActive() const override
+    {
+        for (int t = 0; t < AudioEngine::NUM_TRACKS; ++t)
+        {
+            const auto st = engine.getLoopEngine (t).getState();
+            if (st == LoopState::Armed || st == LoopState::Recording)
+                return true;
+        }
+        return false;
+    }
+
     double msToMasterBoundary() const override
     {
         const auto samples = engine.getMasterSamplesToBoundary();
@@ -106,7 +117,7 @@ ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
     {
         if (ok)
         {
-            saveToSettings();
+            scheduleSave();   // never synchronously: the pedal's next tone press queues behind it
             juce::Logger::writeToLog ("Tone '" + tone.name + "' applied, silent " + juce::String (silentMs, 1) + " ms");
         }
 
@@ -163,6 +174,7 @@ void ToneStrip::shutdown()
 {
     masterReference.clear(); // pending async callbacks become no-ops
     stopTimer();
+    saveTimer.stopTimer();
     audioEngine.getInputPluginChain().onBeforeTeardown = nullptr;
     backend.reset(); // late switch completions must not reach the switcher
     saveToneSettings();
@@ -253,7 +265,8 @@ void ToneStrip::refreshToneText()
         toneText = "Tone " + (toneList.getIndex() < 0 ? juce::String ("-") : juce::String (toneList.getIndex() + 1))
                  + "/" + juce::String (toneList.size()) + ": "
                  + (t != nullptr ? t->name : juce::String (toneList.getIndex() < 0 ? "-" : "?"))
-                 + (switcher != nullptr && (switcher->isBusy() || switcher->hasPending()) ? "  ..." : "");
+                 + (switcher != nullptr && switcher->isDeferred() ? "  (queued - recording)"
+                    : switcher != nullptr && (switcher->isBusy() || switcher->hasPending()) ? "  ..." : "");
     }
 
     if (! hasStatus)
@@ -283,6 +296,12 @@ bool ToneStrip::switchToToneId (const juce::String& id)
         switcher->goTo (toneList.indexOf (id));
     afterToneRequest();
     return true;
+}
+
+void ToneStrip::scheduleSave()
+{
+    saveTimer.owner = this;
+    saveTimer.startTimer (2000);   // debounce: restarts on every call
 }
 
 void ToneStrip::timerCallback()

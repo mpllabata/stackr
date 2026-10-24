@@ -15,6 +15,9 @@ public:
     virtual void applyTone (const Tone& tone, std::function<void (bool ok, double silentMs)> done) = 0;
     /** Milliseconds to the next master-loop boundary; < 0 when there is no running master loop. */
     virtual double msToMasterBoundary() const = 0;
+    /** True while any loop track is Armed/Recording: the switch's mute dip would be recorded
+        into the loop seam (loop input = chain output). Overdubbing is deliberately NOT included, so the switcher holds the switch until this is false. */
+    virtual bool recordingActive() const { return false; }
 };
 
 //==============================================================================
@@ -24,6 +27,8 @@ public:
       - one switch at a time (a request during a switch is coalesced: last one wins, applied right after);
       - optional quantize: wait until the master loop boundary is within `leadMs` (default: on the
         boundary minus the mute ramp so the dip lands on it); no master loop -> applies immediately;
+      - a switch is held (still pending, "queued") while backend.recordingActive(), then applied once the
+        recording closes (the mute dip must never be captured into a loop);
       - a failed apply is reported and retried never (the requested tone still shows; status explains).
     Drive tick() from a message-thread timer while isBusy() or hasPending(). Message thread only.
 */
@@ -54,6 +59,8 @@ public:
 
     bool isBusy() const noexcept { return busy; }
     bool hasPending() const noexcept { return pending; }
+    /** True while a requested switch is held back because a recording is in progress. */
+    bool isDeferred() const noexcept { return deferred; }
     double getLastSilentMs() const noexcept { return lastSilentMs; }
     const juce::String& getAppliedId() const noexcept { return appliedId; }
     /** Marks the live sound as already being this tone (e.g. after Save tone), without applying. */
@@ -73,7 +80,7 @@ private:
     ToneList& list;
     std::function<const Tone* (const juce::String&)> findTone;
 
-    bool busy = false, pending = false;
+    bool busy = false, pending = false, deferred = false;
     unsigned epoch = 0;
     double busySinceMs = 0.0;
     double lastBoundaryMs = -1.0; // previous poll while armed; a rise means the boundary just wrapped
