@@ -297,3 +297,59 @@ if(APPLE)
     target_link_libraries(TempoEngineTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME TempoEngineTests COMMAND TempoEngineTests)
+
+# --- Virtual gig: end-to-end scenarios through the real AudioEngine, offline (docs/testing/virtual-gig.md) ---
+add_executable(VirtualGigTests
+    Tests/gig/VirtualGigTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Sections.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+    Source/Session/SessionModel.cpp
+    Source/Session/SessionIO.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+    Source/Midi/PedalLayout.cpp
+    Source/Midi/PedalMidiParser.cpp
+    Source/Tone/ToneSwitcher.cpp
+    Source/Tone/ToneList.cpp
+    Source/Songs/SongModel.cpp
+    Source/Songs/SongLibrary.cpp
+    Source/Songs/SongController.cpp
+)
+target_compile_definitions(VirtualGigTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+# Optimised even in Debug builds: the suite simulates ~1 h of audio and must stay fast; asserts stay live (-UNDEBUG).
+target_compile_options(VirtualGigTests PRIVATE -UNDEBUG)
+set_target_properties(VirtualGigTests PROPERTIES XCODE_ATTRIBUTE_GCC_OPTIMIZATION_LEVEL "2")
+target_include_directories(VirtualGigTests PRIVATE Source Source/Audio)
+target_link_libraries(VirtualGigTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_audio_processors
+    juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(VirtualGigTests PRIVATE "-framework CoreAudioKit")
+endif()
+# One ctest case per scenario (each runs in its own process: isolation + parallelism). `VirtualGigTests --list` is the source of truth.
+set(VIRTUAL_GIG_SCENARIOS
+    basic_record_overdub_undo_redo pedal_gestures
+    rc_sync_early_late_1x_2x_3x rc_sync_with_latency_compensation
+    count_in_first_loop count_in_first_loop_odd_block
+    sections_exclusive_switching sections_rapid_toggle
+    tone_switch_playback_overdub tone_switch_quantized
+    session_save_while_playing_then_load song_switch_arm_confirm device_restart_mid_gig
+    sweep_block_64 sweep_block_128 sweep_block_256 sweep_block_512 sweep_block_1024
+    sweep_block_97_odd sweep_block_333_odd sweep_block_jitter_256
+    drift_10min_odd_block stress_10min_seed1 stress_10min_seed2_odd
+    checker_positive_controls)
+foreach(scenario ${VIRTUAL_GIG_SCENARIOS})
+    add_test(NAME VirtualGig.${scenario} COMMAND VirtualGigTests ${scenario})
+endforeach()
