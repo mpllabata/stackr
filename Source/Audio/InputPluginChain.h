@@ -150,6 +150,32 @@ public:
     void loadPresetAsync (const Preset& preset, std::function<void (int loaded, int skipped)> done = {});
 
     //==========================================================================
+    // Tone switching (M5). Message thread only.
+
+    struct SwitchResult
+    {
+        bool ok = false;        ///< false only if nothing could be applied
+        bool inPlace = false;   ///< true = same plugins, state swapped under a mute (fast path)
+        int loaded = 0, skipped = 0;
+        double silentMs = 0.0;  ///< wall time from mute start to unmute complete (+ the unmute ramp)
+    };
+
+    /** True when `preset` has exactly the plugins now loaded (same order), so only state needs swapping. */
+    bool canApplyInPlace (const Preset& preset) const;
+
+    /**
+        Switches the chain to `preset`. Fast path (canApplyInPlace): mute ramp -> wait until the audio
+        thread has stopped running the graph -> setStateInformation on each plugin -> unmute ramp. The
+        audio thread is never blocked and never runs a plugin during its state change. Otherwise falls
+        back to loadPresetAsync (re-instantiates; slow). `done` always runs on the message thread
+        (synchronously on the fast path).
+    */
+    void switchToPreset (const Preset& preset, std::function<void (const SwitchResult&)> done = {});
+
+    /** Silent time of the most recent switchToPreset(), ms (0 before any). */
+    double getLastSwitchSilentMs() const noexcept { return lastSwitchSilentMs.load (std::memory_order_relaxed); }
+
+    //==========================================================================
     // Persistence -- serialise the whole chain (plugin descriptions + state blobs)
     // so the app can remember the sound across launches. All message-thread only.
 
@@ -169,6 +195,13 @@ public:
     //==========================================================================
     // Test hooks (message thread). Insert an in-process processor at the end of the chain.
     NodeID addProcessorForTesting (std::unique_ptr<juce::AudioProcessor> processor);
+    /** Adopts a ready-made plugin instance (with the slot's state applied) -- lets tests fake a real plugin. */
+    NodeID addInstanceForTesting (std::unique_ptr<juce::AudioPluginInstance> instance, const PluginSlotState& slot = {})
+    {
+        auto id = adoptInstance (std::move (instance), slot);
+        connectChainInOrder();
+        return id;
+    }
     /** Gain the audio thread has actually reached (published each chunk). */
     float getPublishedGain() const noexcept { return publishedGain.load (std::memory_order_relaxed); }
     void  setTargetGainForTesting (float g) noexcept { targetGain.store (g, std::memory_order_relaxed); }
@@ -180,6 +213,8 @@ private:
     /** Sets the target and waits (bounded) until the audio thread reports having reached it.
         Returns false on timeout or if the audio thread isn't running (never blocks forever). */
     bool rampAndWait (float target, int timeoutMs);
+    /** After a mute landed: waits (bounded) until the audio thread reports it is no longer running the graph. */
+    bool waitForGraphIdle (int timeoutMs);
     void processChunk (const float* inputMono, float* outL, float* outR, int n) noexcept;
     NodeID adoptInstance (std::unique_ptr<juce::AudioPluginInstance> instance, const PluginSlotState& slot);
     struct AsyncLoad;
@@ -205,6 +240,10 @@ private:
     std::atomic<float> publishedGain { 1.0f };
     std::atomic<unsigned> blocksProcessed { 0 };
     std::atomic<bool> prepared { false };
+    // Audio thread: true while it is skipping the graph (muted at gain 0 and target 0). Lets the message
+    // thread change plugin state without racing the plugin's processBlock.
+    std::atomic<bool> graphIdle { false };
+    std::atomic<double> lastSwitchSilentMs { 0.0 };
     float currentGain = 1.0f;
     float rampStepPerSample = 0.01f; // set in prepare()
     std::atomic<unsigned> loadGeneration { 0 };

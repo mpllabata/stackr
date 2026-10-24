@@ -53,6 +53,7 @@ void InputPluginChain::prepare (double sampleRate, int blockSize)
     currentGain = startGain;
     targetGain.store (startGain, std::memory_order_relaxed);
     publishedGain.store (startGain, std::memory_order_relaxed);
+    graphIdle.store (false, std::memory_order_relaxed);
 
     connectChainInOrder();
     prepared.store (true, std::memory_order_release);
@@ -104,11 +105,22 @@ void InputPluginChain::processChunk (const float* inputMono, float* outL, float*
         juce::FloatVectorOperations::clear (r, n);
     }
 
-    // Hosted third-party plugin code runs inside this call -- deliberate,
-    // accepted exception to the app's normal RT guarantee (see class doc).
-    // The view aliases our pre-allocated scratch memory (no allocation) and has
-    // exactly n samples, so the graph never processes more than the host gave us.
+    // Fully muted and staying muted: skip the graph entirely. The message thread relies on
+    // graphIdle to change plugin state without racing a plugin's processBlock (tone switching).
+    const bool idle = currentGain <= 0.0f && targetGain.load (std::memory_order_relaxed) <= 0.0f;
+    graphIdle.store (idle, std::memory_order_release);
+
+    if (idle)
     {
+        juce::FloatVectorOperations::clear (l, n);
+        juce::FloatVectorOperations::clear (r, n);
+    }
+    else
+    {
+        // Hosted third-party plugin code runs inside this call -- deliberate,
+        // accepted exception to the app's normal RT guarantee (see class doc).
+        // The view aliases our pre-allocated scratch memory (no allocation) and has
+        // exactly n samples, so the graph never processes more than the host gave us.
         juce::AudioBuffer<float> view (scratchPtrs, 2, n);
         graph.processBlock (view, scratchMidi);
     }
@@ -361,6 +373,85 @@ bool InputPluginChain::rampAndWait (float target, int timeoutMs)
 
         juce::Thread::sleep (2);
     }
+}
+
+bool InputPluginChain::waitForGraphIdle (int timeoutMs)
+{
+    const auto start = juce::Time::getMillisecondCounter();
+    const auto blocksAtStart = blocksProcessed.load (std::memory_order_relaxed);
+
+    for (;;)
+    {
+        if (graphIdle.load (std::memory_order_acquire))
+            return true;
+
+        const auto elapsed = (int) (juce::Time::getMillisecondCounter() - start);
+
+        if (elapsed >= timeoutMs)
+            return false;
+
+        // Audio isn't running: nothing can race us.
+        if (elapsed >= audioIdleGraceMs && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
+            return true;
+
+        juce::Thread::sleep (1);
+    }
+}
+
+bool InputPluginChain::canApplyInPlace (const Preset& preset) const
+{
+    if (loadInFlight.load (std::memory_order_acquire) || preset.slots.size() != orderedPluginNodes.size())
+        return false;
+
+    for (size_t i = 0; i < preset.slots.size(); ++i)
+    {
+        auto* instance = dynamic_cast<juce::AudioPluginInstance*> (getProcessorForNode (orderedPluginNodes[i]));
+
+        if (instance == nullptr || ! instance->getPluginDescription().isDuplicateOf (preset.slots[i].description))
+            return false;
+    }
+
+    return true;
+}
+
+void InputPluginChain::switchToPreset (const Preset& preset, std::function<void (const SwitchResult&)> done)
+{
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+
+    if (! canApplyInPlace (preset))
+    {
+        loadPresetAsync (preset, [this, t0, onDone = std::move (done)] (int loaded, int skipped)
+        {
+            SwitchResult r;
+            r.ok = loaded > 0 || skipped == 0;
+            r.loaded = loaded;
+            r.skipped = skipped;
+            r.silentMs = juce::Time::getMillisecondCounterHiRes() - t0 + muteRampSeconds * 1000.0;
+            lastSwitchSilentMs.store (r.silentMs, std::memory_order_relaxed);
+            if (onDone) onDone (r);
+        });
+        return;
+    }
+
+    ++loadGeneration; // supersede any async load
+
+    rampAndWait (0.0f, muteWaitTimeoutMs);
+    waitForGraphIdle (muteWaitTimeoutMs);
+
+    for (size_t i = 0; i < preset.slots.size(); ++i)
+        if (auto* proc = getProcessorForNode (orderedPluginNodes[i]); proc != nullptr && preset.slots[i].state.getSize() > 0)
+            proc->setStateInformation (preset.slots[i].state.getData(), (int) preset.slots[i].state.getSize());
+
+    graphIdle.store (false, std::memory_order_release);
+    targetGain.store (1.0f, std::memory_order_relaxed);
+
+    SwitchResult r;
+    r.ok = true;
+    r.inPlace = true;
+    r.loaded = (int) preset.slots.size();
+    r.silentMs = juce::Time::getMillisecondCounterHiRes() - t0 + muteRampSeconds * 1000.0;
+    lastSwitchSilentMs.store (r.silentMs, std::memory_order_relaxed);
+    if (done) done (r);
 }
 
 void InputPluginChain::loadPreset (const Preset& preset)

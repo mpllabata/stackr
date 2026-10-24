@@ -4,6 +4,9 @@ namespace
 {
     const char* const keyState    = "toneChainState";
     const char* const keyBypassed = "toneChainBypassed";
+    const char* const keyToneList = "toneListState";
+    const char* const keyQuantize = "toneQuantize";
+    const char* const keyWrap     = "toneWrap";
 
     const char* const gr7Component = "/Library/Audio/Plug-Ins/Components/Guitar Rig 7.component";
     const char* const gr7Vst3      = "/Library/Audio/Plug-Ins/VST3/Guitar Rig 7.vst3";
@@ -56,10 +59,60 @@ private:
 };
 
 //==============================================================================
+/** Adapts InputPluginChain / AudioEngine to the ToneSwitcher's backend interface. */
+class ToneStrip::ChainBackend final : public ToneSwitchBackend
+{
+public:
+    explicit ChainBackend (AudioEngine& e) : engine (e) {}
+    ~ChainBackend() override { *alive = false; }
+
+    void applyTone (const Tone& tone, std::function<void (bool, double)> done) override
+    {
+        engine.getInputPluginChain().switchToPreset (tone.preset,
+            [flag = alive, onDone = std::move (done)] (const InputPluginChain::SwitchResult& r)
+            {
+                if (*flag)   // the strip (and switcher) may have been destroyed mid-load
+                    onDone (r.ok, r.silentMs);
+            });
+    }
+
+    double msToMasterBoundary() const override
+    {
+        const auto samples = engine.getMasterSamplesToBoundary();
+        const double sr = engine.getAudioState().currentSampleRate.load (std::memory_order_relaxed);
+        return samples < 0 || sr <= 0.0 ? -1.0 : 1000.0 * (double) samples / sr;
+    }
+
+private:
+    AudioEngine& engine;
+    std::shared_ptr<bool> alive = std::make_shared<bool> (true);
+};
+
+//==============================================================================
 ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
 {
-    for (auto* b : { &loadButton, &openButton, &removeButton, &retryButton })
+    backend = std::make_unique<ChainBackend> (audioEngine);
+    switcher = std::make_unique<ToneSwitcher> (*backend, toneList,
+                                               [this] (const juce::String& id) { return findTone (id); });
+    switcher->onApplied = [this] (const Tone& tone, bool ok, double silentMs)
+    {
+        if (ok)
+        {
+            bypassed = tone.bypassed;
+            audioEngine.setToneChainEnabled (hasPlugin() && ! bypassed);
+            saveToSettings();
+            juce::Logger::writeToLog ("Tone '" + tone.name + "' applied, silent " + juce::String (silentMs, 1) + " ms");
+        }
+
+        showMessage (ok ? juce::String() : "Tone '" + tone.name + "' could not be applied", ! ok);
+        messageLabel.setTooltip (ok ? "Last tone switch was silent for " + juce::String (silentMs, 0) + " ms" : juce::String());
+        refresh();
+    };
+
+    for (auto* b : { &loadButton, &openButton, &removeButton, &retryButton, &saveToneButton, &tonesButton })
         addAndMakeVisible (*b);
+    saveToneButton.onClick = [this] { promptSaveTone(); };
+    tonesButton.onClick    = [this] { showTonesMenu(); };
     retryButton.setVisible (false);
     retryButton.onClick = [this] { retryScan(); };
 
@@ -86,6 +139,8 @@ ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
 
     removeButton.setTooltip ("Remove plugin");
 
+    reloadToneLibrary();
+    restoreToneSettings();
     refresh();
     restoreFromSettings();
 }
@@ -98,6 +153,9 @@ ToneStrip::~ToneStrip()
 void ToneStrip::shutdown()
 {
     masterReference.clear(); // pending async callbacks become no-ops
+    stopTimer();
+    backend.reset(); // late switch completions must not reach the switcher
+    saveToneSettings();
     if (hasPlugin())
         saveToSettings();
     closeEditor();
@@ -128,7 +186,8 @@ double ToneStrip::getChainLatencyMs() const
 //==============================================================================
 void ToneStrip::showMessage (const juce::String& text, bool isError)
 {
-    messageLabel.setText (text, juce::dontSendNotification);
+    hasStatus = text.isNotEmpty();
+    messageLabel.setText (hasStatus ? text : toneText, juce::dontSendNotification);
     messageLabel.setColour (juce::Label::textColourId,
                             isError ? miggy::theme::stateRec : miggy::theme::fgSecondary);
 }
@@ -149,6 +208,220 @@ void ToneStrip::refresh()
     removeButton.setEnabled (loaded && ! loading);
     bypassButton.setEnabled (loaded);
     bypassButton.setToggleState (bypassed, juce::dontSendNotification);
+    saveToneButton.setEnabled (loaded && ! loading);
+    refreshToneText();
+}
+
+//==============================================================================
+// Tones (M5)
+const Tone* ToneStrip::findTone (const juce::String& id) const
+{
+    for (const auto& t : tones)
+        if (t.id == id)
+            return &t;
+    return nullptr;
+}
+
+void ToneStrip::refreshToneText()
+{
+    if (toneList.size() == 0)
+        toneText = "No tones - dial one in, then Save tone";
+    else
+    {
+        const auto* t = findTone (toneList.getCurrentId());
+        toneText = "Tone " + juce::String (toneList.getIndex() + 1) + "/" + juce::String (toneList.size()) + ": "
+                 + (t != nullptr ? t->name : juce::String ("?"))
+                 + (switcher != nullptr && (switcher->isBusy() || switcher->hasPending()) ? "  ..." : "");
+    }
+
+    if (! hasStatus)
+        messageLabel.setText (toneText, juce::dontSendNotification);
+}
+
+void ToneStrip::afterToneRequest()
+{
+    refreshToneText();
+    saveToneSettings();
+
+    if (switcher->hasPending() || switcher->isBusy())
+        startTimer (5);
+    else
+        stopTimer();
+}
+
+void ToneStrip::timerCallback()
+{
+    switcher->tick();
+
+    if (! switcher->hasPending() && ! switcher->isBusy())
+        stopTimer();
+
+    refreshToneText();
+}
+
+void ToneStrip::reloadToneLibrary()
+{
+    juce::StringArray problems;
+    tones = toneLibrary.loadAll (&problems);
+
+    std::vector<juce::String> ids;
+    for (const auto& t : tones)
+        ids.push_back (t.id);
+    toneList.prune (ids);
+
+    if (! problems.isEmpty())
+        showMessage (juce::String (problems.size()) + " tone file(s) skipped (unreadable): "
+                         + problems.joinIntoString (", "), true);
+}
+
+void ToneStrip::promptSaveTone()
+{
+    if (! hasPlugin())
+        return;
+
+    auto* window = new juce::AlertWindow ("Save tone", "Name this tone (captures the current sound of the plugin chain):",
+                                          juce::MessageBoxIconType::NoIcon);
+    window->addTextEditor ("name", "Tone " + juce::String ((int) tones.size() + 1));
+    window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
+    window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+
+    juce::WeakReference<ToneStrip> weakSelf (this);
+    window->enterModalState (true, juce::ModalCallbackFunction::create ([weakSelf, window] (int result)
+    {
+        auto name = window->getTextEditorContents ("name").trim();
+        if (result == 1 && name.isNotEmpty())
+            if (auto* self = weakSelf.get())
+                self->saveTone (name);
+    }), true);
+}
+
+void ToneStrip::saveTone (const juce::String& name)
+{
+    if (! hasPlugin())
+        return;
+
+    Tone tone;
+    tone.name = name;
+    tone.bypassed = bypassed;
+    tone.preset = audioEngine.getInputPluginChain().savePreset (name);
+
+    if (! toneLibrary.save (tone))
+    {
+        showMessage ("Could not write the tone file in " + toneLibrary.getFolder().getFullPathName(), true);
+        return;
+    }
+
+    tones.push_back (tone);
+    toneList.add (tone.id);
+    toneList.goToId (tone.id);
+    switcher->setApplied (tone.id); // the live sound IS this tone
+    showMessage ({}, false);
+    afterToneRequest();
+}
+
+void ToneStrip::showTonesMenu()
+{
+    juce::PopupMenu menu;
+    menu.addSectionHeader ("Active tone list (tick = in list)");
+
+    for (size_t i = 0; i < tones.size(); ++i)
+        menu.addItem (100 + (int) i, tones[i].name, true, toneList.contains (tones[i].id));
+
+    if (tones.empty())
+        menu.addItem (1, "(no saved tones)", false);
+
+    const auto* current = findTone (toneList.getCurrentId());
+    menu.addSeparator();
+    menu.addItem (2, current != nullptr ? "Update \"" + current->name + "\" with the live sound" : juce::String ("Update current tone"),
+                  current != nullptr && hasPlugin());
+    menu.addItem (3, current != nullptr ? "Delete \"" + current->name + "\" from library" : juce::String ("Delete current tone"),
+                  current != nullptr);
+    menu.addSeparator();
+    menu.addItem (4, "Switch on the loop boundary", true, switcher->quantizeToLoop);
+    menu.addItem (5, "Wrap around at the ends", true, toneList.wrap);
+
+    juce::WeakReference<ToneStrip> weakSelf (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (tonesButton), [weakSelf] (int r)
+    {
+        auto* self = weakSelf.get();
+        if (self == nullptr || r == 0)
+            return;
+
+        if (r >= 100)
+        {
+            if (static_cast<size_t> (r - 100) < self->tones.size())
+            {
+                const auto& id = self->tones[(size_t) (r - 100)].id;
+                if (self->toneList.contains (id))
+                    self->toneList.remove (id);
+                else
+                    self->toneList.add (id);
+            }
+        }
+        else if (r == 2 || r == 3)
+        {
+            auto id = self->toneList.getCurrentId();
+            for (auto& t : self->tones)
+            {
+                if (t.id != id)
+                    continue;
+
+                if (r == 2)
+                {
+                    t.preset = self->audioEngine.getInputPluginChain().savePreset (t.name);
+                    t.bypassed = self->bypassed;
+                    self->toneLibrary.save (t);
+                    self->switcher->setApplied (t.id);
+                }
+                else
+                {
+                    self->toneLibrary.remove (id);
+                    self->toneList.remove (id);
+                    self->tones.erase (std::remove_if (self->tones.begin(), self->tones.end(),
+                                                       [&id] (const Tone& x) { return x.id == id; }),
+                                       self->tones.end());
+                }
+                break;
+            }
+        }
+        else if (r == 4)
+            self->switcher->quantizeToLoop = ! self->switcher->quantizeToLoop;
+        else if (r == 5)
+            self->toneList.wrap = ! self->toneList.wrap;
+
+        self->afterToneRequest();
+    });
+}
+
+void ToneStrip::saveToneSettings()
+{
+    auto* settings = audioEngine.getUserSettings();
+    if (settings == nullptr)
+        return;
+
+    settings->setValue (keyToneList, toneList.serialise());
+    settings->setValue (keyQuantize, switcher->quantizeToLoop);
+    settings->setValue (keyWrap, toneList.wrap);
+    settings->saveIfNeeded();
+}
+
+void ToneStrip::restoreToneSettings()
+{
+    auto* settings = audioEngine.getUserSettings();
+    if (settings == nullptr)
+        return;
+
+    const bool wrap = settings->getBoolValue (keyWrap, false);
+    toneList = ToneList::deserialise (settings->getValue (keyToneList));
+    toneList.wrap = wrap;
+
+    std::vector<juce::String> ids;
+    for (const auto& t : tones)
+        ids.push_back (t.id);
+    toneList.prune (ids);
+
+    switcher->quantizeToLoop = settings->getBoolValue (keyQuantize, false);
+    switcher->setApplied (toneList.getCurrentId()); // the restored chain state is the last live sound
 }
 
 //==============================================================================
@@ -429,6 +702,10 @@ void ToneStrip::resized()
     bypassButton.setBounds (area.removeFromLeft (78));
     area.removeFromLeft (6);
     removeButton.setBounds (area.removeFromLeft (28));
+    area.removeFromLeft (6);
+    saveToneButton.setBounds (area.removeFromLeft (74));
+    area.removeFromLeft (6);
+    tonesButton.setBounds (area.removeFromLeft (54));
     area.removeFromLeft (6);
     if (retryButton.isVisible())
     {

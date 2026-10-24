@@ -86,6 +86,13 @@ public:
         masterLength.store (lengthSamples, std::memory_order_release);
     }
 
+    /** Samples until the next master-loop boundary as of the last audio block; -1 when there is no
+        running master timeline. Message thread (relaxed read; stale by up to one block). */
+    int64_t getMasterSamplesToBoundary() const noexcept
+    {
+        return masterSamplesToBoundary.load (std::memory_order_relaxed);
+    }
+
     /** Convenience: number of tracks. */
     static constexpr int getNumTracks() { return NUM_TRACKS; }
 
@@ -149,6 +156,7 @@ private:
     std::atomic<int>     masterTrack  { 0 };
     int64_t rtMasterLength = 0;
     int64_t rtClock = 0;
+    std::atomic<int64_t> masterSamplesToBoundary { -1 }; // audio thread -> message thread (tone switch quantize)
 
     // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
     juce::AudioBuffer<float> scratchOutput;
