@@ -2,6 +2,7 @@
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "TrackState.h"
 #include "RcSync.h"
+#include <atomic>
 #include <vector>
 
 //==============================================================================
@@ -173,6 +174,11 @@ private:
     // Click suppression (audio thread only): short fades at the loop seam when a
     // recording closes, and a ramped overdub gain so punch-in/out never steps.
     void applySeamFades();
+    // Set (message thread) when a recording closes, cleared by whoever applies the seam
+    // fades first: the audio thread's next block, or startOverdub() if the user overdubs
+    // before that block ran (so the undo snapshot always includes the fades). Both paths
+    // act under bufferSwapLock, so the fades are applied exactly once.
+    std::atomic<bool> seamFadesPending { false };
     void mixOverdubInput (float* dest, const float* src, int numSamples,
                           float inputGain, float targetEnvelope);
     LoopState lastProcessedState = LoopState::Empty;

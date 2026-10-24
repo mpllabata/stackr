@@ -7,6 +7,7 @@
 #include "Theme.h"
 
 #include <memory>
+#include <vector>
 
 //==============================================================================
 /**
@@ -14,7 +15,7 @@
 
     [ Load Guitar Rig 7 | <name> ] [Open] [Bypass] [x] <status message>
 
-    Message thread only. Loads GR7 directly by file (no plugin scan), keeps the
+    Message thread only. Probes GR7 by file in a child process (crash-safe, see PluginScan.h), keeps the
     plugin editor in a separate window, drives AudioEngine::setToneChainEnabled
     and persists the chain state in the app settings:
       "toneChainState"    base64 of InputPluginChain::saveState()
@@ -42,6 +43,9 @@ private:
     class EditorWindow;
 
     void loadGuitarRig();
+    void probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index);
+    void loadProbed (const juce::PluginDescription& probed);
+    void retryScan();
     void removePlugin();
     void openEditor();
     void closeEditor();
@@ -59,6 +63,7 @@ private:
     juce::TextButton loadButton { "Load Guitar Rig 7" };
     juce::TextButton openButton { "Open" };
     juce::TextButton removeButton { juce::String::fromUTF8 ("\xC3\x97") };
+    juce::TextButton retryButton { "Retry" };   // shown only when the plugin was blacklisted
     juce::ToggleButton bypassButton { "Bypass" };
     juce::Label messageLabel;
 

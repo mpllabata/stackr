@@ -39,6 +39,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Midi/PedalMidiParser.cpp
     Source/Midi/MidiPedalController.cpp
     Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
@@ -112,6 +113,7 @@ add_test(NAME MidiPedalTests COMMAND MidiPedalTests)
 add_executable(InputPluginChainTests
     Tests/InputPluginChainTests.cpp
     Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
 )
 target_compile_definitions(InputPluginChainTests PRIVATE
     JUCE_PLUGINHOST_VST3=1
@@ -130,3 +132,25 @@ if(APPLE)
     target_link_libraries(InputPluginChainTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME InputPluginChainTests COMMAND InputPluginChainTests)
+
+add_executable(PluginScanTests
+    Tests/PluginScanTests.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(PluginScanTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(PluginScanTests PRIVATE -UNDEBUG)
+target_include_directories(PluginScanTests PRIVATE Source/Audio)
+target_link_libraries(PluginScanTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_processors juce::juce_core juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(PluginScanTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME PluginScanTests COMMAND PluginScanTests)

@@ -58,8 +58,15 @@ private:
 //==============================================================================
 ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
 {
-    for (auto* b : { &loadButton, &openButton, &removeButton })
+    for (auto* b : { &loadButton, &openButton, &removeButton, &retryButton })
         addAndMakeVisible (*b);
+    retryButton.setVisible (false);
+    retryButton.onClick = [this] { retryScan(); };
+
+    // Persist the scan blacklist next to the app settings (a plugin that crashed the probe stays blocked).
+    audioEngine.getInputPluginChain().getBlacklist().setFile (
+        juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+            .getChildFile ("Stackr").getChildFile ("PluginBlacklist.xml"));
 
     addAndMakeVisible (bypassButton);
     bypassButton.setColour (juce::ToggleButton::textColourId, miggy::theme::fgPrimary);
@@ -161,25 +168,71 @@ void ToneStrip::loadGuitarRig()
     }
 
     auto& chain = audioEngine.getInputPluginChain();
-    auto types = chain.findPluginTypesInFile (file);
+    auto& blacklist = chain.getBlacklist();
 
-    // If the AU bundle yielded nothing usable, try the VST3 as a fallback.
-    if (pickEffect (types) == nullptr && file != juce::File (gr7Vst3) && juce::File (gr7Vst3).exists())
-        types = chain.findPluginTypesInFile (juce::File (gr7Vst3));
+    // Candidates in preference order; blacklisted ones (crashed/hung the scanner) are skipped.
+    std::vector<juce::File> candidates;
+    for (auto* path : { gr7Component, gr7Vst3 })
+        if (juce::File (path).exists() && ! blacklist.contains (juce::File (path).getFullPathName()))
+            candidates.emplace_back (path);
 
-    const auto* description = pickEffect (types);
-    if (description == nullptr)
+    if (candidates.empty())
     {
-        showMessage ("Guitar Rig 7 found, but no usable effect type could be read from it", true);
+        showMessage ("Guitar Rig 7 crashed the plugin scanner and is blocked - press Retry to try again", true);
+        retryButton.setVisible (true);
+        resized();
         return;
     }
 
     loading = true;
-    showMessage ("Loading " + description->name + " (" + description->pluginFormatName + ")...", false);
+    showMessage ("Scanning Guitar Rig 7 (safe mode)...", false);
     refresh();
+    probeCandidate (std::make_shared<std::vector<juce::File>> (std::move (candidates)), 0);
+}
+
+// Probes candidates[index] in a child process; falls through to the next on failure/no effect type.
+void ToneStrip::probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index)
+{
+    auto& chain = audioEngine.getInputPluginChain();
+
+    if (index >= candidates->size())
+    {
+        loading = false;
+        const bool blocked = chain.getBlacklist().contains ((*candidates)[0].getFullPathName());
+        showMessage (blocked ? "Guitar Rig 7 crashed the plugin scanner and was blocked - press Retry to try again"
+                             : "Guitar Rig 7 found, but no usable effect type could be read from it", true);
+        retryButton.setVisible (blocked);
+        resized();
+        refresh();
+        return;
+    }
 
     juce::WeakReference<ToneStrip> weakSelf (this);
-    chain.addPluginAsync (*description, [weakSelf] (InputPluginChain::NodeID id, const juce::String& error)
+    chain.scanFileAsync ((*candidates)[index],
+        [weakSelf, candidates, index] (std::shared_ptr<juce::OwnedArray<juce::PluginDescription>> types,
+                                       const juce::String&)
+        {
+            auto* self = weakSelf.get();
+            if (self == nullptr)
+                return;
+
+            const auto* description = pickEffect (*types);
+            if (description == nullptr)
+            {
+                self->probeCandidate (candidates, index + 1);
+                return;
+            }
+
+            self->showMessage ("Loading " + description->name + " (" + description->pluginFormatName + ")...", false);
+            self->loadProbed (*description);
+        });
+}
+
+void ToneStrip::loadProbed (const juce::PluginDescription& probed)
+{
+    auto& chain = audioEngine.getInputPluginChain();
+    juce::WeakReference<ToneStrip> weakSelf (this);
+    chain.addPluginAsync (probed, [weakSelf] (InputPluginChain::NodeID id, const juce::String& error)
     {
         auto* self = weakSelf.get();
         if (self == nullptr)
@@ -203,6 +256,17 @@ void ToneStrip::loadGuitarRig()
     });
 }
 
+void ToneStrip::retryScan()
+{
+    auto& blacklist = audioEngine.getInputPluginChain().getBlacklist();
+    blacklist.remove (juce::File (gr7Component).getFullPathName());
+    blacklist.remove (juce::File (gr7Vst3).getFullPathName());
+    retryButton.setVisible (false);
+    resized();
+    loadGuitarRig();
+}
+
+//==============================================================================
 void ToneStrip::removePlugin()
 {
     closeEditor(); // the editor must die before its processor
@@ -353,6 +417,12 @@ void ToneStrip::resized()
     bypassButton.setBounds (area.removeFromLeft (78));
     area.removeFromLeft (6);
     removeButton.setBounds (area.removeFromLeft (28));
-    area.removeFromLeft (10);
+    area.removeFromLeft (6);
+    if (retryButton.isVisible())
+    {
+        retryButton.setBounds (area.removeFromLeft (56));
+        area.removeFromLeft (6);
+    }
+    area.removeFromLeft (4);
     messageLabel.setBounds (area);
 }

@@ -395,6 +395,41 @@ int main()
         assert (maxJump < 0.02f); // would be ~1.0 at each wrap without fades
     }
 
+    // ---- Undo seam continuity: overdubbing immediately after closing a recording (before the
+    // audio thread ran its post-record block) must still snapshot the FADED loop, so undo
+    // restores a click-free seam. ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+
+        const int N = 2000;
+        std::vector<float> ramp ((size_t) N);
+        for (int i = 0; i < N; ++i)
+            ramp[(size_t) i] = -0.5f + static_cast<float> (i) / static_cast<float> (N - 1);
+        StereoOutput recOut (N);
+        engine.processBlock (ramp.data(), recOut.ptrs, 2, N, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+        engine.startOverdub();   // no audio block in between
+
+        std::vector<float> od ((size_t) 100, 0.0f);
+        for (int b = 0; b < 40; ++b)
+        {
+            StereoOutput out (100);
+            engine.processBlock (od.data(), out.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+        }
+        engine.stopOverdub();
+        engine.undoOverdub();
+
+        const auto& buf = engine.getLoopBuffer();
+        assert (nearlyEqual (buf.getSample (0, 0), 0.0f));
+        assert (nearlyEqual (buf.getSample (0, N - 1), 0.0f));
+        assert (nearlyEqual (buf.getSample (0, 1000), ramp[1000]));
+        // Wrap-around step is small (no ~1.0 jump).
+        assert (std::fabs (buf.getSample (0, 0) - buf.getSample (0, N - 1)) < 0.02f);
+    }
+
     // ---- Overdub punch ramps: input ramps in over ~5 ms on punch-in and out
     // on punch-out instead of stepping. ----
     {

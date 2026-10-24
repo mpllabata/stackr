@@ -1,0 +1,234 @@
+// PluginScan tests -- plain asserts. Pure helpers (args, result XML, blacklist) plus
+// real child processes: this very executable doubles as the scan child
+// (--scan-plugin ...), and /bin tools stand in for crashing / hanging scanners.
+
+#include "PluginScan.h"
+
+#include <cassert>
+#include <cstdio>
+
+using namespace pluginscan;
+
+namespace
+{
+juce::File selfExe() { return juce::File::getSpecialLocation (juce::File::currentExecutableFile); }
+
+void testArgs()
+{
+    ScanArgs a;
+    assert (! parseScanArgs (juce::StringArray { "app" }, a));
+    assert (! parseScanArgs (juce::StringArray { "app", "--scan-plugin", "VST3" }, a));          // incomplete
+    assert (! parseScanArgs (juce::StringArray { "app", "--scan-plugin", "--scan-out", "x" }, a));
+
+    assert (parseScanArgs (juce::StringArray { "app", "--scan-plugin", "VST3", "/x/Foo.vst3" }, a));
+    assert (a.format == "VST3" && a.path == "/x/Foo.vst3" && a.outFile.isEmpty());
+
+    ScanArgs in { "AudioUnit", "/Library/Audio/Plug-Ins/Components/My Amp.component", "/tmp/out.xml" };
+    ScanArgs rt;
+    assert (parseScanArgs (makeScanArgs (in), rt));
+    assert (rt.format == in.format && rt.path == in.path && rt.outFile == in.outFile);
+
+    // Raw command line with a quoted path containing spaces (JUCEApplication::initialise form).
+    ScanArgs q;
+    assert (parseScanArgs (juce::String ("--scan-plugin VST3 \"/a b/Foo.vst3\" --scan-out \"/t m/o.xml\""), q));
+    assert (q.format == "VST3" && q.path == "/a b/Foo.vst3" && q.outFile == "/t m/o.xml");
+    assert (! parseScanArgs (juce::String (""), q));
+}
+
+void testResultRoundTrip()
+{
+    juce::OwnedArray<juce::PluginDescription> types;
+    auto* d = new juce::PluginDescription();
+    d->name = "Guitar Rig 7";
+    d->pluginFormatName = "VST3";
+    d->fileOrIdentifier = "/Library/Audio/Plug-Ins/VST3/Guitar Rig 7.vst3";
+    d->isInstrument = false;
+    d->numInputChannels = 2;
+    d->numOutputChannels = 2;
+    d->uniqueId = 1234;
+    types.add (d);
+
+    const auto text = serialiseResult (types);
+    juce::OwnedArray<juce::PluginDescription> back;
+    assert (parseResult (text, back));
+    assert (back.size() == 1 && back[0]->name == "Guitar Rig 7" && back[0]->fileOrIdentifier == d->fileOrIdentifier);
+
+    juce::OwnedArray<juce::PluginDescription> empty;
+    assert (parseResult (serialiseResult (empty), back) && back.isEmpty());
+
+    juce::OwnedArray<juce::PluginDescription> bad;
+    assert (! parseResult ("", bad));
+    assert (! parseResult ("garbage", bad));
+    assert (! parseResult (text.substring (0, text.length() / 2), bad));   // truncated by a crash
+    assert (! parseResult ("<OTHER/>", bad));
+}
+
+void testBlacklist()
+{
+    auto file = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                    .getNonexistentChildFile ("stackr-blacklist", ".xml", false);
+    {
+        Blacklist b;
+        b.setFile (file);
+        assert (! b.contains ("/p/A.vst3"));
+        b.add ("/p/A.vst3", "crashed");
+        b.add ("/p/B.vst3", "timed out");
+        b.add ("/p/A.vst3", "crashed again");   // dedup
+        assert (b.getEntries().size() == 2);
+    }
+    {
+        Blacklist b;   // fresh instance reloads from disk
+        b.setFile (file);
+        assert (b.contains ("/p/A.vst3") && b.contains ("/p/B.vst3"));
+        assert (b.remove ("/p/A.vst3"));         // "retry"
+        assert (! b.remove ("/p/A.vst3"));
+    }
+    {
+        Blacklist b;
+        b.setFile (file);
+        assert (! b.contains ("/p/A.vst3") && b.contains ("/p/B.vst3"));
+        b.clear();
+    }
+    {
+        Blacklist b;
+        b.setFile (file);
+        assert (b.getEntries().empty());
+    }
+    file.deleteFile();
+
+    Blacklist mem;   // no file => in-memory, no crash
+    mem.add ("x", "y");
+    assert (mem.contains ("x"));
+}
+
+void testChildScanner()
+{
+    // Real child = this executable with an invalid path: must fail cleanly, not crash the parent.
+    ChildScanner self ([] (const ScanArgs& a)
+    {
+        juce::StringArray c { selfExe().getFullPathName() };
+        c.addArray (makeScanArgs (a));
+        return c;
+    });
+    auto bad = self.scan ({ "VST3", "/definitely/not/here.vst3", {} }, 20000);
+    assert (! bad.ok && ! bad.timedOut && bad.error.isNotEmpty());
+
+    auto unknownFormat = self.scan ({ "NoSuchFormat", "/x", {} }, 20000);
+    assert (! unknownFormat.ok);
+
+    // Child that exits 0 and writes a valid empty result.
+    ChildScanner good ([] (const ScanArgs& a)
+    {
+        return juce::StringArray { "/bin/sh", "-c", "printf '<STACKR_SCAN/>' > \"$0\"", a.outFile };
+    });
+    auto ok = good.scan ({ "VST3", "/x", {} }, 20000);
+    assert (ok.ok && ok.types.isEmpty());
+
+    // Exit 0 but no result file (e.g. it never got to write): failure.
+    ChildScanner silent ([] (const ScanArgs&) { return juce::StringArray { "/usr/bin/true" }; });
+    assert (! silent.scan ({ "VST3", "/x", {} }, 20000).ok);
+
+    // Crash (killed by signal => non-zero).
+    ChildScanner crash ([] (const ScanArgs&) { return juce::StringArray { "/bin/sh", "-c", "kill -SEGV $$" }; });
+    assert (! crash.scan ({ "VST3", "/x", {} }, 20000).ok);
+
+    // Hang -> timeout, child killed.
+    ChildScanner hang ([] (const ScanArgs&) { return juce::StringArray { "/bin/sleep", "30" }; });
+    const auto t0 = juce::Time::getMillisecondCounter();
+    auto to = hang.scan ({ "VST3", "/x", {} }, 300);
+    assert (to.timedOut && ! to.ok);
+    assert (juce::Time::getMillisecondCounter() - t0 < 5000);
+
+    // Missing executable.
+    ChildScanner none ([] (const ScanArgs&) { return juce::StringArray { "stackr-no-such-exe" }; });
+    assert (! none.scan ({ "VST3", "/x", {} }, 2000).ok);
+}
+
+void pump (const bool& flag, int maxMs)
+{
+    const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) maxMs;
+    while (! flag && juce::Time::getMillisecondCounter() < end)
+        juce::MessageManager::getInstance()->runDispatchLoopUntil (20);
+}
+
+void testScannerBlacklistsFailure()
+{
+    auto fake = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                    .getNonexistentChildFile ("StackrFake", ".vst3", false);
+    fake.createDirectory();
+
+    juce::AudioPluginFormatManager formats;
+    juce::addDefaultFormatsToManager (formats);
+    juce::KnownPluginList list;
+    Blacklist blacklist;
+    int launches = 0;
+
+    {
+        Scanner scanner (list, blacklist);
+        scanner.setTimeoutMs (20000);
+        scanner.setCommandBuilder ([&launches] (const ScanArgs&)
+        {
+            ++launches;
+            return juce::StringArray { "/bin/sh", "-c", "kill -SEGV $$" };   // a plugin that crashes the probe
+        });
+
+        bool done = false;
+        juce::String err;
+        size_t numTypes = 99;
+        scanner.scanFileAsync (formats, fake, [&] (auto types, const juce::String& e)
+        {
+            numTypes = (size_t) types->size();
+            err = e;
+            done = true;
+        });
+        pump (done, 20000);
+        assert (done && numTypes == 0 && err.isNotEmpty());
+        assert (blacklist.contains (fake.getFullPathName()));
+        assert (list.getNumTypes() == 0);
+        assert (launches == 1);
+
+        // Second attempt: refused without launching anything.
+        done = false;
+        scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String& e) { err = e; done = true; });
+        pump (done, 20000);
+        assert (done && err == "blacklisted" && launches == 1);
+
+        // Retry: removing it from the blacklist lets it be probed again (and a good child adds it).
+        assert (blacklist.remove (fake.getFullPathName()));
+        scanner.setCommandBuilder ([&launches] (const ScanArgs& a)
+        {
+            ++launches;
+            return juce::StringArray { "/bin/sh", "-c", "printf '<STACKR_SCAN/>' > \"$0\"", a.outFile };
+        });
+        done = false;
+        scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String& e) { err = e; done = true; });
+        pump (done, 20000);
+        assert (done && launches == 2 && ! blacklist.contains (fake.getFullPathName()));
+    }
+
+    fake.deleteRecursively();
+}
+}
+
+int main (int argc, char** argv)
+{
+    juce::ScopedJuceInitialiser_GUI juceInit;
+
+    // Child mode: this executable is its own scan child for testChildScanner().
+    juce::StringArray args;
+    for (int i = 0; i < argc; ++i)
+        args.add (argv[i]);
+
+    ScanArgs childArgs;
+    if (parseScanArgs (args, childArgs))
+        return runScanChild (childArgs);
+
+    testArgs();
+    testResultRoundTrip();
+    testBlacklist();
+    testChildScanner();
+    testScannerBlacklistsFailure();
+
+    std::printf ("PluginScanTests: all checks passed\n");
+    return 0;
+}
