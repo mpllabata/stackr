@@ -113,7 +113,7 @@ juce::String toJson (const Song& s)
     o->setProperty ("order", s.order);
     o->setProperty ("created", juce::String (s.createdMs));
     o->setProperty ("toneIds", idsToVar (s.toneIds));
-    o->setProperty ("sections", optObject (s.sections));
+    o->setProperty ("groups", optObject (s.groups));
     o->setProperty ("pedalLayout", optObject (s.pedal));
     o->setProperty ("tempo", optObject (s.tempo));
     o->setProperty ("drums", optObject (s.drums));
@@ -137,7 +137,9 @@ bool fromJson (const juce::String& text, Song& out)
     s.order = (int) o->getProperty ("order");
     s.createdMs = o->getProperty ("created").toString().getLargeIntValue();
     s.toneIds = varToIds (o->getProperty ("toneIds"));
-    s.sections = optObject (o->getProperty ("sections"));
+    s.groups = optObject (o->getProperty ("groups"));
+    if (! s.groups.isObject())                          // songs saved before M12 (sections): GroupsConfig::fromJson migrates it
+        s.groups = optObject (o->getProperty ("sections"));
     s.pedal = optObject (o->getProperty ("pedalLayout"));
     s.tempo = optObject (o->getProperty ("tempo"));
     s.drums = optObject (o->getProperty ("drums"));

@@ -186,36 +186,11 @@ void DrumController::playFill()
 
 DrumController::RecordPlan DrumController::planFirstLoop (int configuredCountInBars)
 {
-    RecordPlan plan;
     if (! hasGroove() || host.gridBarSamples() <= 0)
-        return plan;
+        return {};
     if (isPreviewing())
         stopPreview();
-    auto& ctl = engine.getDrums().control();
-    plan.drumsDrive = true;
-
-    if (isRunning())
-    {
-        plan.countInBars = 1;           // the running drums ARE the count-in (the engine waits for their downbeat)
-        return plan;
-    }
-    switch (current.start)
-    {
-        case StartMode::AfterCountIn:
-            plan.countInBars = std::max (1, configuredCountInBars);
-            ctl.stopAtLoopStart.store (current.countInOnly);
-            ctl.requestStart (StartKind::AtBoundary);
-            break;
-        case StartMode::WithFirstLoop:
-            plan.countInBars = configuredCountInBars;   // clicks count in, the drums come in with the loop
-            ctl.requestStart (StartKind::AtLoopStart);
-            break;
-        case StartMode::OnPedal:
-            plan.drumsDrive = false;                    // untouched flow: the drummer is started by hand
-            plan.countInBars = -1;
-            break;
-    }
-    return plan;
+    return drums::planFirstLoop (engine.getDrums().control(), current.start, current.countInOnly, isRunning(), configuredCountInBars);
 }
 
 //==============================================================================

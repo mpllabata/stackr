@@ -35,7 +35,7 @@ Formats: groove JSON `stackr-groove` v1 (ppq 480, ticks relative to the pattern 
 | Piece | Role |
 |---|---|
 | `RtHandoff<T>` | Publishes immutable objects (kits, grooves) to the audio thread: `publish()` (msg) -> `poll()` (audio, adopts; the old object goes to a `retired` slot and is NEVER freed on the audio thread) -> `collect()` (msg frees). Adoption waits while the retired slot is occupied. |
-| `DrumSampler` | Custom one-shot voices (24, preallocated). Velocity layers + round robin, per-note gain table, hi-hat choke group (closed/pedal fade the open hat over 8 ms; an open hat retriggers itself), oldest-voice steal (hard cut), sample-offset starts inside the block. Kits are preloaded float stereo at the device rate (resampled at load). A kit swap silences voices (they point into the old kit). |
+| `DrumSampler` | Custom one-shot voices (24, preallocated). Velocity layers + round robin, per-note gain table, hi-hat choke group (closed/pedal fade the open hat over 8 ms; an open hat retriggers itself), oldest-voice steal that FADES (CHOKE_MS; 8 spare slots so the new note is never delayed), a kit built for another rate than the device's is ignored (silent, never wrong-pitched) until the controller publishes a matching one, sample-offset starts inside the block. Kits are preloaded float stereo at the device rate (resampled at load: zero-padded input, 4-pole low-pass when downsampling). A kit swap silences voices (they point into the old kit). |
 | `DrumPatternPlayer` | Pure scheduler. `pos` = samples since start, bar index = pos / barSamples. Each bar's events found by binary search (no cursor state: block sizes, mid-bar starts and tempo changes can't desync). Groove bar = bar `index % bars`; fill replaces a whole bar (see below). Tempo change re-scales `pos` so the bar phase is kept. |
 | `DrumEngine` | Sampler + song player + preview player, the audio-thread commands (serial counters in `DrumControl`), start timing and lattice following. |
 | `DrumController` | Message thread: current `DrumSettings`, groove/kit publication, kit (re)load on a worker (also after a device sample-rate change), start/stop/fill/preview, favourites. |
@@ -64,9 +64,11 @@ lock-step with zero drift. The engine ties them together at the moments that mat
    joins at the recording's position (within 4096 samples).
 4. **Start with loops playing** (pedal / button, `AtBoundary`): the drums start on the next bar line of the master
    clock, computed from the lattice position of the block.
-5. **Following.** While running and the loops provide a lattice position >= 0, a mismatch larger than 4096 samples
-   (e.g. after Stop/Resume restarted the master clock at 0) snaps the drums onto the loops' bar phase; a smaller offset
-   (latency compensation) is left alone so a hit is never skipped or doubled.
+5. **Following.** The moment the loop starts (end of a count-in, first block of a recording, resume after a stop) the
+   drum position is set to the lattice position unconditionally, so drum bar 0 = the loop's bar 0 and fills / groove
+   bar parity count from the loop (the count-in is pre-roll). Afterwards a mismatch larger than 4096 samples snaps the
+   drums back; a smaller offset (latency compensation) is left alone so a hit is never skipped or doubled. A start
+   with loops playing begins at the lattice position (bar-aligned), not at 0.
 6. **Count-in only** (`stopAtLoopStart`): the drums stop on the first block after the count-in ends.
 
 "Loops snap to bars" is the existing M8 `stopRecordingToGrid`; "groups switch on the downbeat" (M13 groups) uses
@@ -79,11 +81,24 @@ the fill pattern, then the groove resumes. *Every N bars* (4 or 8): in each grou
 start / lattice bar index) the LAST bar is the fill. A groove without a fill ignores requests. Ringing voices of the
 replaced bar are not cut.
 
+### Waiting commands
+
+A start or preview requested while its groove is still waiting in the hand-off (retired slot not yet collected) is deferred
+until it is adopted, so the previous groove never plays. A cancelled count-in / recording, a second press on an armed track,
+a track clear and clear-all drop a waiting `AtLoopStart` (`DrumControl::requestCancelArm`, and the engine does it itself when
+it sees a count-in cancelled).
+
+### Pre-downbeat hits
+
+GMD hits slightly before the downbeat keep a NEGATIVE tick in the JSON. They play at the end of the pattern when it loops
+(as before) and, new, at the very start on the first pass and at the start of a fill bar, so the first kick is not lost.
+
 ### Output / recording
 
 Drums are added to the OUTPUT after every track consumed the input (`AudioEngine::audioDeviceIOCallbackWithContext`,
 after `renderClick`). Loops record `input` / tone-chain output only, so drums can never be recorded (tested sample for
-sample). Post-FX/drum recording stays a separate open question. Level: `DrumControl::level` (0..1, x1.2 gain).
+sample). Post-FX/drum recording stays a separate open question. Level: `DrumControl::level` (0..1, x1.2 gain). The drum bus is rendered on its own, soft-limited (transparent below 0.8,
+never above 1.0) and then added, so full level can't clip by itself; a mono output gets (L+R)/2.
 Muted during a loopback latency measurement.
 
 ### Preview

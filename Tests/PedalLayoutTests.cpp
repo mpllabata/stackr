@@ -66,21 +66,38 @@ int main()
         assert (actionLabel ({ PedalActionId::DrumsStartStop, 0 }).find ("coming soon") == std::string::npos);
     }
 
-    // --- Section actions: no longer placeholders; the section index persists ---
+    // --- Group actions (M12): not placeholders; the group index persists; old section names still load ---
     {
-        assert (! pedalActionIsPlaceholder (PedalActionId::SwitchSection));
-        assert (! pedalActionIsPlaceholder (PedalActionId::NextSection));
-        assert (actionLabel ({ PedalActionId::SwitchSection, 1 }) == "Switch to section 2");
+        assert (! pedalActionIsPlaceholder (PedalActionId::SwitchGroup));
+        assert (! pedalActionIsPlaceholder (PedalActionId::NextStep));
+        assert (! pedalActionIsPlaceholder (PedalActionId::PrevStep));
+        assert (actionLabel ({ PedalActionId::SwitchGroup, 1 }) == "Switch to group B");
         auto l = PedalLayout::makeDefault();
-        l.button (0).setAction (PedalGesture::Tap, { PedalActionId::SwitchSection, 2 });
-        l.button (1).setAction (PedalGesture::Tap, { PedalActionId::NextSection, 0 });
+        l.button (0).setAction (PedalGesture::Tap, { PedalActionId::SwitchGroup, 2 });
+        l.button (1).setAction (PedalGesture::Tap, { PedalActionId::NextStep, 0 });
+        l.button (2).setAction (PedalGesture::Tap, { PedalActionId::PrevStep, 0 });
         auto back = PedalLayout::fromJson (l.toJson());
         assert (back.has_value());
-        assert (back->button (0).tap == (PedalActionRef { PedalActionId::SwitchSection, 2 }));
-        assert (back->button (1).tap.id == PedalActionId::NextSection);
+        assert (back->button (0).tap == (PedalActionRef { PedalActionId::SwitchGroup, 2 }));
+        assert (back->button (1).tap.id == PedalActionId::NextStep && back->button (2).tap.id == PedalActionId::PrevStep);
         int switchEntries = 0;
-        for (auto a : actionCatalog (4)) if (a.id == PedalActionId::SwitchSection) ++switchEntries;
+        for (auto a : actionCatalog (4)) if (a.id == PedalActionId::SwitchGroup) ++switchEntries;
         assert (switchEntries == 4);
+        // layouts saved by the section version map onto the group actions
+        assert (actionIdFromString ("switch_section") == PedalActionId::SwitchGroup);
+        assert (actionIdFromString ("next_section") == PedalActionId::NextStep);
+        auto json = l.toJson();
+        const std::pair<std::string, std::string> renames[] = { { "switch_group", "switch_section" }, { "next_step", "next_section" } };
+        for (const auto& pr : renames)
+        {
+            const std::string& from = pr.first;
+            const std::string& to = pr.second;
+            for (size_t at = json.find (from); at != std::string::npos; at = json.find (from, at + to.size()))
+                json.replace (at, from.size(), to);
+        }
+        auto old = PedalLayout::fromJson (json);
+        assert (old.has_value() && old->button (0).tap == (PedalActionRef { PedalActionId::SwitchGroup, 2 }));
+        assert (old->button (1).tap.id == PedalActionId::NextStep);
     }
 
     // --- setNumButtons clamps; shrinking drops buttons ---

@@ -26,8 +26,8 @@ juce::String toJson (const SessionModel& m)
     root->setProperty ("masterTrack", m.masterTrack);
     if (m.toneId.isNotEmpty())
         root->setProperty ("toneId", m.toneId);
-    if (! m.sections.isVoid())
-        root->setProperty ("sections", m.sections);
+    if (! m.groups.isVoid())
+        root->setProperty ("groups", m.groups);
     if (! m.tempo.isVoid())
         root->setProperty ("tempo", m.tempo);
     if (m.drums.isObject())
@@ -117,8 +117,10 @@ ParseResult fromJson (const juce::String& text)
     r.model.appVersion = root["appVersion"].toString();
     r.model.savedAt    = root["savedAt"].toString();
     r.model.toneId     = root["toneId"].toString();
-    if (root["sections"].isObject())
-        r.model.sections = root["sections"];
+    if (root["groups"].isObject())
+        r.model.groups = root["groups"];
+    else if (root["sections"].isObject())       // sessions saved before M12: GroupsConfig::fromJson migrates it
+        r.model.groups = root["sections"];
     if (root["tempo"].isObject())
         r.model.tempo = root["tempo"];
     if (root["drums"].isObject())

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "DrumPlayer.h"
+#include "DrumSettings.h"
 #include "DrumSampler.h"
 
 #include <atomic>
@@ -68,6 +69,42 @@ struct DrumControl
         previewSerial.fetch_add (1, std::memory_order_release);
     }
 };
+
+/** How a first-loop record press arms the drums (shared by MainComponent via DrumController and the virtual-gig mirror).
+    drumsDrive: the drums take part in this recording. countInBars: bars of count-in to use (0 = start on the press,
+    -1 = leave the configured count-in alone). Call BEFORE arming / starting the recording. */
+struct RecordPlan
+{
+    bool drumsDrive = false;
+    int countInBars = -1;
+};
+
+inline RecordPlan planFirstLoop (DrumControl& ctl, StartMode mode, bool countInOnly, bool drumsRunning, int configuredCountInBars)
+{
+    RecordPlan plan;
+    plan.drumsDrive = true;
+    if (drumsRunning)
+    {
+        plan.countInBars = 1;           // the running drums ARE the count-in (the engine waits for their downbeat)
+        return plan;
+    }
+    switch (mode)
+    {
+        case StartMode::AfterCountIn:
+            plan.countInBars = configuredCountInBars > 1 ? configuredCountInBars : 1;
+            ctl.stopAtLoopStart.store (countInOnly);
+            ctl.requestStart (StartKind::AtBoundary);
+            break;
+        case StartMode::WithFirstLoop:
+            plan.countInBars = configuredCountInBars;   // clicks count in, the drums come in with the loop
+            ctl.requestStart (StartKind::AtLoopStart);
+            break;
+        case StartMode::OnPedal:
+            plan.drumsDrive = false;                    // untouched flow: the drummer is started by hand
+            break;
+    }
+    return plan;
+}
 
 /** What the engine needs to know about the loop lattice for one block. */
 struct BlockInfo

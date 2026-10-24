@@ -30,9 +30,11 @@ enum class PedalActionId
     SelectNextTrack,
     SelectPrevTrack,
 
-    // --- Sections (PedalActionRef::track is the 0-based SECTION for SwitchSection) ---
-    SwitchSection,     ///< queue a switch to section N (executes on the next master-loop boundary)
-    NextSection,       ///< queue a switch to the next switching section
+    // --- Groups (M12; PedalActionRef::track is the 0-based GROUP for SwitchGroup). Replaces the M4 section
+    //     actions: saved layouts with "switch_section" / "next_section" load as SwitchGroup / NextStep. ---
+    SwitchGroup,       ///< queue a change to group N (timing per the group's setting; a quick double-tap switches now)
+    NextStep,          ///< queue the next step of the sequence (skips empty groups; end-of-list rule applies)
+    PrevStep,          ///< queue the previous step
 
     // --- Tones (M5) ---
     NextTone, PrevTone,
@@ -66,9 +68,9 @@ struct PedalActionRef
             || id == PedalActionId::TrackClear;
     }
 
-    /** SwitchSection reuses `track` as the section index (0-based, < 4). */
-    bool takesSection() const noexcept { return id == PedalActionId::SwitchSection; }
-    bool takesIndex() const noexcept { return takesTrack() || takesSection(); }
+    /** SwitchGroup reuses `track` as the group index (0-based, < 4). */
+    bool takesGroup() const noexcept { return id == PedalActionId::SwitchGroup; }
+    bool takesIndex() const noexcept { return takesTrack() || takesGroup(); }
 };
 
 inline bool pedalActionIsPlaceholder (PedalActionId) noexcept

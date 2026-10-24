@@ -8,7 +8,7 @@
 //==============================================================================
 /**
     SongHost -- the narrow interface SongController uses to touch the rest of the app. The app adapts
-    ToneStrip / sections / pedal / loops / dialogs; tests fake it. Message thread only.
+    ToneStrip / groups / pedal / loops / dialogs; tests fake it. Message thread only.
 */
 class SongHost
 {
@@ -22,7 +22,7 @@ public:
     /** Make `ids` the active tone list. applyFirst: also switch the sound to its first tone; otherwise the
         list's current tone is kept when it is still in `ids` and nothing is loaded. */
     virtual void applyToneList (const std::vector<juce::String>& ids, bool applyFirst) = 0;
-    virtual void applySections (const juce::var& sections) = 0;   ///< void = default layout
+    virtual void applyGroups (const juce::var& groups) = 0;   ///< void = default config
     virtual void applyPedal (const juce::var& pedal) = 0;         ///< void = the default pedal layout
     virtual void applyTempo (const juce::var& tempo) = 0;         ///< void = none (wired by the tempo module)
     virtual void applyDrums (const juce::var& drums) { juce::ignoreUnused (drums); }   ///< void = no drums (M14)
@@ -67,7 +67,7 @@ public:
     bool deleteSong (const juce::String& id);
     bool moveSong (const juce::String& id, int direction);              ///< -1 up / +1 down
     bool setSongToneIds (const juce::String& id, const std::vector<juce::String>& ids);
-    bool captureLayout (const juce::String& id, const juce::var& sections, const juce::var& pedal);
+    bool captureLayout (const juce::String& id, const juce::var& groups, const juce::var& pedal);
     bool setSongPedal (const juce::String& id, const juce::var& pedalOrVoid);
     bool setSongTempo (const juce::String& id, const juce::var& tempoOrVoid);
     bool setSongDrums (const juce::String& id, const juce::var& drumsOrVoid);   ///< M14

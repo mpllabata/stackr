@@ -27,8 +27,9 @@ const char* actionIdToString (PedalActionId id)
         case PedalActionId::FirstTone:       return "first_tone";
         case PedalActionId::NextSong:        return "next_song";
         case PedalActionId::PrevSong:        return "prev_song";
-        case PedalActionId::SwitchSection:   return "switch_section";
-        case PedalActionId::NextSection:     return "next_section";
+        case PedalActionId::SwitchGroup:     return "switch_group";
+        case PedalActionId::NextStep:        return "next_step";
+        case PedalActionId::PrevStep:        return "prev_step";
         case PedalActionId::DrumsStartStop:  return "drums_start_stop";
         case PedalActionId::DrumsFill:       return "drums_fill";
         case PedalActionId::TapTempo:        return "tap_tempo";
@@ -43,8 +44,12 @@ PedalActionId actionIdFromString (const std::string& name)
         PedalActionId::TrackClear, PedalActionId::Undo, PedalActionId::Redo,
         PedalActionId::StopAll, PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
         PedalActionId::SelectPrevTrack, PedalActionId::NextTone, PedalActionId::PrevTone,
-        PedalActionId::FirstTone, PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchSection,
-        PedalActionId::NextSection, PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo };
+        PedalActionId::FirstTone, PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchGroup,
+        PedalActionId::NextStep, PedalActionId::PrevStep, PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo };
+
+    // Layouts saved before M12 (sections) keep working: the old names map to the group actions.
+    if (name == "switch_section") return PedalActionId::SwitchGroup;
+    if (name == "next_section")   return PedalActionId::NextStep;
 
     for (auto id : all)
         if (name == actionIdToString (id))
@@ -72,8 +77,9 @@ std::string actionLabel (const PedalActionRef& a)
         case PedalActionId::FirstTone:       return "First tone";
         case PedalActionId::NextSong:        return "Next song";
         case PedalActionId::PrevSong:        return "Previous song";
-        case PedalActionId::SwitchSection:   return "Switch to section " + std::to_string (a.track + 1);
-        case PedalActionId::NextSection:     return "Switch to next section";
+        case PedalActionId::SwitchGroup:     return std::string ("Switch to group ") + (char) ('A' + std::clamp (a.track, 0, 3));
+        case PedalActionId::NextStep:        return "Next step";
+        case PedalActionId::PrevStep:        return "Previous step";
         case PedalActionId::DrumsStartStop:  return "Drums start / stop";
         case PedalActionId::DrumsFill:       return "Drums fill (next bar)";
         case PedalActionId::TapTempo:        return "Tap tempo";
@@ -92,9 +98,10 @@ std::vector<PedalActionRef> actionCatalog (int numTracks)
                      PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
                      PedalActionId::SelectPrevTrack })
         out.push_back ({ id, 0 });
-    for (int s = 0; s < numTracks; ++s)      // at most one section per track
-        out.push_back ({ PedalActionId::SwitchSection, s });
-    out.push_back ({ PedalActionId::NextSection, 0 });
+    for (int s = 0; s < numTracks; ++s)      // at most one group per track
+        out.push_back ({ PedalActionId::SwitchGroup, s });
+    out.push_back ({ PedalActionId::NextStep, 0 });
+    out.push_back ({ PedalActionId::PrevStep, 0 });
     for (auto id : { PedalActionId::NextTone, PedalActionId::PrevTone, PedalActionId::FirstTone,
                      PedalActionId::NextSong, PedalActionId::PrevSong,
                      PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo })

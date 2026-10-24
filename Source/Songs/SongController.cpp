@@ -150,12 +150,12 @@ bool SongController::setSongToneIds (const juce::String& id, const std::vector<j
     return ok;
 }
 
-bool SongController::captureLayout (const juce::String& id, const juce::var& sections, const juce::var& pedal)
+bool SongController::captureLayout (const juce::String& id, const juce::var& groups, const juce::var& pedal)
 {
     auto* s = mutableSong (id);
     if (s == nullptr)
         return false;
-    s->sections = sections.isObject() ? sections : juce::var();
+    s->groups = groups.isObject() ? groups : juce::var();
     s->pedal = pedal.isObject() ? pedal : juce::var();
     const bool ok = saveSong (*s);
     changed();
@@ -282,7 +282,7 @@ void SongController::applySong (const songs::Song& songIn, bool passive)
     const auto song = songIn;   // copy: host callbacks may reach back into the controller
     armedId = {};
     activeSongId = song.id;
-    host.applySections (song.sections);
+    host.applyGroups (song.groups);
     host.applyPedal (song.pedal);
     host.applyTempo (song.tempo);
     host.applyDrums (song.drums);

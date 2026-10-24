@@ -63,6 +63,7 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
     armedByCountIn = false;
 
     declickSamples     = juce::jmax (1, juce::roundToInt (sampleRate * DECLICK_MS / 1000.0));
+    ghost.prepare (declickSamples, 16384);   // fade + room for the audio thread to start it a few blocks late
     overdubEnvelope    = 0.0f;
     lastProcessedState = LoopState::Empty;
 
@@ -95,6 +96,11 @@ void LoopEngine::processBlock (const float* input,
                                float         monitorGain,
                                const MasterTimeline& timeline)
 {
+    // Declick: a stop/clear/undo/redo/cancel published the outgoing audio; start fading it out from the playhead
+    // as it is NOW (before any pending-position adoption below).
+    ghost.activate (currentPlayPos);
+    const int ghostBefore = ghost.remaining();
+
     // Check for pending position update from message thread (resume/clear).
     // This must be checked before we use currentPlayPos.
     if (trackState.hasPendingPlayPos.load (std::memory_order_acquire))
@@ -152,6 +158,18 @@ void LoopEngine::processBlock (const float* input,
                 currentPlayPos = 0;
             trackState.alignOnResume.store (false, std::memory_order_relaxed);
         }
+    }
+
+    // Declick: playback that starts mid-waveform (resume, or a loop closed off the bar) fades in over a few ms.
+    // (Section resumes set up their own, longer fade.)
+    if ((state == LoopState::Playing || state == LoopState::Overdubbing) && loopLengthSamples > 0
+        && sectionGain == 1.0f && sectionTarget == 1.0f
+        && (lastProcessedState == LoopState::Stopped
+            || (lastProcessedState == LoopState::Recording && currentPlayPos != 0)))
+    {
+        sectionGain   = 0.0f;
+        sectionTarget = 1.0f;
+        sectionStep   = 1.0f / static_cast<float> (declickSamples);
     }
 
     // A recording just closed into a loop: fade its head and tail so the
@@ -258,10 +276,15 @@ void LoopEngine::processBlock (const float* input,
         {
             overdubEnvelope = 0.0f;
             sectionGain = sectionTarget = 1.0f;   // no fade can be pending while not playing
+            wrapFade = 0;
             // Output is already cleared by AudioEngine before calling processBlock.
             break;
         }
     }
+
+    // Declick: a fade-out tail with nothing playing underneath (stop, clear) -- the playing path consumed its own.
+    if (ghost.active() && ghost.remaining() == ghostBefore)
+        ghost.apply (outputChannelData, numOutputChannels, 0, numSamples, nullptr, playbackGain, input, inputGain);
 
     mixMonitorInput (input, outputChannelData, numOutputChannels, numSamples, monitorGain);
 
@@ -395,12 +418,32 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
                              chunk, inputGain, 0.0f);
 
         const bool fading = sectionGain != sectionTarget;
+        const bool wrapRamp = wrapFade > 0 && currentPlayPos + chunk > loopLengthSamples - wrapFade;
         for (int ch = 0; ch < numOutputChannels; ++ch)
         {
             if (outputChannelData[ch] == nullptr)
                 continue;
 
-            if (! fading)
+            if (wrapRamp)
+            {
+                // Group change at the loop end: ramp to 0 over the last wrapFade samples (combined with any section fade).
+                float*       out = outputChannelData[ch] + outOffset;
+                const float* src = loopData + currentPlayPos;
+                const float  dir = sectionTarget > sectionGain ? sectionStep : -sectionStep;
+                float g = sectionGain;
+                for (int i = 0; i < chunk; ++i)
+                {
+                    if (fading)
+                    {
+                        g += dir;
+                        g = dir > 0.0f ? std::min (g, sectionTarget) : std::max (g, sectionTarget);
+                    }
+                    const int64_t left = loopLengthSamples - (currentPlayPos + i);
+                    const float w = left >= wrapFade ? 1.0f : static_cast<float> (left) / static_cast<float> (wrapFade);
+                    out[i] += src[i] * playbackGain * g * w;
+                }
+            }
+            else if (! fading)
             {
                 juce::FloatVectorOperations::addWithMultiply (
                     outputChannelData[ch] + outOffset,
@@ -430,6 +473,10 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
             sectionGain += dir * static_cast<float> (chunk);
             sectionGain = dir > 0.0f ? std::min (sectionGain, sectionTarget) : std::max (sectionGain, sectionTarget);
         }
+
+        if (ghost.active())
+            ghost.apply (outputChannelData, numOutputChannels, outOffset, chunk, loopData + currentPlayPos, playbackGain,
+                         input != nullptr ? input + outOffset : nullptr, inputGain);
 
         currentPlayPos += chunk;
         outOffset      += chunk;
@@ -484,6 +531,7 @@ void LoopEngine::sectionFadeOutAndStop (int fadeSamples) noexcept
 
 void LoopEngine::sectionResume (int fadeSamples) noexcept
 {
+    wrapFade = 0;
     const auto state = getState();
     sectionStep = 1.0f / static_cast<float> (std::max (fadeSamples, 1));
 
@@ -502,6 +550,52 @@ void LoopEngine::sectionResume (int fadeSamples) noexcept
     {
         sectionTarget = 1.0f;     // a pending fade-out is cancelled: ramp back up from where it is
     }
+}
+
+void LoopEngine::sectionStartFromTop (int fadeSamples, int64_t clock, bool timelineActive) noexcept
+{
+    wrapFade = 0;
+    const auto state = getState();
+    sectionStep = 1.0f / static_cast<float> (std::max (fadeSamples, 1));
+
+    if (state == LoopState::Stopped)
+    {
+        if (loopLengthSamples <= 0)
+            return;
+        sectionGain   = 0.0f;
+        sectionTarget = 1.0f;
+        currentPlayPos = 0;
+        phaseOrigin.store (timelineActive ? ((clock % loopLengthSamples) + loopLengthSamples) % loopLengthSamples : 0,
+                           std::memory_order_relaxed);
+        trackState.alignOnResume.store (false, std::memory_order_relaxed);
+        // CAS: a concurrent clear() (-> Empty) must not be overwritten by Playing.
+        int expected = static_cast<int> (LoopState::Stopped);
+        trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                      std::memory_order_acq_rel, std::memory_order_acquire);
+    }
+    else if (state == LoopState::Playing && sectionTarget < 1.0f)
+    {
+        sectionTarget = 1.0f;
+    }
+}
+
+void LoopEngine::sectionEndOverdub() noexcept
+{
+    int expected = static_cast<int> (LoopState::Overdubbing);
+    if (trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                      std::memory_order_acq_rel, std::memory_order_acquire))
+        trackState.overdubEndedByAudio.store (true, std::memory_order_release);
+}
+
+void LoopEngine::sectionStopNow() noexcept
+{
+    sectionEndOverdub();
+    int expected = static_cast<int> (LoopState::Playing);
+    trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Stopped),
+                                                  std::memory_order_acq_rel, std::memory_order_acquire);
+    sectionGain = sectionTarget = 1.0f;
+    sectionStep = 0.0f;
+    wrapFade = 0;
 }
 
 void LoopEngine::sectionCancelArm() noexcept
@@ -852,6 +946,7 @@ void LoopEngine::cancelOverdub()
     if (getState() != LoopState::Overdubbing)
         return;
 
+    const bool ghosted = captureGhostIfSounding();   // declick: the discarded layer fades out instead of vanishing
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
     trackState.discardOverdubRamp.store (true, std::memory_order_release);
@@ -860,6 +955,8 @@ void LoopEngine::cancelOverdub()
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
         loopBuf.copyFrom (0, 0, undoBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
+    if (ghosted)
+        ghost.publish();
 
     // layerSnapshots is untouched: the overdub layer is only captured by
     // stopOverdub(), and any older layer[1] already equals the restored loop.
@@ -867,10 +964,23 @@ void LoopEngine::cancelOverdub()
     trackState.redoAvailable.store (false, std::memory_order_relaxed);
 }
 
+bool LoopEngine::captureGhostIfSounding()
+{
+    const auto st = getState();
+    if ((st != LoopState::Playing && st != LoopState::Overdubbing) || loopLengthSamples <= 0)
+        return false;
+    return ghost.capture (loopBuf.getReadPointer (0), loopLengthSamples, trackState.playbackPos.load (std::memory_order_relaxed),
+                          st == LoopState::Overdubbing);
+}
+
 void LoopEngine::stop()
 {
     if (cancelArm())    // Stop/Space also drops a queued record start
         return;
+
+    // Declick: the audio thread fades the loop out over ~5 ms instead of cutting it (published BEFORE the state change).
+    if (captureGhostIfSounding())
+        ghost.publish();
 
     trackState.loopState.store (static_cast<int> (LoopState::Stopped),
                                 std::memory_order_release);
@@ -890,6 +1000,14 @@ void LoopEngine::resume()
 
 void LoopEngine::clear()
 {
+    if (captureGhostIfSounding())
+        ghost.publish();      // declick: fade the old loop out instead of cutting it
+
+    // The audio thread must stop reading loopBuf BEFORE it is zeroed (however long that takes for a multi-minute
+    // loop): leave Playing/Overdubbing now. The ghost holds its own copy of the audible tail. A block already
+    // running holds bufferSwapLock, so the zeroing below waits for it.
+    trackState.loopState.store (static_cast<int> (LoopState::Empty), std::memory_order_release);
+
     const auto previousUsedSamples = std::max (usedSamples,
                                                std::max (loopLengthSamples, recordedSamples));
 
@@ -936,6 +1054,7 @@ void LoopEngine::undoOverdub()
         || (st != LoopState::Playing && st != LoopState::Overdubbing && st != LoopState::Stopped))
         return;                                  // nothing to undo / state can't take it
 
+    const bool ghosted = captureGhostIfSounding();   // declick: cross-fade from what is playing now
     const bool wasOverdubbing = st == LoopState::Overdubbing;
     if (wasOverdubbing)
     {
@@ -952,6 +1071,8 @@ void LoopEngine::undoOverdub()
         // Restore pre-overdub state from undoBuf
         loopBuf.copyFrom (0, 0, undoBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
+    if (ghosted)
+        ghost.publish();
 
     ++contentRevision;
     // Pop overdub layer snapshot: keep only the base recording (index 0)
@@ -971,11 +1092,14 @@ void LoopEngine::redoOverdub()
         || (st != LoopState::Playing && st != LoopState::Stopped))
         return;                                  // no redo history / state can't take it
 
+    const bool ghosted = captureGhostIfSounding();
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
         // Restore post-overdub state from redoBuf
         loopBuf.copyFrom (0, 0, redoBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
+    if (ghosted)
+        ghost.publish();
 
     // redoBuf == loopBuf at this point; snapshot from loopBuf
     captureOverdubLayerSnapshot();

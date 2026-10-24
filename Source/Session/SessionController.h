@@ -29,7 +29,7 @@ public:
     {
         int64_t masterLoopLength = 0;
         int     masterTrack = 0;
-        juce::var sections;                       ///< SectionLayout JSON object (void = default)
+        juce::var groups;                         ///< GroupsConfig JSON object (void = default)
         juce::var tempo;                          ///< {state: TempoState JSON object, masterBars} (void = none)
         juce::var drums;                          ///< drums::DrumSettings JSON object (void = no drums; M14)
     };
@@ -38,7 +38,7 @@ public:
     {
         std::function<UiState()> captureUi;
         std::function<void()> clearAll;           ///< stop + clear every track, master length 0
-        /** Called after buffers are installed: apply mixer, master length, sections, thumbnails, UI.
+        /** Called after buffers are installed: apply mixer, master length, groups, thumbnails, UI.
             `installed[i]` = track i now holds a loop. */
         std::function<void (const session::SessionModel&, const std::array<bool, session::NUM_TRACKS>&)> applyLoaded;
         std::function<void()> resetMixer;         ///< New: volumes 1, mute/solo off

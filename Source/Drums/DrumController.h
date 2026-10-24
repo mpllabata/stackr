@@ -77,7 +77,7 @@ public:
     /** Arms the drums for a first-loop recording according to the start mode. Called by the owner right BEFORE
         it arms/starts the recording. Returns the number of count-in bars the recording should use:
         0 = none (start on the press), -1 = leave the owner's configured count-in alone. */
-    struct RecordPlan { bool drumsDrive = false; int countInBars = -1; };
+    using RecordPlan = drums::RecordPlan;
     RecordPlan planFirstLoop (int configuredCountInBars);
 
     //==========================================================================

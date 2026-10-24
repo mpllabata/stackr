@@ -35,7 +35,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Main.cpp
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
     Source/Audio/LoopEngine.cpp
@@ -63,6 +63,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Songs/SongLibrary.cpp
     Source/Songs/SongController.cpp
     Source/UI/DeviceSelector.cpp
+    Source/UI/GroupsPage.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
     Source/UI/InputMeterComponent.cpp
@@ -136,15 +137,15 @@ target_include_directories(LoopEngineTests PRIVATE Source/Audio)
 target_link_libraries(LoopEngineTests PRIVATE juce::juce_audio_basics juce::juce_core)
 add_test(NAME LoopEngineTests COMMAND LoopEngineTests)
 
-add_executable(SectionsTests
-    Tests/SectionsTests.cpp
+add_executable(GroupsTests
+    Tests/GroupsTests.cpp
     Source/Audio/LoopEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
 )
-target_compile_options(SectionsTests PRIVATE -UNDEBUG)
-target_include_directories(SectionsTests PRIVATE Source/Audio)
-target_link_libraries(SectionsTests PRIVATE juce::juce_audio_basics juce::juce_core)
-add_test(NAME SectionsTests COMMAND SectionsTests)
+target_compile_options(GroupsTests PRIVATE -UNDEBUG)
+target_include_directories(GroupsTests PRIVATE Source/Audio)
+target_link_libraries(GroupsTests PRIVATE juce::juce_audio_basics juce::juce_core)
+add_test(NAME GroupsTests COMMAND GroupsTests)
 
 add_executable(RcSyncTests Tests/RcSyncTests.cpp)
 target_compile_options(RcSyncTests PRIVATE -UNDEBUG)
@@ -293,13 +294,9 @@ add_executable(TempoEngineTests
     Tests/TempoEngineTests.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/LoopEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
-    Source/Drums/DrumSampler.cpp
-    Source/Drums/DrumPlayer.cpp
-    Source/Drums/DrumEngine.cpp
-    Source/Drums/DrumPattern.cpp
     Source/Audio/InputPluginChain.cpp
     Source/Audio/PluginScan.cpp
 )
@@ -321,6 +318,99 @@ if(APPLE)
     target_link_libraries(TempoEngineTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME TempoEngineTests COMMAND TempoEngineTests)
+
+# End-to-end groups through the real AudioEngine callback (no device): change lands on the loop-end sample,
+# let-it-finish with unequal lengths, step sequence repeat counting + auto advance.
+add_executable(GroupsEngineTests
+    Tests/GroupsEngineTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Groups.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(GroupsEngineTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(GroupsEngineTests PRIVATE -UNDEBUG)
+target_include_directories(GroupsEngineTests PRIVATE Source Source/Audio)
+target_link_libraries(GroupsEngineTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_processors juce::juce_core
+    juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(GroupsEngineTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME GroupsEngineTests COMMAND GroupsEngineTests)
+
+# --- Virtual gig: end-to-end scenarios through the real AudioEngine, offline (docs/testing/virtual-gig.md) ---
+add_executable(VirtualGigTests
+    Tests/gig/VirtualGigTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Groups.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+    Source/Session/SessionModel.cpp
+    Source/Session/SessionIO.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+    Source/Midi/PedalLayout.cpp
+    Source/Midi/PedalMidiParser.cpp
+    Source/Tone/ToneSwitcher.cpp
+    Source/Tone/ToneList.cpp
+    Source/Songs/SongModel.cpp
+    Source/Songs/SongLibrary.cpp
+    Source/Songs/SongController.cpp
+)
+target_compile_definitions(VirtualGigTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+# Optimised even in Debug builds: the suite simulates ~1 h of audio and must stay fast; asserts stay live (-UNDEBUG).
+target_compile_options(VirtualGigTests PRIVATE -UNDEBUG)
+set_target_properties(VirtualGigTests PROPERTIES XCODE_ATTRIBUTE_GCC_OPTIMIZATION_LEVEL "2")
+target_include_directories(VirtualGigTests PRIVATE Source Source/Audio)
+target_link_libraries(VirtualGigTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_audio_processors
+    juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(VirtualGigTests PRIVATE "-framework CoreAudioKit")
+endif()
+# One ctest case per scenario (each runs in its own process: isolation + parallelism). `VirtualGigTests --list` is the source of truth.
+set(VIRTUAL_GIG_SCENARIOS
+    basic_record_overdub_undo_redo transitions_click_free clear_5_minute_loop pedal_gestures
+    rc_sync_early_late_1x_2x_3x rc_sync_with_latency_compensation
+    count_in_first_loop count_in_first_loop_odd_block
+    drums_count_in_first_loop drums_count_in_first_loop_odd_block drums_locked_fills drums_tempo_lock drums_join_and_fill
+    groups_exclusive_switching groups_rapid_toggle
+    groups_exclusive_loop_end_cut groups_exclusive_loop_end_fade groups_exclusive_loop_end_finish
+    groups_exclusive_next_bar_cut groups_exclusive_next_bar_finish
+    groups_exclusive_immediate_cut groups_exclusive_immediate_fade groups_exclusive_immediate_finish
+    groups_let_finish_unequal groups_step_sequence groups_double_tap_immediate
+    groups_record_inactive groups_overdub_while_queued
+    tone_switch_playback_overdub tone_switch_quantized
+    session_save_while_playing_then_load song_switch_arm_confirm device_restart_mid_gig
+    sweep_block_64 sweep_block_128 sweep_block_256 sweep_block_512 sweep_block_1024
+    sweep_block_97_odd sweep_block_333_odd sweep_block_jitter_256
+    drift_10min_odd_block stress_10min_seed1 stress_10min_seed2_odd
+    checker_positive_controls)
+foreach(scenario ${VIRTUAL_GIG_SCENARIOS})
+    add_test(NAME VirtualGig.${scenario} COMMAND VirtualGigTests ${scenario})
+endforeach()
 
 # --- Drums (M14) -----------------------------------------------------------------------------
 # Pure/sampler/player/library/settings/model tests (no audio device).
@@ -346,7 +436,7 @@ add_executable(DrumEngineTests
     Tests/DrumEngineTests.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/LoopEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
     Source/Drums/DrumSampler.cpp
@@ -389,7 +479,7 @@ add_executable(DrumsPageSnapshot
     Source/Drums/DrumEngine.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/LoopEngine.cpp
-    Source/Audio/Sections.cpp
+    Source/Audio/Groups.cpp
     Source/Audio/TempoGrid.cpp
     Source/Audio/Metronome.cpp
     Source/Audio/InputPluginChain.cpp
@@ -413,3 +503,13 @@ target_link_libraries(DrumsPageSnapshot PRIVATE
 if(APPLE)
     target_link_libraries(DrumsPageSnapshot PRIVATE "-framework CoreAudioKit")
 endif()
+
+# AudioEngine owns a DrumEngine: every target that compiles AudioEngine.cpp needs the drum engine sources.
+set(STACKR_DRUM_ENGINE_SOURCES
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumPattern.cpp)
+foreach(t TempoEngineTests GroupsEngineTests VirtualGigTests)
+    target_sources(${t} PRIVATE ${STACKR_DRUM_ENGINE_SOURCES})
+endforeach()

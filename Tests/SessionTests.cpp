@@ -19,7 +19,7 @@ SessionModel sampleModel()
     m.toneId = "tone-42";
     m.appVersion = "0.1.0";
     m.savedAt = "2026-10-24T10:00:00Z";
-    m.sections = juce::JSON::parse (R"({"version":1,"sections":[{"tracks":[0,1],"mode":"switching","tailMs":30},{"tracks":[2,3],"mode":"free","tailMs":100}]})");
+    m.groups = juce::JSON::parse (R"({"version":2,"groups":[{"tracks":[0,1],"mode":"exclusive"},{"tracks":[2,3],"mode":"free"}]})");
     m.tracks[1].length = 2000; m.tracks[1].multiplier = 2; m.tracks[1].volume = 0.5f;
     m.tracks[1].muted = true; m.tracks[1].phaseOrigin = 1000;
     m.tracks[1].audioFile = "track2.wav"; m.tracks[1].undoFile = "track2-undo.wav"; m.tracks[1].hasUndo = true;
@@ -64,7 +64,16 @@ int main()
         assert (r.model.tracks[1].phaseOrigin == 0 /* 1000 % 2000 */ + 1000);
         assert (r.model.tracks[1].hasUndo && r.model.tracks[1].undoFile == "track2-undo.wav");
         assert (r.model.tracks[3].soloed && ! r.model.tracks[0].hasAudio());
-        assert (r.model.sections["sections"].getArray()->size() == 2);
+        assert (r.model.groups["groups"].getArray()->size() == 2);
+        // a session written by the section version ("sections" key) is read into groups; "groups" wins when both exist
+        {
+            auto root = juce::JSON::parse (toJson (m));
+            auto* o = root.getDynamicObject();
+            o->removeProperty ("groups");
+            o->setProperty ("sections", juce::JSON::parse (R"({"version":1,"sections":[{"tracks":[0,1,2,3],"mode":"switching"}]})"));
+            const auto old = fromJson (juce::JSON::toString (root));
+            assert (old.ok && old.model.groups["sections"].isArray());
+        }
         // no toneId => field omitted and parsed as empty
         auto m2 = m; m2.toneId = {};
         assert (! toJson (m2).contains ("toneId") && fromJson (toJson (m2)).model.toneId.isEmpty());
