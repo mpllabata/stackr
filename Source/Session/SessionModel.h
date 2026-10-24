@@ -47,6 +47,7 @@ struct SessionModel
     int     masterTrack = 0;        ///< track that defined the master loop
     juce::String toneId;            ///< opaque optional tone reference (tones module owns the meaning)
     juce::var    sections;          ///< opaque SectionLayout JSON object (void = default layout)
+    juce::var    tempo;             ///< opaque tempo object {state: TempoState JSON, masterBars} (void = none; M8)
     juce::String appVersion;
     juce::String savedAt;           ///< ISO-8601 UTC
     std::array<TrackModel, NUM_TRACKS> tracks {};

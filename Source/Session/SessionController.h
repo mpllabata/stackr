@@ -30,6 +30,7 @@ public:
         int64_t masterLoopLength = 0;
         int     masterTrack = 0;
         juce::var sections;                       ///< SectionLayout JSON object (void = default)
+        juce::var tempo;                          ///< {state: TempoState JSON object, masterBars} (void = none)
     };
 
     struct Host

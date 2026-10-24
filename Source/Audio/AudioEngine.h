@@ -7,6 +7,8 @@
 #include "LoopEngine.h"
 #include "InputPluginChain.h"
 #include "Sections.h"
+#include "TempoControl.h"
+#include "Metronome.h"
 
 #include <atomic>
 
@@ -98,6 +100,13 @@ public:
         audio thread executes the switch on the master-loop boundary. */
     sections::SectionControl& getSections() { return sectionControl; }
 
+    /** Tempo grid / metronome / count-in control atomics (see TempoControl.h, M8). Message thread writes,
+        audio thread reads; displayPos flows back. The click is added to the OUTPUT only. */
+    TempoControl& getTempo() { return tempoControl; }
+
+    /** Test hook: do what a device start does (buffers, click voices) without a device. */
+    void prepareForTesting (double sampleRate, int bufferSize);
+
     /** Convenience: number of tracks. */
     static constexpr int getNumTracks() { return NUM_TRACKS; }
 
@@ -162,6 +171,23 @@ private:
     int64_t rtMasterLength = 0;
     int64_t rtClock = 0;
     std::atomic<int64_t> masterSamplesToBoundary { -1 }; // audio thread -> message thread (tone switch quantize)
+
+    // Tempo grid / metronome / count-in (M8). rt* members are audio-thread-owned.
+    TempoControl tempoControl;
+    Metronome metronome;
+    bool    rtCountInActive = false;   // count-in clicks running (until the held track is Recording)
+    int64_t rtCountInRemaining = 0;    // samples until the NOMINAL downbeat; negative while the latency compensation elapses
+    int64_t rtCountInComp = 0;         // round-trip compensation the track adds to its start (same as later loops)
+    int64_t rtFirstLoopComp = 0;       // same, remembered while the first loop records (lattice = recorded + comp)
+    int     rtCountInTrack = 0;
+    int     rtSeenCountInSerial = 0;
+    int     rtSeenIdleSerial = 0;
+    bool    rtClockResync = false;     // masterLength changed: re-read the master playhead after the block
+    int64_t rtIdleClock = 0;           // free-running click clock while nothing else defines the position
+    void prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency);
+    void renderClickTail (float* const* out, int numOutputChannels, int numSamples) noexcept;
+    void renderClick (float* const* out, int numOutputChannels, int numSamples,
+                      int64_t masterLen, bool timelineRan, int64_t clockAtStart) noexcept;
 
     sections::SectionControl sectionControl;
     void executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept;

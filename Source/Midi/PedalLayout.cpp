@@ -74,7 +74,7 @@ std::string actionLabel (const PedalActionRef& a)
         case PedalActionId::SwitchSection:   return "Switch to section " + std::to_string (a.track + 1);
         case PedalActionId::NextSection:     return "Switch to next section";
         case PedalActionId::DrumsStartStop:  return "Drums start / stop (coming soon)";
-        case PedalActionId::TapTempo:        return "Tap tempo (coming soon)";
+        case PedalActionId::TapTempo:        return "Tap tempo";
     }
     return "";
 }

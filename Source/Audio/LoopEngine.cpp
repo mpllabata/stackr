@@ -58,6 +58,9 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
     syncedRecording = false;
     trackState.alignAfterRecord.store (false, std::memory_order_relaxed);
     trackState.alignOnResume.store    (false, std::memory_order_relaxed);
+    trackState.alignToRecorded.store  (false, std::memory_order_relaxed);
+    trackState.holdArm.store          (false, std::memory_order_relaxed);
+    armedByCountIn = false;
 
     declickSamples     = juce::jmax (1, juce::roundToInt (sampleRate * DECLICK_MS / 1000.0));
     overdubEnvelope    = 0.0f;
@@ -133,6 +136,14 @@ void LoopEngine::processBlock (const float* input,
                                  ? rcsync::phasedPlayPos (timeline.clock, phaseOrigin.load (std::memory_order_relaxed), loopLengthSamples) : 0;
             trackState.alignAfterRecord.store (false, std::memory_order_relaxed);
         }
+        if (trackState.alignToRecorded.load (std::memory_order_acquire))
+        {
+            // First loop on a tempo grid: recording and playback are one continuous stream, so the
+            // playhead is simply the number of samples this thread recorded (mod the loop length).
+            currentPlayPos = loopLengthSamples > 0 ? (recordedSamples + alignComp.load (std::memory_order_relaxed)) % loopLengthSamples : 0;
+            alignComp.store (0, std::memory_order_relaxed);
+            trackState.alignToRecorded.store (false, std::memory_order_relaxed);
+        }
         if (trackState.alignOnResume.load (std::memory_order_acquire))
         {
             if (timeline.isActive())
@@ -174,14 +185,21 @@ void LoopEngine::processBlock (const float* input,
         {
             overdubEnvelope = 0.0f;
 
+            // Count-in arm: wait until the audio engine releases us (it starts the count-in clicks in
+            // the same block it clears this flag, so both count from the same sample).
+            if (trackState.holdArm.load (std::memory_order_acquire))
+                break;
+
             const int serial = trackState.armSerial.load (std::memory_order_acquire);
             if (serial != lastArmSerial)
             {
                 lastArmSerial = serial;
-                armedStartIn = rcsync::planStart (timeline, rcsync::graceSamples (currentSampleRate), historyValid);
+                armedByCountIn = timeline.forcedStartIn >= 0;
+                armedStartIn = armedByCountIn ? timeline.forcedStartIn + timeline.compensationSamples   // compensated like later loops
+                                              : rcsync::planStart (timeline, rcsync::graceSamples (currentSampleRate), historyValid);
                 armedBoundary = rcsync::nominalBoundary (timeline, armedStartIn);
             }
-            else if (! (timeline.isActive() && timeline.running))
+            else if (! armedByCountIn && ! (timeline.isActive() && timeline.running))
             {
                 // The timeline stopped (or the master vanished) while waiting: the queued
                 // countdown is stale. Start now; this recording defines its own origin.
@@ -202,8 +220,10 @@ void LoopEngine::processBlock (const float* input,
                 break;
 
             lastProcessedState = LoopState::Recording;
-            phaseOrigin.store (armedBoundary, std::memory_order_relaxed);
-            syncedPhase = true;
+            // A count-in recording is not on a master boundary: its loop starts at clock 0 of the grid.
+            phaseOrigin.store (armedByCountIn ? 0 : armedBoundary, std::memory_order_relaxed);
+            syncedPhase = ! armedByCountIn;
+            alignComp.store (armedByCountIn ? timeline.compensationSamples : 0, std::memory_order_relaxed);
             const int offset = static_cast<int> (std::max<int64_t> (armedStartIn, 0));
 
             if (armedStartIn < 0)
@@ -489,6 +509,7 @@ void LoopEngine::sectionCancelArm() noexcept
     int expected = static_cast<int> (LoopState::Armed);
     trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Empty),
                                                   std::memory_order_acq_rel, std::memory_order_acquire);
+    trackState.holdArm.store (false, std::memory_order_relaxed);
 }
 
 //==============================================================================
@@ -578,6 +599,7 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
     syncedPhase = false;
     phaseOrigin.store (0, std::memory_order_relaxed);
     seamFadesPending.store (false, std::memory_order_relaxed);
+    alignComp.store (0, std::memory_order_relaxed);
 
     // Release store ensures preceding relaxed stores are visible before state change
     trackState.loopState.store (static_cast<int> (LoopState::Recording),
@@ -588,6 +610,18 @@ void LoopEngine::armRecordingAtBoundary()
 {
     prepareRecording (static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES));
     syncedRecording = true;
+    trackState.holdArm.store (false, std::memory_order_relaxed);
+    trackState.armSerial.fetch_add (1, std::memory_order_release);
+
+    trackState.loopState.store (static_cast<int> (LoopState::Armed),
+                                std::memory_order_release);
+}
+
+void LoopEngine::armRecordingForCountIn()
+{
+    prepareRecording (static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES));
+    syncedRecording = false;      // the loop is closed with stopRecordingToGrid, not the master-timeline path
+    trackState.holdArm.store (true, std::memory_order_release);
     trackState.armSerial.fetch_add (1, std::memory_order_release);
 
     trackState.loopState.store (static_cast<int> (LoopState::Armed),
@@ -601,7 +635,10 @@ bool LoopEngine::cancelArm()
         expected, static_cast<int> (LoopState::Empty),
         std::memory_order_acq_rel, std::memory_order_acquire);
     if (cancelled)
+    {
         syncedRecording = false;
+        trackState.holdArm.store (false, std::memory_order_relaxed);
+    }
     return cancelled;
 }
 
@@ -691,6 +728,34 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
+    captureBaseLayerSnapshot();
+}
+
+void LoopEngine::stopRecordingToGrid (int64_t unitSamples, int maxUnits)
+{
+    const auto bufCap = static_cast<int64_t> (loopBuf.getNumSamples());
+    const int64_t cappedUnits = unitSamples > 0 ? std::max<int64_t> (1, std::min<int64_t> (maxUnits, bufCap / unitSamples)) : 1;
+    loopLengthSamples = unitSamples * quantizedMultiplier (recordedSamples, unitSamples, (int) cappedUnits);
+    if (loopLengthSamples > bufCap)
+        loopLengthSamples = bufCap;
+
+    // Stopped early: the rest of the last bar is silence.
+    if (recordedSamples < loopLengthSamples)
+        loopBuf.clear (0, static_cast<int> (recordedSamples),
+                       static_cast<int> (loopLengthSamples - recordedSamples));
+
+    usedSamples = std::max (loopLengthSamples, recordedSamples);
+    trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
+
+    trackState.alignToRecorded.store (true, std::memory_order_release);
+    seamFadesPending.store (true, std::memory_order_release);
+    trackState.loopState.store (static_cast<int> (LoopState::Playing), std::memory_order_release);
+    // The caller publishes the master length FIRST, then calls captureSnapshotAfterGridStop()
+    // (the snapshot allocates and copies: do not let that sit between "Playing" and the master).
+}
+
+void LoopEngine::captureSnapshotAfterGridStop()
+{
     captureBaseLayerSnapshot();
 }
 
@@ -843,6 +908,8 @@ void LoopEngine::clear()
     recordedSamples   = 0;
     usedSamples       = 0;
     syncedRecording   = false;
+    trackState.holdArm.store (false, std::memory_order_relaxed);
+    trackState.alignToRecorded.store (false, std::memory_order_relaxed);
 
     // Signal audio thread to reset position
     trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
