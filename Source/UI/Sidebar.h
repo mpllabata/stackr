@@ -9,8 +9,7 @@ enum class Page { Play = 0, Songs, Tones, PedalSetup, Audio, Drums, Count };
 
 //==============================================================================
 /**
-    Sidebar -- left navigation: Play · Songs & Set Lists · Tones · Pedal Setup · Audio (Drums greyed,
-    "coming soon"). Collapsible to a thin strip of initials so Play stays clean. Message thread only.
+    Sidebar -- left navigation: Play · Songs & Set Lists · Tones · Pedal Setup · Audio · Drums. Collapsible to a thin strip of initials so Play stays clean. Message thread only.
 */
 class Sidebar final : public juce::Component
 {

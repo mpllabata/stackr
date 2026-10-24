@@ -45,6 +45,7 @@ target_sources(MiggyLoops PRIVATE
     Source/Drums/DrumEngine.cpp
     Source/Drums/DrumSettings.cpp
     Source/Drums/DrumLibrary.cpp
+    Source/Drums/DrumController.cpp
     Source/Session/SessionModel.cpp
     Source/Session/SessionIO.cpp
     Source/Session/SessionController.cpp
@@ -78,6 +79,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/TonesPage.cpp
     Source/UI/PedalSetupPage.cpp
     Source/UI/AudioPage.cpp
+    Source/UI/DrumsPage.cpp
 )
 
 # Drum assets (grooves, kits, credits) are copied into Stackr.app/Contents/Resources/Drums by the Xcode
@@ -372,3 +374,42 @@ if(APPLE)
     target_link_libraries(DrumEngineTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME DrumEngineTests COMMAND DrumEngineTests)
+
+# Dev tool: renders the Drums page off-screen to PNG (no window server / audio hardware needed).
+add_executable(DrumsPageSnapshot
+    tools/drums/DrumsPageSnapshot.cpp
+    Source/UI/DrumsPage.cpp
+    Source/UI/MiggyLookAndFeel.cpp
+    Source/Drums/DrumController.cpp
+    Source/Drums/DrumLibrary.cpp
+    Source/Drums/DrumSettings.cpp
+    Source/Drums/DrumPattern.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Sections.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(DrumsPageSnapshot PRIVATE
+    STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums"
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_include_directories(DrumsPageSnapshot PRIVATE Source Source/Audio)
+target_link_libraries(DrumsPageSnapshot PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_audio_processors
+    juce::juce_audio_utils juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_graphics
+    juce::juce_gui_basics juce::juce_gui_extra juce::juce_animation
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(DrumsPageSnapshot PRIVATE "-framework CoreAudioKit")
+endif()

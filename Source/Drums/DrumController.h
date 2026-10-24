@@ -1,0 +1,132 @@
+#pragma once
+
+#include "DrumLibrary.h"
+#include "DrumSettings.h"
+#include "../Audio/AudioEngine.h"
+
+#include <juce_events/juce_events.h>
+
+#include <functional>
+#include <memory>
+
+namespace drums
+{
+/** What the controller needs from the app (implemented by MainComponent; tests fake it). Message thread. */
+class DrumHost
+{
+public:
+    virtual ~DrumHost() = default;
+    virtual bool tempoLocked() = 0;                    ///< loops exist: tempo and signature are frozen (M8)
+    virtual int gridBeatsPerBar() = 0;
+    virtual int64_t gridBarSamples() = 0;              ///< the published grid's bar, 0 = none
+    virtual double sampleRate() = 0;
+    /** The drum clock takes the grid: Set-tempo mode at `bpm` (<= 0: keep the current BPM) with `beatsPerBar`.
+        Only called while !tempoLocked(). */
+    virtual void setDrumTempo (double bpm, int beatsPerBar) = 0;
+    virtual void notice (const juce::String& text) = 0;
+};
+
+//==============================================================================
+/**
+    DrumController -- message-thread brain of the drum machine: current DrumSettings (the active song's, or the
+    app default), the groove/kit hand-off to DrumEngine, start/stop/fill/preview commands, favourites, and
+    the sample-rate-aware kit (re)load on a worker thread.
+
+    The tempo grid belongs to the drums while a groove is selected: choosing a groove puts the app in
+    Set-tempo mode at the groove's BPM and signature (host.setDrumTempo) unless loops already exist (then the
+    groove adopts the loops' tempo and must match their signature). The audio thread reads the same published
+    GridShape the loops use, so the drums and the loops can never disagree about where a bar is.
+*/
+class DrumController
+{
+public:
+    DrumController (AudioEngine& engine, DrumHost& host, juce::PropertiesFile* settings);
+    ~DrumController();
+
+    std::function<void()> onChanged;                        ///< anything the UI shows changed
+    std::function<void (const DrumSettings&)> onEdited;     ///< the user changed the settings (owner persists them)
+
+    DrumLibrary& library() noexcept { return lib; }
+    const DrumSettings& settings() const noexcept { return current; }
+    bool hasGroove() const noexcept { return current.hasGroove(); }
+
+    //==========================================================================
+    // Settings. fromUser edits fire onEdited; loading a song / session does not.
+    /** adoptGrooveBpm: a loaded groove sets the tempo to its own BPM (false when the song supplies a tempo). */
+    void applySettings (const DrumSettings& s, bool fromUser, bool adoptGrooveBpm = true);
+    bool setGroove (const juce::String& id, bool adoptGrooveBpm = true);   ///< false (with a notice) when it can't be used
+    bool useGroove (const juce::String& id) { if (! setGroove (id)) return false; edited(); return true; }   ///< UI path
+    void clearGroove();
+    void setStartMode (StartMode m, bool countInOnly = false);
+    void setFillEvery (int bars);
+    void setLevel (float level);
+    void setKit (const juce::String& kitId);
+
+    //==========================================================================
+    // Transport
+    void toggleStartStop();
+    void start();
+    void stop();
+    void playFill();
+    bool isRunning() const { return engine.getDrums().control().running.load (std::memory_order_relaxed); }
+    bool isArmed() const { return engine.getDrums().control().armed.load (std::memory_order_relaxed); }
+    bool isFillPlaying() const { return engine.getDrums().control().fillPlaying.load (std::memory_order_relaxed); }
+
+    /** Arms the drums for a first-loop recording according to the start mode. Called by the owner right BEFORE
+        it arms/starts the recording. Returns the number of count-in bars the recording should use:
+        0 = none (start on the press), -1 = leave the owner's configured count-in alone. */
+    struct RecordPlan { bool drumsDrive = false; int countInBars = -1; };
+    RecordPlan planFirstLoop (int configuredCountInBars);
+
+    //==========================================================================
+    // Preview (browser). Plays through the sampler at the groove's tempo, or the loops' tempo when they exist.
+    void startPreview (const juce::String& grooveId);
+    void stopPreview();
+    bool isPreviewing() const { return engine.getDrums().control().previewRunning.load (std::memory_order_relaxed); }
+    const juce::String& previewId() const noexcept { return previewGrooveId; }
+    /** Position of the preview in samples and the bar length, for the browser's step animation (-1 = not playing). */
+    int64_t previewPosition() const { return engine.getDrums().control().previewPos.load (std::memory_order_relaxed); }
+    int64_t previewBarSamples() const { return engine.getDrums().control().previewBar.load (std::memory_order_relaxed); }
+
+    //==========================================================================
+    // Favourites (persisted in the app settings)
+    bool isFavourite (const juce::String& id) const { return favourites.contains (id); }
+    void toggleFavourite (const juce::String& id);
+    const juce::StringArray& getFavourites() const noexcept { return favourites; }
+
+    //==========================================================================
+    /** ~60 Hz from the owner's timer: frees retired objects, reloads the kit after a rate change, notices preview end. */
+    void tick();
+
+    /** Kit status for the UI: "" ok, else a short message. */
+    const juce::String& kitStatus() const noexcept { return kitMessage; }
+    juce::String effectiveKitId() const { return lib.resolveKitId (current.kitId); }
+    double sampleRate() { return host.sampleRate(); }
+
+private:
+    void publishGrooveToEngine (const Groove& g);
+    void loadKitIfNeeded();
+    void changed() { if (onChanged) onChanged(); }
+    void edited() { if (onEdited) onEdited (current); changed(); }
+    int64_t previewBarFor (const Groove& g);
+
+    AudioEngine& engine;
+    DrumHost& host;
+    juce::PropertiesFile* props;
+    DrumLibrary lib;
+    DrumSettings current;
+    juce::String previewGrooveId;
+    juce::StringArray favourites;
+    juce::String kitMessage;
+
+    // kit loading (one worker; a newer request supersedes while one is running)
+    juce::ThreadPool pool { 1 };
+    std::shared_ptr<std::atomic<bool>> alive = std::make_shared<std::atomic<bool>> (true);
+    std::atomic<bool> loadInFlight { false };
+    juce::String loadedKitId;
+    double loadedKitRate = 0.0;
+    bool lastPreviewing = false;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumController)
+};
+} // namespace drums
