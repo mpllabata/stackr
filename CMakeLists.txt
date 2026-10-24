@@ -43,6 +43,9 @@ target_sources(MiggyLoops PRIVATE
     Source/Midi/MidiPedalController.cpp
     Source/Audio/InputPluginChain.cpp
     Source/Audio/PluginScan.cpp
+    Source/Tone/ToneLibrary.cpp
+    Source/Tone/ToneList.cpp
+    Source/Tone/ToneSwitcher.cpp
     Source/UI/DeviceSelector.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
@@ -181,3 +184,29 @@ if(APPLE)
     target_link_libraries(PluginScanTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME PluginScanTests COMMAND PluginScanTests)
+
+add_executable(ToneTests
+    Tests/ToneTests.cpp
+    Source/Tone/ToneLibrary.cpp
+    Source/Tone/ToneList.cpp
+    Source/Tone/ToneSwitcher.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(ToneTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(ToneTests PRIVATE -UNDEBUG)
+target_include_directories(ToneTests PRIVATE Source Source/Audio)
+target_link_libraries(ToneTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_processors juce::juce_core juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(ToneTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME ToneTests COMMAND ToneTests)

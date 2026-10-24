@@ -547,6 +547,10 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             setActiveTrack ((activeTrack + NUM_TRACKS - 1) % NUM_TRACKS);
             break;
 
+        case PedalActionId::NextTone:  toneStrip->nextTone();  break;
+        case PedalActionId::PrevTone:  toneStrip->prevTone();  break;
+        case PedalActionId::FirstTone: toneStrip->firstTone(); break;
+
         case PedalActionId::SwitchSection:
             switchToSection (action.track);
             break;
@@ -556,8 +560,6 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             break;
 
         // Reserved for later modules: defined in the layout format, no-ops for now.
-        case PedalActionId::NextTone:
-        case PedalActionId::PrevTone:
         case PedalActionId::NextSong:
         case PedalActionId::PrevSong:
         case PedalActionId::DrumsStartStop:

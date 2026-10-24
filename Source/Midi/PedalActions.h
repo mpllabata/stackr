@@ -34,8 +34,11 @@ enum class PedalActionId
     SwitchSection,     ///< queue a switch to section N (executes on the next master-loop boundary)
     NextSection,       ///< queue a switch to the next switching section
 
-    // --- Reserved (no-ops until their module lands) ---
+    // --- Tones (M5) ---
     NextTone, PrevTone,
+    FirstTone,         ///< jump to the first tone of the active tone list
+
+    // --- Reserved (no-ops until their module lands) ---
     NextSong, PrevSong,
     DrumsStartStop,
     TapTempo
@@ -66,8 +69,7 @@ struct PedalActionRef
 
 inline bool pedalActionIsPlaceholder (PedalActionId id) noexcept
 {
-    return id == PedalActionId::NextTone || id == PedalActionId::PrevTone
-        || id == PedalActionId::NextSong || id == PedalActionId::PrevSong
+    return id == PedalActionId::NextSong || id == PedalActionId::PrevSong
         || id == PedalActionId::DrumsStartStop
         || id == PedalActionId::TapTempo;
 }

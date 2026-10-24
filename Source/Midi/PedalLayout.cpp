@@ -24,6 +24,7 @@ const char* actionIdToString (PedalActionId id)
         case PedalActionId::SelectPrevTrack: return "select_prev_track";
         case PedalActionId::NextTone:        return "next_tone";
         case PedalActionId::PrevTone:        return "prev_tone";
+        case PedalActionId::FirstTone:       return "first_tone";
         case PedalActionId::NextSong:        return "next_song";
         case PedalActionId::PrevSong:        return "prev_song";
         case PedalActionId::SwitchSection:   return "switch_section";
@@ -41,7 +42,7 @@ PedalActionId actionIdFromString (const std::string& name)
         PedalActionId::TrackClear, PedalActionId::Undo, PedalActionId::Redo,
         PedalActionId::StopAll, PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
         PedalActionId::SelectPrevTrack, PedalActionId::NextTone, PedalActionId::PrevTone,
-        PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchSection,
+        PedalActionId::FirstTone, PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchSection,
         PedalActionId::NextSection, PedalActionId::DrumsStartStop, PedalActionId::TapTempo };
 
     for (auto id : all)
@@ -65,8 +66,9 @@ std::string actionLabel (const PedalActionRef& a)
         case PedalActionId::ResumeAll:       return "Resume all";
         case PedalActionId::SelectNextTrack: return "Select next track";
         case PedalActionId::SelectPrevTrack: return "Select previous track";
-        case PedalActionId::NextTone:        return "Next tone (coming soon)";
-        case PedalActionId::PrevTone:        return "Previous tone (coming soon)";
+        case PedalActionId::NextTone:        return "Next tone";
+        case PedalActionId::PrevTone:        return "Previous tone";
+        case PedalActionId::FirstTone:       return "First tone";
         case PedalActionId::NextSong:        return "Next song (coming soon)";
         case PedalActionId::PrevSong:        return "Previous song (coming soon)";
         case PedalActionId::SwitchSection:   return "Switch to section " + std::to_string (a.track + 1);
@@ -91,7 +93,7 @@ std::vector<PedalActionRef> actionCatalog (int numTracks)
     for (int s = 0; s < numTracks; ++s)      // at most one section per track
         out.push_back ({ PedalActionId::SwitchSection, s });
     out.push_back ({ PedalActionId::NextSection, 0 });
-    for (auto id : { PedalActionId::NextTone, PedalActionId::PrevTone,
+    for (auto id : { PedalActionId::NextTone, PedalActionId::PrevTone, PedalActionId::FirstTone,
                      PedalActionId::NextSong, PedalActionId::PrevSong,
                      PedalActionId::DrumsStartStop, PedalActionId::TapTempo })
         out.push_back ({ id, 0 });

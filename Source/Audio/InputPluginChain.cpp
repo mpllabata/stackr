@@ -53,6 +53,7 @@ void InputPluginChain::prepare (double sampleRate, int blockSize)
     currentGain = startGain;
     targetGain.store (startGain, std::memory_order_relaxed);
     publishedGain.store (startGain, std::memory_order_relaxed);
+    graphIdle.store (false, std::memory_order_relaxed);
 
     connectChainInOrder();
     prepared.store (true, std::memory_order_release);
@@ -104,17 +105,32 @@ void InputPluginChain::processChunk (const float* inputMono, float* outL, float*
         juce::FloatVectorOperations::clear (r, n);
     }
 
-    // Hosted third-party plugin code runs inside this call -- deliberate,
-    // accepted exception to the app's normal RT guarantee (see class doc).
-    // The view aliases our pre-allocated scratch memory (no allocation) and has
-    // exactly n samples, so the graph never processes more than the host gave us.
+    // Fully muted and staying muted: skip the graph entirely. The message thread relies on
+    // graphIdle to change plugin state without racing a plugin's processBlock (tone switching).
+    // acquire pairs with the message thread's release store of targetGain: plugin state written while
+    // muted is visible before the graph runs again.
+    const float target = targetGain.load (std::memory_order_acquire);
+    const bool idle = currentGain <= 0.0f && target <= 0.0f;
+    graphIdle.store (idle, std::memory_order_release);
+
+    if (idle)
     {
+        juce::FloatVectorOperations::clear (l, n);
+        juce::FloatVectorOperations::clear (r, n);
+    }
+    else
+    {
+        // Hosted third-party plugin code runs inside this call -- deliberate,
+        // accepted exception to the app's normal RT guarantee (see class doc).
+        // The view aliases our pre-allocated scratch memory (no allocation) and has
+        // exactly n samples, so the graph never processes more than the host gave us.
+        graphBusy.store (true, std::memory_order_release);
         juce::AudioBuffer<float> view (scratchPtrs, 2, n);
         graph.processBlock (view, scratchMidi);
+        graphBusy.store (false, std::memory_order_release);
     }
 
     // Mute-swap-unmute: linear ramp towards whatever the message thread last requested.
-    const float target = targetGain.load (std::memory_order_relaxed);
 
     if (currentGain != target)
     {
@@ -246,6 +262,9 @@ InputPluginChain::NodeID InputPluginChain::addProcessorForTesting (std::unique_p
 
 void InputPluginChain::removePlugin (NodeID nodeId)
 {
+    if (onBeforeTeardown)
+        onBeforeTeardown();
+
     graph.removeNode (nodeId, juce::AudioProcessorGraph::UpdateKind::none);
     orderedPluginNodes.erase (std::remove (orderedPluginNodes.begin(), orderedPluginNodes.end(), nodeId),
                               orderedPluginNodes.end());
@@ -285,6 +304,9 @@ juce::AudioProcessor* InputPluginChain::getProcessorForNode (NodeID nodeId) cons
 //==============================================================================
 void InputPluginChain::removeAllPluginNodes()
 {
+    if (onBeforeTeardown && ! orderedPluginNodes.empty())
+        onBeforeTeardown();
+
     for (auto nodeId : orderedPluginNodes)
         graph.removeNode (nodeId, juce::AudioProcessorGraph::UpdateKind::none);
     orderedPluginNodes.clear();
@@ -356,11 +378,177 @@ bool InputPluginChain::rampAndWait (float target, int timeoutMs)
             return false;
 
         // Audio isn't running (no callback has fired): nothing to wait for.
-        if (elapsed >= audioIdleGraceMs && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
+        if (elapsed >= idleGraceMs() && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
             return false;
 
         juce::Thread::sleep (2);
     }
+}
+
+int InputPluginChain::idleGraceMs() const noexcept
+{
+    // A callback can legitimately take a whole block: scale with the buffer (2048 @ 44.1 kHz = 46 ms).
+    const double blockMs = 1000.0 * (double) currentBlockSize / juce::jmax (1.0, currentSampleRate);
+    return juce::jmax (audioIdleGraceMs, (int) (3.0 * blockMs) + 1);
+}
+
+bool InputPluginChain::waitForGraphIdle (int timeoutMs)
+{
+    const auto start = juce::Time::getMillisecondCounter();
+    const auto blocksAtStart = blocksProcessed.load (std::memory_order_relaxed);
+    const int grace = idleGraceMs();
+    timeoutMs = juce::jmax (timeoutMs, 8 * grace);
+
+    for (;;)
+    {
+        if (graphIdle.load (std::memory_order_acquire))
+            return true;
+
+        const auto elapsed = (int) (juce::Time::getMillisecondCounter() - start);
+
+        // Audio isn't running -- but only trust that if the audio thread is not stuck inside a plugin.
+        if (elapsed >= grace && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
+            return ! graphBusy.load (std::memory_order_acquire);
+
+        if (elapsed >= timeoutMs)
+            return false;
+
+        juce::Thread::sleep (1);
+    }
+}
+
+bool InputPluginChain::canApplyInPlace (const Preset& preset) const
+{
+    if (loadInFlight.load (std::memory_order_acquire) || preset.slots.size() != orderedPluginNodes.size())
+        return false;
+
+    for (size_t i = 0; i < preset.slots.size(); ++i)
+    {
+        auto* instance = dynamic_cast<juce::AudioPluginInstance*> (getProcessorForNode (orderedPluginNodes[i]));
+
+        if (instance == nullptr || ! instance->getPluginDescription().isDuplicateOf (preset.slots[i].description))
+            return false;
+    }
+
+    return true;
+}
+
+struct InputPluginChain::LoadCallbacks
+{
+    std::function<void (int, int)> done;      // loaded, skipped
+    std::function<void()> abandoned;          // superseded or chain destroyed: done will NOT be called
+    std::function<void()> beforeUnmute;       // chain fully wired, still muted
+    bool keepMutedOnPartial = false;          // any skipped slot: leave muted and let `done` decide (rollback)
+};
+
+void InputPluginChain::switchToPreset (const Preset& preset, std::function<void (const SwitchResult&)> done,
+                                       std::function<void()> beforeUnmute)
+{
+    const auto t0 = juce::Time::getMillisecondCounterHiRes();
+    const auto finish = [this, t0] (SwitchResult r, const std::function<void (const SwitchResult&)>& cb)
+    {
+        r.silentMs = juce::Time::getMillisecondCounterHiRes() - t0 + muteRampSeconds * 1000.0;
+        if (r.ok)
+            lastSwitchSilentMs.store (r.silentMs, std::memory_order_relaxed);
+        if (cb) cb (r);
+    };
+
+    if (! canApplyInPlace (preset))
+    {
+        // Don't tear the working chain down for a tone that can't load: check availability first.
+        int unavailable = 0;
+        juce::String firstMissing;
+        for (const auto& slot : preset.slots)
+            if (blacklist.contains (slot.description.fileOrIdentifier) || ! formatManager.doesPluginStillExist (slot.description))
+            {
+                if (unavailable++ == 0) firstMissing = slot.description.name;
+            }
+
+        if (unavailable > 0)
+        {
+            SwitchResult r;
+            r.skipped = unavailable;
+            r.error = "plugin unavailable: " + firstMissing;
+            finish (r, done);
+            return;
+        }
+
+        // Remember the working chain so a part-way failure can put it back.
+        auto previous = std::make_shared<Preset> (savePreset ("previous"));
+        const auto expected = (int) preset.slots.size();
+
+        LoadCallbacks cb;
+        cb.keepMutedOnPartial = true;
+        cb.beforeUnmute = beforeUnmute;
+        cb.abandoned = [done]   // must not touch `this`: the chain may be gone
+        {
+            SwitchResult r;
+            r.superseded = true;
+            r.error = "superseded";
+            if (done) done (r);
+        };
+        cb.done = [this, finish, done, previous, expected, weak = juce::WeakReference<InputPluginChain> (this)]
+                  (int loaded, int skipped)
+        {
+            if (weak.get() == nullptr)
+                return;
+
+            SwitchResult r;
+            r.loaded = loaded;
+            r.skipped = skipped;
+
+            if (skipped == 0 && loaded == expected)
+            {
+                r.ok = true;
+                finish (r, done);
+                return;
+            }
+
+            // Partial load: roll back to the previous chain (still muted) rather than keep half a tone.
+            r.error = "tone failed to load";
+            LoadCallbacks undo;
+            undo.done = [finish, done, r] (int, int) mutable { r.restored = true; finish (r, done); };
+            undo.abandoned = [done] { SwitchResult s; s.superseded = true; s.error = "superseded"; if (done) done (s); };
+            loadPresetAsyncImpl (*previous, std::move (undo));
+        };
+        loadPresetAsyncImpl (preset, std::move (cb));
+        return;
+    }
+
+    ++loadGeneration; // supersede any async load
+
+    // Mute and wait until the audio thread has stopped running the graph. If that can't be confirmed
+    // (stalled audio thread / timeout) we must NOT touch plugin state: put the gain back and fail.
+    targetGain.store (0.0f, std::memory_order_release);
+    if (! waitForGraphIdle (muteWaitTimeoutMs))
+    {
+        targetGain.store (1.0f, std::memory_order_release);
+        SwitchResult r;
+        r.inPlace = true;
+        r.error = "audio thread did not go idle";
+        finish (r, done);
+        return;
+    }
+
+    for (size_t i = 0; i < preset.slots.size(); ++i)
+        if (auto* proc = getProcessorForNode (orderedPluginNodes[i]); proc != nullptr)
+        {
+            if (preset.slots[i].state.getSize() > 0)
+                proc->setStateInformation (preset.slots[i].state.getData(), (int) preset.slots[i].state.getSize());
+            proc->reset(); // flush delay/reverb tails of the previous tone so they can't bleed in on unmute
+        }
+
+    if (beforeUnmute)
+        beforeUnmute();
+
+    graphIdle.store (false, std::memory_order_release);
+    targetGain.store (1.0f, std::memory_order_release);
+
+    SwitchResult r;
+    r.ok = true;
+    r.inPlace = true;
+    r.loaded = (int) preset.slots.size();
+    finish (r, done);
 }
 
 void InputPluginChain::loadPreset (const Preset& preset)
@@ -406,16 +594,23 @@ struct InputPluginChain::AsyncLoad
     size_t index = 0;
     int loaded = 0, skipped = 0;
     unsigned generation = 0;
-    std::function<void (int, int)> done;
+    LoadCallbacks cb;
     juce::WeakReference<InputPluginChain> self;
 };
 
 void InputPluginChain::loadPresetAsync (const Preset& preset, std::function<void (int, int)> done)
 {
+    LoadCallbacks cb;
+    cb.done = std::move (done);
+    loadPresetAsyncImpl (preset, std::move (cb));
+}
+
+void InputPluginChain::loadPresetAsyncImpl (const Preset& preset, LoadCallbacks callbacks)
+{
     auto load = std::make_shared<AsyncLoad>();
     load->preset = preset;
     load->generation = ++loadGeneration;
-    load->done = std::move (done);
+    load->cb = std::move (callbacks);
     load->self = this;
 
     loadInFlight.store (true, std::memory_order_release);
@@ -429,11 +624,18 @@ void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
     if (load->index >= load->preset.slots.size())
     {
         connectChainInOrder();
-        loadInFlight.store (false, std::memory_order_release);
-        targetGain.store (1.0f, std::memory_order_relaxed);
 
-        if (load->done)
-            load->done (load->loaded, load->skipped);
+        // A partial result the caller wants to roll back stays muted and "in flight" until it decides.
+        if (! (load->cb.keepMutedOnPartial && load->skipped > 0))
+        {
+            loadInFlight.store (false, std::memory_order_release);
+            if (load->cb.beforeUnmute)
+                load->cb.beforeUnmute();
+            targetGain.store (1.0f, std::memory_order_release);
+        }
+
+        if (load->cb.done)
+            load->cb.done (load->loaded, load->skipped);
         return;
     }
 
@@ -453,7 +655,12 @@ void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
             auto* chain = load->self.get();
 
             if (chain == nullptr || chain->loadGeneration.load() != load->generation)
-                return; // chain destroyed or superseded by a newer load
+            {
+                // Chain destroyed or superseded by a newer load: tell the owner so it never waits forever.
+                if (load->cb.abandoned)
+                    load->cb.abandoned();
+                return;
+            }
 
             if (instance == nullptr)
             {

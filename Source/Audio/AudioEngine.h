@@ -87,6 +87,13 @@ public:
         masterLength.store (lengthSamples, std::memory_order_release);
     }
 
+    /** Samples until the next master-loop boundary as of the last audio block; -1 when there is no
+        running master timeline. Message thread (relaxed read; stale by up to one block). */
+    int64_t getMasterSamplesToBoundary() const noexcept
+    {
+        return masterSamplesToBoundary.load (std::memory_order_relaxed);
+    }
+
     /** Track sections (see Sections.h): layout publication + queued switch. Message thread writes,
         audio thread executes the switch on the master-loop boundary. */
     sections::SectionControl& getSections() { return sectionControl; }
@@ -154,6 +161,7 @@ private:
     std::atomic<int>     masterTrack  { 0 };
     int64_t rtMasterLength = 0;
     int64_t rtClock = 0;
+    std::atomic<int64_t> masterSamplesToBoundary { -1 }; // audio thread -> message thread (tone switch quantize)
 
     sections::SectionControl sectionControl;
     void executeSectionSwitch (int target, const sections::SectionLayout& layout) noexcept;
