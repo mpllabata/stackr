@@ -1,5 +1,5 @@
 #include "../Source/Midi/PedalGestureRecognizer.h"
-#include "../Source/Midi/PedalScheme.h"
+#include "../Source/Midi/PedalLayout.h"
 #include "../Source/Midi/PedalConfig.h"
 #include "../Source/Midi/PedalMidiParser.h"
 #include "../Source/Midi/PedalDoubleTapPlan.h"
@@ -158,48 +158,57 @@ int main()
         assert (s.revert == P::Revert::None && s.stopAfter);
     }
 
-    // --- PerTrackScheme: button N always targets track N ---
+    // --- Default layout reproduces the original hardcoded mapping ---
     {
-        PerTrackScheme scheme;
-
-        auto tap = scheme.resolve (2, PedalGesture::Tap);
-        assert (tap.gesture == PedalGesture::Tap);
-        assert (tap.trackIndex == 2);
-
-        auto hold = scheme.resolve (1, PedalGesture::Hold);
-        assert (hold.gesture == PedalGesture::Hold);
-        assert (hold.trackIndex == 1);
-
-        auto doubleTap = scheme.resolve (3, PedalGesture::DoubleTap);
-        assert (doubleTap.gesture == PedalGesture::DoubleTap);
-        assert (doubleTap.trackIndex == 3);
+        const auto layout = PedalLayout::makeDefault();
+        assert (layout.numButtons() == PedalConfig::NUM_BUTTONS);
+        for (int i = 0; i < layout.numButtons(); ++i)
+        {
+            const auto& b = layout.button (i);
+            assert (b.bound && b.behaviour == PedalBehaviour::Momentary);
+            assert (b.binding.type == PedalMsgType::ControlChange);
+            assert (b.binding.number == PedalConfig::CC_BASE + i);
+            assert (b.binding.channel == PedalConfig::MIDI_CHANNEL);
+            assert (b.actionFor (PedalGesture::Tap)       == (PedalActionRef { PedalActionId::TrackCycle, i }));
+            assert (b.actionFor (PedalGesture::Hold)      == (PedalActionRef { PedalActionId::TrackClear, i }));
+            assert (b.actionFor (PedalGesture::DoubleTap) == (PedalActionRef { PedalActionId::TrackStop,  i }));
+        }
     }
 
-    // --- parsePedalMidiMessage: mapped CC on the configured channel -> button event ---
+    // --- parse + default-layout match: mapped CC on the configured channel -> button event ---
     {
+        const auto layout = PedalLayout::makeDefault();
+
         auto down = juce::MidiMessage::controllerEvent (PedalConfig::MIDI_CHANNEL, PedalConfig::CC_BASE + 2, 127);
-        auto parsedDown = parsePedalMidiMessage (down);
+        auto parsedDown = layout.match (*parsePedalMidiMessage (down));
         assert (parsedDown.has_value());
         assert (parsedDown->buttonIndex == 2);
-        assert (parsedDown->isDown == true);
+        assert (parsedDown->isDown == true && ! parsedDown->oneShot);
 
         auto up = juce::MidiMessage::controllerEvent (PedalConfig::MIDI_CHANNEL, PedalConfig::CC_BASE + 2, 0);
-        auto parsedUp = parsePedalMidiMessage (up);
+        auto parsedUp = layout.match (*parsePedalMidiMessage (up));
         assert (parsedUp.has_value());
         assert (parsedUp->buttonIndex == 2);
         assert (parsedUp->isDown == false);
     }
 
-    // --- parsePedalMidiMessage: wrong channel or unmapped CC -> nullopt ---
+    // --- wrong channel / unmapped CC / notes / PC -> no match on the default layout ---
     {
+        const auto layout = PedalLayout::makeDefault();
         auto wrongChannel = juce::MidiMessage::controllerEvent (2, PedalConfig::CC_BASE, 127);
-        assert (! parsePedalMidiMessage (wrongChannel).has_value());
+        assert (! layout.match (*parsePedalMidiMessage (wrongChannel)).has_value());
 
         auto unmappedCC = juce::MidiMessage::controllerEvent (PedalConfig::MIDI_CHANNEL, PedalConfig::CC_BASE + 10, 127);
-        assert (! parsePedalMidiMessage (unmappedCC).has_value());
+        assert (! layout.match (*parsePedalMidiMessage (unmappedCC)).has_value());
 
-        auto notController = juce::MidiMessage::noteOn (PedalConfig::MIDI_CHANNEL, 60, (juce::uint8) 100);
-        assert (! parsePedalMidiMessage (notController).has_value());
+        auto note = juce::MidiMessage::noteOn (PedalConfig::MIDI_CHANNEL, 60, (juce::uint8) 100);
+        assert (! layout.match (*parsePedalMidiMessage (note)).has_value());
+
+        auto pc = juce::MidiMessage::programChange (PedalConfig::MIDI_CHANNEL, 3);
+        assert (! layout.match (*parsePedalMidiMessage (pc)).has_value());
+
+        auto clock = juce::MidiMessage (0xF8);
+        assert (! parsePedalMidiMessage (clock).has_value());
     }
 
     return 0;

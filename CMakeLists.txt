@@ -37,6 +37,8 @@ target_sources(MiggyLoops PRIVATE
     Source/Audio/LoopEngine.cpp
     Source/Midi/PedalGestureRecognizer.cpp
     Source/Midi/PedalMidiParser.cpp
+    Source/Midi/PedalLayout.cpp
+    Source/Midi/PedalLearner.cpp
     Source/Midi/MidiPedalController.cpp
     Source/Audio/InputPluginChain.cpp
     Source/UI/DeviceSelector.cpp
@@ -49,6 +51,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/ReelPlayhead.cpp
     Source/UI/TrackRowComponent.cpp
     Source/UI/ToneStrip.cpp
+    Source/UI/PedalSetupPanel.cpp
 )
 
 target_link_libraries(MiggyLoops PRIVATE
@@ -103,11 +106,24 @@ add_executable(MidiPedalTests
     Tests/MidiPedalTests.cpp
     Source/Midi/PedalGestureRecognizer.cpp
     Source/Midi/PedalMidiParser.cpp
+    Source/Midi/PedalLayout.cpp
 )
 target_compile_options(MidiPedalTests PRIVATE -UNDEBUG)
 target_include_directories(MidiPedalTests PRIVATE Source/Midi)
 target_link_libraries(MidiPedalTests PRIVATE juce::juce_core juce::juce_audio_basics)
 add_test(NAME MidiPedalTests COMMAND MidiPedalTests)
+
+add_executable(PedalLayoutTests
+    Tests/PedalLayoutTests.cpp
+    Source/Midi/PedalLayout.cpp
+    Source/Midi/PedalLearner.cpp
+    Source/Midi/PedalMidiParser.cpp
+    Source/Midi/PedalGestureRecognizer.cpp
+)
+target_compile_options(PedalLayoutTests PRIVATE -UNDEBUG)
+target_include_directories(PedalLayoutTests PRIVATE Source/Midi)
+target_link_libraries(PedalLayoutTests PRIVATE juce::juce_core juce::juce_audio_basics)
+add_test(NAME PedalLayoutTests COMMAND PedalLayoutTests)
 
 add_executable(InputPluginChainTests
     Tests/InputPluginChainTests.cpp

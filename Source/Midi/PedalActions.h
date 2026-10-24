@@ -1,0 +1,77 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "PedalGestureRecognizer.h"
+
+/**
+    PedalActionId - everything a pedal gesture can be mapped to. The string
+    names (actionIdToString) are what gets persisted, so enumerators may be
+    reordered/added freely; never rename a string once shipped.
+
+    Placeholders ("coming soon") are real enumerators so later modules plug in
+    without changing the saved layout format; they dispatch as no-ops.
+*/
+enum class PedalActionId
+{
+    None,
+
+    // --- Track actions (PedalActionRef::track selects the track) ---
+    TrackCycle,        ///< record / play / overdub cycle (the old Tap)
+    TrackStop,         ///< stop playback (a DoubleTap right after a TrackCycle tap also reverts that tap)
+    TrackClear,        ///< clear the track (the old Hold)
+
+    // --- Active-track / global actions ---
+    Undo,              ///< undo last overdub on the active track
+    Redo,              ///< redo on the active track
+    StopAll,           ///< stop every playing/overdubbing track
+    ResumeAll,         ///< resume every stopped track
+    SelectNextTrack,
+    SelectPrevTrack,
+
+    // --- Reserved (no-ops until their module lands) ---
+    NextTone, PrevTone,
+    NextSong, PrevSong,
+    SwitchSection,
+    DrumsStartStop,
+    TapTempo
+};
+
+/** An action plus its (optional) track argument. */
+struct PedalActionRef
+{
+    PedalActionId id = PedalActionId::None;
+    int track = 0;   // only meaningful when pedalActionTakesTrack (id)
+
+    bool operator== (const PedalActionRef& o) const noexcept
+    {
+        return id == o.id && (! takesTrack() || track == o.track);
+    }
+    bool operator!= (const PedalActionRef& o) const noexcept { return ! (*this == o); }
+
+    bool takesTrack() const noexcept
+    {
+        return id == PedalActionId::TrackCycle || id == PedalActionId::TrackStop
+            || id == PedalActionId::TrackClear;
+    }
+};
+
+inline bool pedalActionIsPlaceholder (PedalActionId id) noexcept
+{
+    return id == PedalActionId::NextTone || id == PedalActionId::PrevTone
+        || id == PedalActionId::NextSong || id == PedalActionId::PrevSong
+        || id == PedalActionId::SwitchSection || id == PedalActionId::DrumsStartStop
+        || id == PedalActionId::TapTempo;
+}
+
+const char* actionIdToString (PedalActionId id);
+/** Unknown names (e.g. from a newer version) map to None. */
+PedalActionId actionIdFromString (const std::string& name);
+
+/** Human label for the UI, e.g. "Rec / Play / Overdub - Track 2", "Next tone (coming soon)". */
+std::string actionLabel (const PedalActionRef& action);
+
+/** Every selectable action, for dropdowns: None first, then per-track actions
+    expanded for numTracks, then global actions, then placeholders. */
+std::vector<PedalActionRef> actionCatalog (int numTracks);

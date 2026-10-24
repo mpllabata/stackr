@@ -173,9 +173,21 @@ MainComponent::MainComponent()
     // ------------------------------------------------------------------
     // MIDI pedal control (4-button footswitch -> per-track actions; see
     // docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
-    midiPedalController = std::make_unique<MidiPedalController> (
-        audioEngine.getDeviceManager(), pedalScheme, *this);
-    midiPedalController->start();
+    {
+        PedalLayout initialLayout = PedalLayout::makeDefault();
+        if (auto* settings = audioEngine.getUserSettings())
+            if (settings->containsKey ("pedalLayout"))
+                if (auto saved = PedalLayout::fromJson (settings->getValue ("pedalLayout").toStdString()))
+                    initialLayout = *saved;
+
+        midiPedalController = std::make_unique<MidiPedalController> (
+            audioEngine.getDeviceManager(),
+            std::make_shared<const PedalLayout> (initialLayout), *this);
+        midiPedalController->start();
+    }
+
+    addAndMakeVisible (pedalSetupButton);
+    pedalSetupButton.onClick = [this] { openPedalSetup(); };
 
     // ------------------------------------------------------------------
     // Initialize active track and visibility
@@ -193,6 +205,7 @@ MainComponent::MainComponent()
 MainComponent::~MainComponent()
 {
     stopTimer();
+    pedalSetupWindow.reset();   // also ends any learn session
     removeKeyListener (mainButton.get());
     removeKeyListener (this);
     setLookAndFeel (nullptr);
@@ -404,43 +417,105 @@ void MainComponent::clearTrack (int trackIndex)
 }
 
 //==============================================================================
-static_assert (PedalConfig::NUM_BUTTONS <= AudioEngine::NUM_TRACKS,
-               "Each pedal button must map to a valid track index");
-
-void MainComponent::onPedalTap (int trackIndex)
+void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture gesture)
 {
-    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+    if (action.takesTrack() && ! juce::isPositiveAndBelow (action.track, NUM_TRACKS))
         return;
 
+    // Only a TrackCycle tap arms the "revert on DoubleTap" behaviour; any other
+    // non-track action may have changed things, so disarm every track
+    // (track actions manage their own track's flag).
+    if (! action.takesTrack())
+        lastPedalActionWasCycle.fill (false);
+
+    switch (action.id)
+    {
+        case PedalActionId::None:
+            break;
+
+        case PedalActionId::TrackCycle:
+            pedalTrackCycle (action.track);
+            break;
+
+        case PedalActionId::TrackStop:
+            pedalTrackStop (action.track, gesture);
+            break;
+
+        case PedalActionId::TrackClear:
+            lastPedalActionWasCycle[(size_t) action.track] = false;
+            setActiveTrack (action.track);
+            clearTrack (action.track);
+            break;
+
+        case PedalActionId::Undo:
+            audioEngine.getLoopEngine (activeTrack).undoOverdub();
+            rebuildLayerThumbnails (activeTrack);
+            break;
+
+        case PedalActionId::Redo:
+            audioEngine.getLoopEngine (activeTrack).redoOverdub();
+            rebuildLayerThumbnails (activeTrack);
+            break;
+
+        case PedalActionId::StopAll:
+            pedalStopAll();
+            break;
+
+        case PedalActionId::ResumeAll:
+            pedalResumeAll();
+            break;
+
+        case PedalActionId::SelectNextTrack:
+            setActiveTrack ((activeTrack + 1) % NUM_TRACKS);
+            break;
+
+        case PedalActionId::SelectPrevTrack:
+            setActiveTrack ((activeTrack + NUM_TRACKS - 1) % NUM_TRACKS);
+            break;
+
+        // Reserved for later modules: defined in the layout format, no-ops for now.
+        case PedalActionId::NextTone:
+        case PedalActionId::PrevTone:
+        case PedalActionId::NextSong:
+        case PedalActionId::PrevSong:
+        case PedalActionId::SwitchSection:
+        case PedalActionId::DrumsStartStop:
+        case PedalActionId::TapTempo:
+            break;
+    }
+}
+
+void MainComponent::pedalTrackCycle (int trackIndex)
+{
     // Act-on-press: this runs on press-down. Remember the pre-tap state so a
     // DoubleTap arriving next can revert it (PedalDoubleTapPlan).
     stateBeforeLastPedalTap[(size_t) trackIndex] = audioEngine.getLoopEngine (trackIndex).getState();
+    lastPedalActionWasCycle[(size_t) trackIndex] = true;
 
     setActiveTrack (trackIndex);
     handleMainButtonTap (trackIndex);
 }
 
-void MainComponent::onPedalHold (int trackIndex)
+void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture)
 {
-    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
-        return;
-
     setActiveTrack (trackIndex);
-    clearTrack (trackIndex);
-}
+    auto& le = audioEngine.getLoopEngine (trackIndex);
+    auto live = le.getState();
 
-void MainComponent::onPedalDoubleTap (int trackIndex)
-{
-    if (! juce::isPositiveAndBelow (trackIndex, NUM_TRACKS))
+    const bool revertsFirstTap = gesture == PedalGesture::DoubleTap
+                              && lastPedalActionWasCycle[(size_t) trackIndex];
+    lastPedalActionWasCycle[(size_t) trackIndex] = false;
+
+    if (! revertsFirstTap)
+    {
+        if (live == LoopState::Playing || live == LoopState::Overdubbing)
+            le.stop();
         return;
-
-    setActiveTrack (trackIndex);
+    }
 
     // The first tap of this pair already took effect (act-on-press). End up where
     // the old DoubleTap ("stop the track") would have from the pre-tap state.
-    auto& le = audioEngine.getLoopEngine (trackIndex);
     const auto plan = PedalDoubleTapPlan::forStateBeforeFirstTap (stateBeforeLastPedalTap[(size_t) trackIndex]);
-    auto live = le.getState();
 
     if (plan.revert == PedalDoubleTapPlan::Revert::CancelRecording
         && (live == LoopState::Recording || live == LoopState::Armed))
@@ -459,6 +534,49 @@ void MainComponent::onPedalDoubleTap (int trackIndex)
     if (plan.stopAfter && (live == LoopState::Playing || live == LoopState::Overdubbing
                            || live == LoopState::Stopped))
         le.stop();
+}
+
+void MainComponent::pedalStopAll()
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        auto& le = audioEngine.getLoopEngine (t);
+        const auto s = le.getState();
+        if (s == LoopState::Playing || s == LoopState::Overdubbing)
+            le.stop();
+    }
+}
+
+void MainComponent::pedalResumeAll()
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        auto& le = audioEngine.getLoopEngine (t);
+        if (le.getState() == LoopState::Stopped)
+            le.resume();
+    }
+}
+
+//==============================================================================
+void MainComponent::applyPedalLayout (const PedalLayout& layout)
+{
+    if (auto* settings = audioEngine.getUserSettings())
+    {
+        settings->setValue ("pedalLayout", juce::String (layout.toJson()));
+        settings->saveIfNeeded();
+    }
+    midiPedalController->setLayout (std::make_shared<const PedalLayout> (layout));
+}
+
+void MainComponent::openPedalSetup()
+{
+    if (pedalSetupWindow == nullptr)
+        pedalSetupWindow = std::make_unique<PedalSetupWindow> (
+            *midiPedalController, *midiPedalController->getLayout(),
+            [this] (const PedalLayout& l) { applyPedalLayout (l); });
+
+    pedalSetupWindow->setVisible (true);
+    pedalSetupWindow->toFront (true);
 }
 
 //==============================================================================
@@ -620,6 +738,9 @@ void MainComponent::resized()
     topStrip.items.add (juce::FlexItem (bufferSizeSelector).withWidth (72.0f).withHeight (44.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
     topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
+                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
+
+    topStrip.items.add (juce::FlexItem (pedalSetupButton).withWidth (iconOnly ? 52.0f : 64.0f).withHeight (22.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
 
     measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);

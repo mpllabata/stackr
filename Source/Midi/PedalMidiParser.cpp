@@ -1,17 +1,45 @@
 #include "PedalMidiParser.h"
-#include "PedalConfig.h"
 
-std::optional<PedalButtonEvent> parsePedalMidiMessage (const juce::MidiMessage& message)
+#include <algorithm>
+
+std::optional<PedalRawMessage> parsePedalMidiMessage (const juce::MidiMessage& message)
 {
-    if (! message.isController())
+    PedalRawMessage m;
+    m.channel = message.getChannel();
+    if (m.channel < 1 || m.channel > 16)
         return std::nullopt;
 
-    if (message.getChannel() != PedalConfig::MIDI_CHANNEL)
-        return std::nullopt;
+    if (message.isController())
+    {
+        m.type = PedalMsgType::ControlChange;
+        m.number = message.getControllerNumber();
+        m.value = message.getControllerValue();
+        return m;
+    }
 
-    const int buttonIndex = message.getControllerNumber() - PedalConfig::CC_BASE;
-    if (buttonIndex < 0 || buttonIndex >= PedalConfig::NUM_BUTTONS)
-        return std::nullopt;
+    if (message.isNoteOn())            // velocity > 0
+    {
+        m.type = PedalMsgType::Note;
+        m.number = message.getNoteNumber();
+        m.value = std::max (1, (int) message.getVelocity());
+        return m;
+    }
 
-    return PedalButtonEvent { buttonIndex, message.getControllerValue() > 0 };
+    if (message.isNoteOff())           // includes note-on with velocity 0
+    {
+        m.type = PedalMsgType::Note;
+        m.number = message.getNoteNumber();
+        m.value = 0;
+        return m;
+    }
+
+    if (message.isProgramChange())
+    {
+        m.type = PedalMsgType::ProgramChange;
+        m.number = message.getProgramChangeNumber();
+        m.value = 127;
+        return m;
+    }
+
+    return std::nullopt;
 }
