@@ -68,6 +68,8 @@ public:
     void start();
     void stop();
     void playFill();
+    /** A count-in / first-loop recording was cancelled or cleared: forget a drum start still waiting for it. */
+    void cancelArm() { engine.getDrums().control().requestCancelArm(); }
     bool isRunning() const { return engine.getDrums().control().running.load (std::memory_order_relaxed); }
     bool isArmed() const { return engine.getDrums().control().armed.load (std::memory_order_relaxed); }
     bool isFillPlaying() const { return engine.getDrums().control().fillPlaying.load (std::memory_order_relaxed); }

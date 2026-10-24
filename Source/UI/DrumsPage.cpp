@@ -314,10 +314,11 @@ public:
         m.addItem (3, "Use only as count-in");
         m.addItem (4, owner.ctl.isFavourite (id) ? "Remove from favourites" : "Add to favourites");
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this).withMinimumWidth (200),
-                         [this, id, previewing, safe = juce::Component::SafePointer<DrumsPage> (&owner)] (int result)
+                         [id, previewing, safe = juce::Component::SafePointer<GrooveGrid> (this)] (int result)
                          {
                              if (safe == nullptr)
                                  return;
+                             auto& owner = safe->owner;
                              switch (result)
                              {
                                  case 1: if (previewing) owner.ctl.stopPreview(); else owner.ctl.startPreview (id); break;

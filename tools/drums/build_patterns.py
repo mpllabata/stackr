@@ -139,17 +139,14 @@ def bar_of(tick, bar_ticks):
 
 
 def slice_bars(events, bar_ticks, first_bar, n_bars):
-    """Events of bars [first_bar, first_bar+n_bars) re-based to 0; pickups before the first downbeat
-    wrap to the end of the pattern (they are early hits of the downbeat when the pattern loops)."""
-    total = n_bars * bar_ticks
+    """Events of bars [first_bar, first_bar+n_bars) re-based to 0. Pickups before the first downbeat keep a NEGATIVE
+    tick (>= -tolerance): the app plays them at the end of the pattern when it loops and at the very start on the
+    first pass."""
     out = []
     for t, n, v in events:
         b = bar_of(t, bar_ticks)
         if first_bar <= b < first_bar + n_bars:
-            r = t - first_bar * bar_ticks
-            if r < 0:
-                r += total
-            out.append([r, n, v])
+            out.append([t - first_bar * bar_ticks, n, v])
     out.sort()
     return out
 

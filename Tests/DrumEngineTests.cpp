@@ -50,12 +50,15 @@ std::unique_ptr<Groove> testGroove()
     g->id = "t-1"; g->name = "Test"; g->beatsPerBar = 4; g->bpm = 120;
     g->beat.bars = { { ev (0, 36), ev (480, 38), ev (1000, 42, 70), ev (1913, 42, 40) },
                      { ev (0, 36), ev (700, 43), ev (1440, 38) } };
+    g->hasFill = true;
+    g->fill.bars = { { ev (0, 43), ev (240, 43), ev (1700, 43) } };
     return g;
 }
 
 std::unique_ptr<Kit> impulseKit()
 {
     auto k = std::make_unique<Kit>();
+    k->sampleRate = SR;
     Sample s;
     s.left.assign (32, 0.0f);
     s.right.assign (32, 0.0f);
@@ -73,18 +76,33 @@ std::unique_ptr<Kit> impulseKit()
     return k;
 }
 
-/** Absolute sample positions of every groove event for a drum start at `startAbs`, until `endAbs`. */
-std::set<int64_t> expectedHits (const Groove& g, int64_t startAbs, int64_t endAbs)
+/** Absolute sample positions of every groove event for drums whose bar index `firstBar` starts at `startAbs`,
+    until `endAbs`. fillEvery > 0: bars with index % fillEvery == fillEvery - 1 play the fill. */
+std::set<int64_t> expectedHits (const Groove& g, int64_t startAbs, int64_t endAbs, int firstBar = 0, int fillEvery = 0)
 {
     std::set<int64_t> out;
-    for (int64_t bar = 0; startAbs + bar * BAR < endAbs; ++bar)
-        for (const auto& e : g.beat.bars[(size_t) (bar % g.beat.numBars())])
+    for (int64_t k = 0; startAbs + k * BAR < endAbs; ++k)
+    {
+        const int64_t bar = firstBar + k;
+        const bool fill = fillEvery > 0 && g.hasFill && bar % fillEvery == fillEvery - 1;
+        const auto& evs = fill ? g.fill.bars[0] : g.beat.bars[(size_t) (bar % g.beat.numBars())];
+        for (const auto& e : evs)
         {
-            const int64_t h = startAbs + bar * BAR + tickToSample (e.tick, BAR, g.barTicks());
+            const int64_t h = startAbs + k * BAR + tickToSample (e.tick, BAR, g.barTicks());
             if (h < endAbs)
                 out.insert (h);
         }
+    }
     return out;
+}
+
+/** Drums that played one pre-roll bar (count-in / waiting) from `preStart` and whose bar 0 is the loop's bar 0 at `loopStart`. */
+std::set<int64_t> expectedWithPreroll (const Groove& g, int64_t preStart, int64_t loopStart, int64_t endAbs, int fillEvery = 0)
+{
+    auto a = expectedHits (g, preStart, loopStart);
+    const auto b = expectedHits (g, loopStart, endAbs, 0, fillEvery);
+    a.insert (b.begin(), b.end());
+    return a;
 }
 
 struct Rig
@@ -115,6 +133,7 @@ struct Rig
 
         auto g = testGroove();
         groove = testGroove();
+        eng.getDrums().collectGarbage();     // the shared engine's retired objects from the previous scenario
         eng.getDrums().publishKit (impulseKit());
         eng.getDrums().publishGroove (std::move (g));
         eng.getDrums().control().level.store (1.0f);
@@ -126,6 +145,7 @@ struct Rig
         for (int i = 0; i < n; ++i) in[(size_t) i] = silentInput ? 0.0f : inputAt (pos + i);
         const float* ins[1] = { in.data() };
         float* outs[2] = { outL.data(), outR.data() };
+        eng.getDrums().collectGarbage();     // the message thread's 60 Hz tick
         eng.audioDeviceIOCallbackWithContext (ins, 1, outs, 2, n, {});
         for (int i = 0; i < n; ++i)
             if (outL[(size_t) i] != 0.0f)
@@ -178,12 +198,14 @@ void afterCountIn (int blockSize)
     CHECK (recorded == r.pos - (press + BAR));   // started on the exact downbeat of the drums
 
     // drums started on the first sample of the press block and every output sample is a groove hit
-    const auto hits = expectedHits (*r.groove, press, r.pos);
+    const auto hits = expectedWithPreroll (*r.groove, press, press + BAR, r.pos);
     CHECK (r.nonZero.count (press) == 1);        // kick on the downbeat (the press block)
     CHECK (r.nonZero.count (press + BAR) == 1);  // bar 2 of the groove = the recording's downbeat
     int64_t bad = -1;
     if (! onlyHits (r.nonZero, hits, 0, r.pos, &bad))
+    {
         std::printf ("block %d: unexpected output sample at %lld (rel %lld)\n", blockSize, (long long) bad, (long long) (bad - press));
+    }
     CHECK (onlyHits (r.nonZero, hits, 0, r.pos, &bad));   // no click: the drums replace the count-in
     for (auto h : hits) CHECK (r.nonZero.count (h) == 1);
 
@@ -215,7 +237,7 @@ void lockedOverLoopWraps()
     const int64_t end = r.pos;
 
     // The drum phase never moved: every output sample over the whole run is a groove hit of the continuous pattern
-    const auto hits = expectedHits (*r.groove, press, end);
+    const auto hits = expectedWithPreroll (*r.groove, press, recStart, end);
     int64_t bad = -1;
     if (! onlyHits (r.nonZero, hits, 0, end, &bad))
         std::printf("locked: bad sample rel %lld\n", (long long) (bad - press));
@@ -267,7 +289,7 @@ void loopWaitsForRunningDrums()
     CHECK (r.eng.getTrackState (0).recordPos.load() == r.pos - recStart);
     CHECK (recStart > press && recStart - press < BAR);
     // the click never sounded: only drum hits in the output
-    const auto hits = expectedHits (*r.groove, drumStart, r.pos);
+    const auto hits = expectedWithPreroll (*r.groove, drumStart, recStart, r.pos);
     CHECK (onlyHits (r.nonZero, hits, 0, r.pos));
 }
 
@@ -293,7 +315,7 @@ void drumsJoinPlayingLoops()
     const int64_t first = *r.nonZero.begin();
     CHECK ((first - recStart) % BAR == 0);
     CHECK (first > recStart + 2 * BAR);
-    const auto hits = expectedHits (*r.groove, first, r.pos);
+    const auto hits = expectedHits (*r.groove, first, r.pos, (int) ((first - recStart) / BAR));   // bars count from the loop's bar 0
     CHECK (onlyHits (r.nonZero, hits, 0, r.pos));
 }
 
@@ -339,6 +361,57 @@ void countInOnly()
     CHECK (press >= 0);
 }
 
+// 7b. Fills every 4 bars count from the LOOP's bar 0, not from the drum start (1 bar of count-in pre-roll).
+void fillsCountFromLoop()
+{
+    Rig r;
+    r.silentInput = true;
+    r.ctl().fillEvery.store (4);
+    r.run (3000, 480);
+    const int64_t press = r.pos;
+    r.pressRecordWithCountIn (1);
+    r.ctl().requestStart (StartKind::AtBoundary);
+    r.run (BAR + 480, 480);
+    CHECK (r.state (0) == LoopState::Recording);
+    const int64_t recStart = press + BAR;
+    r.run (6 * BAR, 480);
+    const auto hits = expectedWithPreroll (*r.groove, press, recStart, r.pos, 4);
+    int64_t bad = -1;
+    if (! onlyHits (r.nonZero, hits, 0, r.pos, &bad))
+        std::printf ("fills: bad sample rel loop %lld\n", (long long) (bad - recStart));
+    CHECK (onlyHits (r.nonZero, hits, 0, r.pos, &bad));
+    // loop bar 3 is the fill (tom at tick 240), loop bar 2 is not
+    CHECK (r.nonZero.count (recStart + 3 * BAR + tickToSample (240, BAR, 1920)) == 1);
+    CHECK (r.nonZero.count (recStart + 2 * BAR + tickToSample (240, BAR, 1920)) == 0);
+    CHECK (r.nonZero.count (recStart + 4 * BAR + tickToSample (240, BAR, 1920)) == 0);
+}
+
+// 7c. A cancelled count-in / clear-all leaves no armed drums behind.
+void cancelledCountInDisarms()
+{
+    Rig r;
+    r.run (2048, 512);
+    r.ctl().requestStart (StartKind::AtLoopStart);
+    r.pressRecordWithCountIn (1);
+    r.run (BAR / 2, 512);
+    CHECK (r.ctl().armed.load());
+    CHECK (r.eng.getLoopEngine (0).cancelArm());       // second press during the count-in
+    r.run (2048, 512);                                 // let a ringing click finish
+    const size_t quiet = r.nonZero.size();
+    r.run (3 * BAR, 512);
+    CHECK (! r.ctl().armed.load() && ! r.ctl().running.load());
+    CHECK (r.nonZero.size() == quiet);                 // nothing played afterwards: the drums never came in
+
+    // clear-all path (message thread request)
+    Rig q;
+    q.ctl().requestStart (StartKind::AtLoopStart);
+    q.run (1024, 512);
+    CHECK (q.ctl().armed.load());
+    q.ctl().requestCancelArm();
+    q.run (512, 512);
+    CHECK (! q.ctl().armed.load());
+}
+
 // 8. Preview needs no grid and never touches the loops.
 void previewInFreeMode()
 {
@@ -381,6 +454,8 @@ int main()
     drumsJoinPlayingLoops();
     drumsFollowResumedLoop();
     countInOnly();
+    fillsCountFromLoop();
+    cancelledCountInDisarms();
     previewInFreeMode();
     levelAndLatencyMeasure();
     enginePtr().reset();

@@ -29,8 +29,10 @@ void DrumPatternPlayer::process (int blockOffset, int count, int64_t barSamples,
         const int64_t segLen64 = std::min<int64_t> (remaining, barSamples - inBar);
         const int segLen = (int) segLen64;
 
+        bool justEntered = false;
         if (bar != curBar)
         {
+            justEntered = true;
             curBar = bar;
             curIsFill = false;
             if (g != nullptr && g->hasFill)
@@ -41,6 +43,25 @@ void DrumPatternPlayer::process (int blockOffset, int count, int64_t barSamples,
             }
             fillPending = false;   // consumed (a request on a fill-less groove is dropped)
         }
+
+        if (g != nullptr && inBar == 0)
+        {
+            // Pre-downbeat hits that have no previous bar: the very first pass of the groove, and a fill bar
+            // (the groove's last bar already ended before the fill started).
+            if (curIsFill)
+            {
+                if (justEntered)
+                    for (const auto& e : g->fill.pickups)
+                        sink.trigger (offset, e.note, e.velocity);
+            }
+            else if (pickupsPending)
+            {
+                for (const auto& e : g->beat.pickups)
+                    sink.trigger (offset, e.note, e.velocity);
+            }
+        }
+        if (inBar == 0 || pos > 0)
+            pickupsPending = false;
 
         if (g != nullptr)
         {

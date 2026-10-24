@@ -19,10 +19,11 @@ namespace drums
     Sampler  : fixed pool of NUM_VOICES voices, owned by the audio thread. noteOn() starts a voice at a
                sample offset inside the current block; render() then mixes the block. Hi-hat choke:
                closed/pedal hat notes fade out any sounding open hat (and an open hat retriggers
-               itself) over CHOKE_MS. When all voices are busy the oldest is stolen (hard cut).
+               itself) over CHOKE_MS. When all voices are busy the oldest fades out and the new note takes another slot.
     Everything the audio thread touches is preallocated: no allocation, locks or I/O in noteOn/render.
 */
-constexpr int NUM_VOICES = 24;
+constexpr int NUM_VOICES = 24;        ///< audible (non-fading) voices
+constexpr int NUM_FADING_VOICES = 8;  ///< extra slots so a stolen voice can fade out instead of being cut
 constexpr double CHOKE_MS = 8.0;
 constexpr int NO_GROUP = 0;
 constexpr int HAT_GROUP = 1;
@@ -91,7 +92,9 @@ public:
     /** Adopt a newly published kit (silences all voices: they point into the old kit). Call once per block. */
     void pollKit() noexcept;
 
-    /** Start `note` at `velocity` (1..127) `offset` samples into the next render(). Unmapped notes are ignored. */
+    /** Start `note` at `velocity` (1..127) `offset` samples into the next render(). Unmapped notes are ignored. When
+        all NUM_VOICES are sounding the oldest fades out over CHOKE_MS (no hard cut). A kit built for another rate
+        than prepare()'s is ignored (silent rather than wrong-pitched) until the controller publishes a matching one. */
     void noteOn (int note, int velocity, int offset) noexcept;
 
     /** Mix `n` samples into out[0] (and out[1] if non-null). Adds, never overwrites. `gain` is the master level. */
@@ -99,6 +102,7 @@ public:
 
     void allNotesOff() noexcept;
 
+    /** Sounding voices, not counting ones already fading out. */
     int activeVoices() const noexcept;
     const Kit* currentKit() const noexcept { return kits.get(); }
     double kitSampleRate() const noexcept { return kits.get() != nullptr ? kits.get()->sampleRate : 0.0; }
@@ -119,10 +123,11 @@ private:
     };
 
     RtHandoff<Kit> kits;
-    std::array<Voice, NUM_VOICES> voices {};
+    std::array<Voice, NUM_VOICES + NUM_FADING_VOICES> voices {};
     std::array<float, 128> velocityGain {};
     std::array<uint8_t, 128> roundRobin {};
     uint32_t ageCounter = 0;
     int chokeSamples = 400;
+    double preparedRate = 0.0;
 };
 } // namespace drums

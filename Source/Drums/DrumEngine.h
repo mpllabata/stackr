@@ -4,6 +4,7 @@
 #include "DrumSampler.h"
 
 #include <atomic>
+#include <vector>
 
 namespace drums
 {
@@ -30,6 +31,7 @@ struct DrumControl
     std::atomic<int> stopSerial { 0 };
     std::atomic<int> fillSerial { 0 };            ///< each bump = "play a fill at the next bar"
     std::atomic<int> fillEvery { 0 };             ///< 0 = only on request, else every N bars
+    std::atomic<int> cancelArmSerial { 0 };       ///< drop a waiting start (cancelled count-in / recording, clear all)
     std::atomic<int> previewSerial { 0 };
     std::atomic<int> previewOn { 0 };
     std::atomic<int64_t> previewBarSamples { 0 }; ///< preview tempo (set before previewSerial)
@@ -52,6 +54,7 @@ struct DrumControl
         startSerial.fetch_add (1, std::memory_order_release);
     }
     void requestStop() noexcept { stopSerial.fetch_add (1, std::memory_order_release); }
+    void requestCancelArm() noexcept { cancelArmSerial.fetch_add (1, std::memory_order_release); }
     void requestFill() noexcept { fillSerial.fetch_add (1, std::memory_order_release); }
     void startPreview (int64_t barSamplesForPreview) noexcept
     {
@@ -102,8 +105,15 @@ public:
         sampler_.collectGarbage();
     }
 
-    /** Device start (not on the audio thread). */
-    void prepare (double sampleRate);
+    /** Device start (not on the audio thread). Allocates the bus scratch (maxBlock samples). */
+    void prepare (double sampleRate, int maxBlock = 16384);
+
+    /** Audio thread: a count-in / first-loop recording was cancelled -> forget any waiting start. */
+    void cancelWaiting() noexcept
+    {
+        waiting = false;
+        ctl.stopAtLoopStart.store (false, std::memory_order_relaxed);
+    }
 
     // audio thread ----------------------------------------------------------
     void prepareBlock (const BlockInfo& info, int numSamples) noexcept;
@@ -142,7 +152,13 @@ private:
     NullSink nullSink;
 
     // audio-thread state
-    int seenStart = 0, seenStop = 0, seenFill = 0, seenPreview = 0;
+    int seenStart = 0, seenStop = 0, seenFill = 0, seenPreview = 0, seenCancel = 0;
+    bool previewWanted = false;     ///< a preview start waiting for its groove to be adopted
+    bool latticeSeen = false;
+    int64_t latticeBaseSeen = 0;
+    bool prevLatticeValid = false;
+    int64_t prevLatticeBase = 0;
+    std::vector<float> busL, busR;  ///< drum bus scratch (limited before it is added to the output)
     bool waiting = false;
     StartKind waitKind = StartKind::Immediate;
     int startOffset = -1;           ///< >= 0: the song's drums start at this sample of the block being rendered

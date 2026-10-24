@@ -13,6 +13,7 @@ DrumSampler::DrumSampler()
 
 void DrumSampler::prepare (double sampleRate)
 {
+    preparedRate = sampleRate;
     chokeSamples = std::max (8, (int) std::lround (CHOKE_MS * 0.001 * sampleRate));
     allNotesOff();
 }
@@ -36,7 +37,7 @@ int DrumSampler::activeVoices() const noexcept
 {
     int n = 0;
     for (const auto& v : voices)
-        n += v.active ? 1 : 0;
+        n += (v.active && v.fadeLeft == 0 && v.chokeDelay < 0) ? 1 : 0;
     return n;
 }
 
@@ -45,6 +46,8 @@ void DrumSampler::noteOn (int note, int velocity, int offset) noexcept
     const Kit* kit = kits.get();
     if (kit == nullptr || note < 0 || note > 127)
         return;
+    if (preparedRate > 0.0 && std::abs (kit->sampleRate - preparedRate) > 0.5)
+        return;                 // old-rate kit after a device rate change: silent, never wrong-pitched
     const int pi = kit->pieceForNote[(size_t) note];
     if (pi < 0)
         return;
@@ -71,7 +74,20 @@ void DrumSampler::noteOn (int note, int velocity, int offset) noexcept
             if (v.active && v.group == piece.chokeGroup && v.chokeDelay < 0 && v.fadeLeft == 0)
                 v.chokeDelay = offset;
 
-    // Voice: first free one, else the oldest (stolen with a hard cut).
+    // Voice: when NUM_VOICES are already sounding the oldest fades out (choke fade) instead of being cut;
+    // the new note takes any free slot (the pool has NUM_FADING_VOICES spare), else the oldest voice is cut.
+    int sounding = 0;
+    Voice* oldest = nullptr;
+    for (auto& v : voices)
+        if (v.active && v.fadeLeft == 0 && v.chokeDelay < 0)
+        {
+            ++sounding;
+            if (oldest == nullptr || v.age < oldest->age)
+                oldest = &v;
+        }
+    if (sounding >= NUM_VOICES && oldest != nullptr)
+        oldest->chokeDelay = offset;
+
     Voice* slot = nullptr;
     for (auto& v : voices)
         if (! v.active) { slot = &v; break; }

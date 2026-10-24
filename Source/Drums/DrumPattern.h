@@ -35,6 +35,10 @@ struct Event
 struct Pattern
 {
     std::vector<std::vector<Event>> bars;
+    /** Hits slightly BEFORE the pattern's first downbeat (negative ticks in the file, >= -PPQ/2). They are also
+        stored as late ticks of the last bar (that is where they sound when the pattern loops); on the very first
+        pass there is no previous bar, so the player fires these at the start instead. */
+    std::vector<Event> pickups;
     int numBars() const noexcept { return (int) bars.size(); }
     int numEvents() const noexcept
     {

@@ -311,7 +311,10 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
             rtCountInActive = false;
         }
         else if (st != LoopState::Armed)
+        {
             rtCountInActive = false;
+            drumEngine.cancelWaiting();   // cancelled count-in: a drum start waiting for this loop must not linger
+        }
     }
 
     const double sampleRateNow = audioState.currentSampleRate.load (std::memory_order_relaxed);

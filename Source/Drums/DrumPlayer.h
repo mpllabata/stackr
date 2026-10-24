@@ -35,7 +35,11 @@ public:
     const Groove* getGroove() const noexcept { return groove; }
 
     /** Start with `pos` samples already elapsed (0 = on the downbeat). */
-    void start (int64_t startPos = 0) noexcept { running = true; pos = startPos; curBar = -1; lastBarSamples = 0; }
+    void start (int64_t startPos = 0) noexcept
+    {
+        running = true; pos = startPos; curBar = -1; lastBarSamples = 0;
+        pickupsPending = startPos == 0;   // first pass: no previous bar to carry the early downbeat hits
+    }
     void stop() noexcept { running = false; curBar = -1; }
     bool isRunning() const noexcept { return running; }
 
@@ -66,6 +70,7 @@ private:
     int64_t curBar = -1;
     bool curIsFill = false;
     bool fillPending = false;
+    bool pickupsPending = false;
     int fillEvery = 0;
 };
 } // namespace drums

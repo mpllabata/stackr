@@ -407,6 +407,8 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         // already recording, treat the press as the stop it now is.
         if (! le.cancelArm())
             handleMainButtonTap (trackIndex);
+        else if (drumController != nullptr)
+            drumController->cancelArm();
         lastThumbnailFeedPos[trackIndex] = 0;
     }
     else if (state == LoopState::Recording)
@@ -609,6 +611,8 @@ void MainComponent::clearTrack (int trackIndex)
 {
     auto& le = audioEngine.getLoopEngine (trackIndex);
     le.clear();
+    if (drumController != nullptr)
+        drumController->cancelArm();   // a drum start waiting for this recording
     trackRows[trackIndex]->flashClear();
     lastThumbnailFeedPos[trackIndex] = 0;
 
@@ -827,6 +831,8 @@ void MainComponent::redoActiveTrack()
 
 void MainComponent::clearAllTracks()
 {
+    if (drumController != nullptr)
+        drumController->cancelArm();
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
         audioEngine.getLoopEngine (t).clear();

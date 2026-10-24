@@ -66,6 +66,7 @@ Piece pieceWith (int note, std::vector<std::pair<int, std::vector<int>>> layers,
 std::unique_ptr<Kit> constantKit()
 {
     auto k = std::make_unique<Kit>();
+    k->sampleRate = SR;
     const int kickLo = k->addSample (constantSample (0.25f, 2000));
     const int kickHi = k->addSample (constantSample (0.5f, 2000));
     const int sn1 = k->addSample (constantSample (0.3f, 2000));
@@ -85,6 +86,7 @@ std::unique_ptr<Kit> constantKit()
 std::unique_ptr<Kit> impulseKit()
 {
     auto k = std::make_unique<Kit>();
+    k->sampleRate = SR;
     const int imp = k->addSample (impulseSample());
     for (int note : { 36, 37, 38, 42, 43, 44, 46, 47, 49, 50, 51 })
         k->addPiece (pieceWith (note, { { 127, { imp } } }));
@@ -271,21 +273,28 @@ void testSamplerRoundRobinAndEnd()
 
 void testSamplerStealsOldest()
 {
+    const int fade = (int) std::lround (CHOKE_MS * 0.001 * SR);
     DrumSampler s;
     s.prepare (SR);
     s.publishKit (constantKit());
     s.pollKit();
     for (int i = 0; i < NUM_VOICES + 6; ++i)
         s.noteOn (43, 100, 0);
-    CHECK (s.activeVoices() == NUM_VOICES);   // never more than the pool
-    Out o (8);
-    s.render (o.l.data(), nullptr, 8, 1.0f);
-    CHECK (std::fabs (o.l[0] - NUM_VOICES * 0.2f * vg (100)) < 1e-4f);
+    CHECK (s.activeVoices() == NUM_VOICES);   // never more than the pool of sounding voices
+    Out o (fade + 64);
+    s.render (o.l.data(), nullptr, fade + 64, 1.0f);
+    // the stolen voices faded out smoothly (no hard cut: monotone decay over CHOKE_MS), then only NUM_VOICES remain
+    CHECK (std::fabs (o.l[(size_t) fade + 63] - NUM_VOICES * 0.2f * vg (100)) < 1e-4f);
+    for (int i = 1; i < fade; ++i)
+        CHECK (o.l[(size_t) i] <= o.l[(size_t) i - 1] + 1e-6f);
+    CHECK (o.l[0] > o.l[(size_t) fade + 63]);
+    CHECK (std::fabs (o.l[1] - o.l[0]) < 0.2f * vg (100) * 6 / (float) fade * 3.0f);   // no step at the first samples
 
-    // the newest note is always audible: after the pool is full, the oldest was replaced, not the new one
+    // the newest note is always audible: after the pool is full, the oldest faded, not the new one
     DrumSampler s2;
     s2.prepare (SR);
     auto k = std::make_unique<Kit>();
+    k->sampleRate = SR;
     const int big = k->addSample (constantSample (0.1f, 50000));
     const int tag = k->addSample (constantSample (0.9f, 50000));
     k->addPiece (pieceWith (43, { { 127, { big } } }));
@@ -296,9 +305,28 @@ void testSamplerStealsOldest()
         s2.noteOn (43, 127, 0);
     s2.noteOn (47, 127, 0);
     CHECK (s2.activeVoices() == NUM_VOICES);
-    Out o2 (2);
-    s2.render (o2.l.data(), nullptr, 2, 1.0f);
-    CHECK (std::fabs (o2.l[0] - ((NUM_VOICES - 1) * 0.1f + 0.9f)) < 1e-4f);
+    Out o2 (fade + 64);
+    s2.render (o2.l.data(), nullptr, fade + 64, 1.0f);
+    CHECK (std::fabs (o2.l[(size_t) fade + 63] - ((NUM_VOICES - 1) * 0.1f + 0.9f)) < 1e-4f);
+}
+
+void testKitRateMismatchIsSilent()
+{
+    DrumSampler s;
+    s.prepare (48000.0);
+    auto old = constantKit();
+    old->sampleRate = 44100.0;                     // built for the previous device rate
+    s.publishKit (std::move (old));
+    s.pollKit();
+    s.noteOn (36, 127, 0);
+    CHECK (s.activeVoices() == 0);                 // never played at the wrong pitch
+    s.publishKit (constantKit());                  // the reloaded kit at 48 kHz
+    s.pollKit();
+    s.noteOn (36, 127, 0);
+    CHECK (s.activeVoices() == 1);
+    s.prepare (44100.0);                           // device restarted at another rate: the kit is stale again
+    s.noteOn (36, 127, 0);
+    CHECK (s.activeVoices() == 0);
 }
 
 void testHatChoke()
@@ -798,6 +826,197 @@ void testEngineGrooveSignatureFollowsBeat()
     CHECK (r.eng.control().barSamples.load() == BAR * 3 / 4);
 }
 
+void testBusLimiterAndMono()
+{
+    auto loud = [] {
+        auto k = std::make_unique<Kit>();
+        k->sampleRate = SR;
+        const int i = k->addSample (constantSample (10.0f, 4000));   // absurdly hot sample
+        k->addPiece (pieceWith (36, { { 127, { i } } }));
+        const int q = k->addSample (constantSample (0.2f, 4000));
+        k->addPiece (pieceWith (38, { { 127, { q } } }));
+        return k;
+    };
+    DrumEngine eng;
+    eng.prepare (SR);
+    eng.publishKit (loud());
+    eng.publishGroove (testGroove (false));
+    eng.control().level.store (1.0f);
+    BlockInfo info;
+    info.barSamples = BAR;
+    eng.prepareBlock (info, 64);
+    eng.sampler().noteOn (36, 127, 0);
+    eng.sampler().noteOn (36, 127, 0);
+    std::vector<float> l (64, 0.0f), r (64, 0.0f);
+    float* outs[2] = { l.data(), r.data() };
+    eng.render (outs, 2, 64);
+    for (int i = 0; i < 64; ++i)
+        CHECK (std::fabs (l[(size_t) i]) <= 1.0f && std::fabs (r[(size_t) i]) <= 1.0f);
+    CHECK (l[10] > 0.95f);                                   // clipped softly near full scale, not silent
+
+    // quiet material is untouched; a mono output gets L+R summed (-6 dB, i.e. the average of identical channels)
+    DrumEngine e2;
+    e2.prepare (SR);
+    e2.publishKit (loud());
+    e2.publishGroove (testGroove (false));
+    e2.control().level.store (0.5f);
+    e2.prepareBlock (info, 8);
+    e2.sampler().noteOn (38, 127, 0);
+    std::vector<float> m (8, 0.0f);
+    float* mono[1] = { m.data() };
+    e2.render (mono, 1, 8);
+    CHECK (std::fabs (m[0] - 0.2f * vg (127) * 0.5f * 1.2f) < 1e-6f);
+    std::vector<float> a (8, 0.0f), b (8, 0.0f);
+    e2.sampler().allNotesOff();
+    e2.sampler().noteOn (38, 127, 0);
+    float* st[2] = { a.data(), b.data() };
+    e2.prepareBlock (info, 8);
+    e2.render (st, 2, 8);
+    CHECK (std::fabs (a[0] - m[0]) < 1e-6f && std::fabs (b[0] - m[0]) < 1e-6f);
+}
+
+void testPickups()
+{
+    Groove g;
+    CHECK (parseGroove (R"({"format":"stackr-groove","version":1,"id":"p","beatsPerBar":4,"bars":2,
+        "events":[[-12,36,100],[480,38,90],[1920,36,100],[3000,42,80]],
+        "fill":{"bars":1,"events":[[-6,43,90],[480,43,90]]}})", g));
+    CHECK (g.beat.pickups.size() == 1 && g.beat.pickups[0].tick == -12 && g.beat.pickups[0].note == 36);
+    CHECK (g.fill.pickups.size() == 1);
+    // also stored as a late tick of the last bar (that is where it sounds when the pattern loops)
+    bool tail = false;
+    for (auto& e : g.beat.bars[1]) if (e.tick == g.barTicks() - 12 && e.note == 36) tail = true;
+    CHECK (tail);
+    // a very early event (before -PPQ/2) is wrapped but not a pickup
+    Groove h;
+    CHECK (parseGroove (R"({"format":"stackr-groove","version":1,"id":"q","beatsPerBar":4,"bars":1,"events":[[-400,36,100],[0,38,90]]})", h));
+    CHECK (h.beat.pickups.empty());
+
+    // first pass: the pickup plays at the start (nothing precedes bar 0); later passes get it at the loop's tail
+    DrumPatternPlayer p;
+    p.setGroove (&g);
+    p.start (0);
+    Recorder rec;
+    p.process (0, 4 * (int) BAR / 2, BAR, rec);
+    CHECK (rec.hits.size() >= 2 && rec.hits[0].sample == 0 && rec.hits[0].note == 36);        // pickup at the start
+    int atStart = 0;
+    for (auto& h2 : rec.hits) if (h2.sample == 0) ++atStart;
+    CHECK (atStart == 1);                                                                      // exactly once, no double
+    // the same pickup also sounds at the end of the 2-bar pattern when it loops
+    const int64_t tailSample = BAR + tickToSample (g.barTicks() - 12, BAR, g.barTicks());
+    bool tailHit = false;
+    for (auto& h2 : rec.hits) if (h2.sample == tailSample && h2.note == 36) tailHit = true;
+    CHECK (tailHit);
+
+    // starting mid-pattern plays no pickup
+    DrumPatternPlayer q;
+    q.setGroove (&g);
+    q.start (BAR / 2);
+    Recorder r2;
+    q.process (0, 100, BAR, r2);
+    CHECK (r2.hits.empty());
+
+    // a fill bar plays its own pickup at the fill start
+    DrumPatternPlayer f;
+    f.setGroove (&g);
+    f.start (BAR / 2);
+    Recorder r3;
+    f.process (0, 100, BAR, r3);              // inside bar 0
+    f.requestFill();
+    f.process (100, (int) (BAR / 2 + 100), BAR, r3);
+    // at the next bar: fill pickup (tom, tick -6) fires at the bar start
+    bool fillPickup = false;
+    for (auto& h2 : r3.hits) if (h2.sample == BAR / 2 && h2.note == 43) fillPickup = true;
+    CHECK (fillPickup);
+}
+
+void testHandoffDefersStartAndPreview()
+{
+    // Make the retired slot busy so a newly published groove can't be adopted yet: a start (or preview) requested
+    // right after publishing must wait for ITS groove, never play the previous one.
+    auto grooveWithVel = [] (int vel)
+    {
+        auto g = std::make_unique<Groove>();
+        g->id = "v"; g->beatsPerBar = 4;
+        g->beat = makePattern ({ { ev (0, 36, vel) } });
+        return g;
+    };
+    EngineRig r;
+    r.eng.publishGroove (grooveWithVel (30));
+    r.run (512, 512);                      // A adopted
+    r.eng.publishGroove (grooveWithVel (60));
+    r.run (512, 512);                      // B adopted, A retired (not collected: slot busy)
+    r.eng.publishGroove (grooveWithVel (127));   // C pending, can't be adopted
+    r.eng.control().requestStart (StartKind::Immediate);
+    r.run (2048, 512);
+    CHECK (r.onsets.empty());              // waiting for C (not playing B)
+    CHECK (r.eng.control().armed.load());
+    r.eng.collectGarbage();
+    r.onsets.clear();
+    r.run (1024, 512);
+    CHECK (! r.onsets.empty());
+    CHECK (r.eng.control().running.load());
+
+    // preview
+    EngineRig q;
+    q.info.barSamples = 0;
+    q.eng.publishPreview (grooveWithVel (30));
+    q.run (512, 512);
+    q.eng.publishPreview (grooveWithVel (60));
+    q.run (512, 512);
+    q.eng.publishPreview (grooveWithVel (127));
+    q.eng.control().startPreview (BAR);
+    q.run (2048, 512);
+    CHECK (q.onsets.empty() && ! q.eng.control().previewRunning.load());
+    q.eng.collectGarbage();
+    q.run (1024, 512);
+    CHECK (q.eng.control().previewRunning.load() && ! q.onsets.empty());
+}
+
+void testCancelArm()
+{
+    EngineRig r;
+    r.eng.control().requestStart (StartKind::AtLoopStart);
+    r.run (1024, 512);
+    CHECK (r.eng.control().armed.load());
+    r.eng.control().stopAtLoopStart.store (true);
+    r.eng.control().requestCancelArm();
+    r.run (512, 512);
+    CHECK (! r.eng.control().armed.load() && ! r.eng.control().stopAtLoopStart.load());
+    // after the cancel, a loop starting does not start the drums
+    r.info.latticeValid = true;
+    r.info.latticeBase = -1000;
+    r.run (3000, 500);
+    CHECK (! r.eng.control().running.load());
+}
+
+void testLoopStartMakesBarsCountFromLoop()
+{
+    // 1 bar of count-in (drums pre-roll), then the loop: with fills every 4 bars the fill lands in LOOP bar 3
+    // (not in the 4th bar since the drums started).
+    EngineRig r;
+    r.eng.control().fillEvery.store (4);
+    r.eng.control().requestStart (StartKind::AtBoundary);
+    r.info.latticeValid = true;
+    int64_t base = -BAR;
+    for (int i = 0; i < (int) ((6 * BAR + BAR) / 480); ++i)
+    {
+        r.info.latticeBase = base;
+        r.block (480);
+        base += 480;
+    }
+    const int64_t loopStart = BAR;           // lattice 0 = drum position BAR since the drums started
+    const auto fillSample = [&] (int bar) { return loopStart + bar * BAR + tickToSample (240, BAR, 1920); };
+    bool inBar3 = false, inBar2 = false, inBar4 = false;
+    for (auto o : r.onsets)
+    {
+        if (o == fillSample (3)) inBar3 = true;
+        if (o == fillSample (2)) inBar2 = true;
+        if (o == fillSample (4)) inBar4 = true;
+    }
+    CHECK (inBar3 && ! inBar2 && ! inBar4);
+}
+
 // ---------------------------------------------------------------------------------------------- JSON
 juce::String validGrooveJson()
 {
@@ -977,7 +1196,7 @@ void testShippedAssets()
     CHECK (lib.kits().front().id == "muldjord");
     CHECK (lib.resolveKitId ("zzz") == "muldjord");
     for (const auto& ki : lib.kits())
-        for (double rate : { 44100.0, 48000.0 })
+        for (double rate : { 44100.0, 48000.0, 96000.0, 32000.0 })
         {
             auto kit = lib.loadKit (ki.id, rate, &err);
             if (kit == nullptr) std::printf ("kit %s: %s\n", ki.id.toRawUTF8(), err.toRawUTF8());
@@ -1137,6 +1356,12 @@ int main()
     testSamplerStartOffsetAndLayers();
     testSamplerRoundRobinAndEnd();
     testSamplerStealsOldest();
+    testKitRateMismatchIsSilent();
+    testBusLimiterAndMono();
+    testPickups();
+    testHandoffDefersStartAndPreview();
+    testCancelArm();
+    testLoopStartMakesBarsCountFromLoop();
     testHatChoke();
     testHandoff();
     testKitSwap();

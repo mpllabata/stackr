@@ -1,6 +1,8 @@
 #include "DrumLibrary.h"
 
 #include <algorithm>
+#include <cmath>
+#include <vector>
 
 #ifndef STACKR_DRUMS_DIR
  #define STACKR_DRUMS_DIR ""
@@ -233,11 +235,33 @@ std::unique_ptr<Kit> DrumLibrary::loadKit (const juce::String& kitId, double tar
         }
         const double ratio = r->sampleRate / targetRate;
         const int outLen = (int) std::ceil ((double) len / ratio);
+
+        // Interpolator input: zero-padded (it reads ahead of outLen * ratio), and low-passed first when
+        // downsampling so nothing above the new Nyquist folds back.
+        const int padded = (int) std::ceil ((double) outLen * ratio) + 32;
+        std::vector<float> inL ((size_t) padded, 0.0f), inR ((size_t) padded, 0.0f);
+        std::copy (l, l + len, inL.begin());
+        std::copy (rch, rch + len, inR.begin());
+        if (ratio > 1.0)
+        {
+            const double fc = 0.45 * targetRate;               // Hz, relative to the source rate below
+            const float a = (float) (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * fc / r->sampleRate));
+            for (auto* ch : { &inL, &inR })
+                for (int pass = 0; pass < 4; ++pass)          // 4 cascaded one-poles ~ 24 dB/oct
+                {
+                    float y = 0.0f;
+                    for (auto& x : *ch)
+                    {
+                        y += a * (x - y);
+                        x = y;
+                    }
+                }
+        }
         out.left.assign ((size_t) outLen, 0.0f);
         out.right.assign ((size_t) outLen, 0.0f);
         juce::LagrangeInterpolator a, b;
-        a.process (ratio, l, out.left.data(), outLen);
-        b.process (ratio, rch, out.right.data(), outLen);
+        a.process (ratio, inL.data(), out.left.data(), outLen);
+        b.process (ratio, inR.data(), out.right.data(), outLen);
         return true;
     };
     return buildKit (j, loader, targetRate, error);

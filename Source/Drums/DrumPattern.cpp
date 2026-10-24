@@ -27,6 +27,7 @@ namespace
         if (a == nullptr)
             return false;
         out.bars.assign ((size_t) numBars, {});
+        out.pickups.clear();
         const int total = numBars * barTicks;
         for (const auto& e : *a)
         {
@@ -39,6 +40,14 @@ namespace
                 continue;
             if (note < 0 || note > 127 || vel <= 0)
                 continue;
+            if (tick < 0 && tick >= -PPQ / 2 && (int) out.pickups.size() < MAX_EVENTS_PER_BAR)
+            {
+                Event pe;
+                pe.tick = tick;
+                pe.note = (uint8_t) note;
+                pe.velocity = (uint8_t) std::min (vel, 127);
+                out.pickups.push_back (pe);
+            }
             tick = ((tick % total) + total) % total;           // wrap anything out of range
             auto& bar = out.bars[(size_t) (tick / barTicks)];
             if ((int) bar.size() >= MAX_EVENTS_PER_BAR)

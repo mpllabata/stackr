@@ -54,6 +54,9 @@ public:
 
     T* get() const noexcept { return active; }
 
+    /** Audio thread: a published object is waiting to be adopted (commands that depend on it should wait). */
+    bool hasPending() const noexcept { return pending.load (std::memory_order_acquire) != nullptr; }
+
     /** Audio thread: drop the active object (it is retired, not freed here). */
     void clearActive() noexcept
     {

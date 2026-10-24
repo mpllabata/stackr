@@ -1,12 +1,23 @@
 #include "DrumEngine.h"
 
 #include <algorithm>
+#include <cmath>
 
 namespace drums
 {
 namespace
 {
     constexpr int64_t kFollowTolerance = 4096;   // samples (~85 ms @ 48 kHz)
+
+    /** Transparent below 0.8, then a tanh knee that approaches (never exceeds) 1.0. */
+    inline float softClip (float x) noexcept
+    {
+        const float a = std::fabs (x);
+        if (a <= 0.8f)
+            return x;
+        const float y = 0.8f + 0.2f * std::tanh ((a - 0.8f) / 0.2f);
+        return x < 0.0f ? -y : y;
+    }
 
     inline int64_t floorMod (int64_t a, int64_t b) noexcept
     {
@@ -15,9 +26,14 @@ namespace
     }
 }
 
-void DrumEngine::prepare (double sampleRate)
+void DrumEngine::prepare (double sampleRate, int maxBlock)
 {
     sampler_.prepare (sampleRate);
+    busL.assign ((size_t) std::max (64, maxBlock), 0.0f);
+    busR.assign ((size_t) std::max (64, maxBlock), 0.0f);
+    previewWanted = false;
+    prevLatticeValid = false;
+    seenCancel = ctl.cancelArmSerial.load();
     main.stop();
     preview.stop();
     waiting = false;
@@ -38,6 +54,8 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
 {
     silent = info.silent;
     startOffset = -1;
+    latticeSeen = info.latticeValid;
+    latticeBaseSeen = info.latticeBase;
 
     sampler_.pollKit();
     if (grooves.poll())
@@ -61,6 +79,12 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
         waiting = false;
         ctl.stopAtLoopStart.store (false, std::memory_order_relaxed);
     }
+    const int cancelS = ctl.cancelArmSerial.load (std::memory_order_acquire);
+    if (cancelS != seenCancel)
+    {
+        seenCancel = cancelS;
+        cancelWaiting();
+    }
     const int startS = ctl.startSerial.load (std::memory_order_acquire);
     if (startS != seenStart)
     {
@@ -81,15 +105,25 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     if (prevS != seenPreview)
     {
         seenPreview = prevS;
-        if (ctl.previewOn.load (std::memory_order_relaxed) != 0 && previews.get() != nullptr)
+        if (ctl.previewOn.load (std::memory_order_relaxed) != 0)
         {
             previewBar = std::max<int64_t> (1, ctl.previewBarSamples.load (std::memory_order_relaxed));
-            preview.setGroove (previews.get());
-            preview.start (0);
+            previewWanted = true;
         }
         else
         {
+            previewWanted = false;
             preview.stop();
+        }
+    }
+    // The preview starts only once ITS groove has been adopted (never the previous groove for a block or more).
+    if (previewWanted && ! previews.hasPending())
+    {
+        previewWanted = false;
+        if (previews.get() != nullptr)
+        {
+            preview.setGroove (previews.get());
+            preview.start (0);
         }
     }
     previewActive = preview.isRunning();
@@ -102,7 +136,8 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     }
 
     // ---- start timing ---------------------------------------------------------------------
-    if (waiting && g != nullptr && grooveBar > 0)
+    bool startedNow = false;
+    if (waiting && g != nullptr && grooveBar > 0 && ! grooves.hasPending())
     {
         const int64_t bar = info.barSamples;
         int64_t off = -1;
@@ -117,6 +152,9 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
                 {
                     const int64_t m = floorMod (info.latticeBase, bar);
                     off = m == 0 ? 0 : bar - m;
+                    // Count bars from the loops' bar 0 (fills, groove bar parity); a count-in (negative) is pre-roll.
+                    if (info.latticeBase >= 0 && grooveBar == bar)
+                        startPos = info.latticeBase + off;
                 }
                 else
                     off = 0;
@@ -135,6 +173,8 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
                     {
                         const int64_t m = floorMod (info.latticeBase, bar);
                         off = m == 0 ? 0 : bar - m;
+                        if (grooveBar == bar)
+                            startPos = info.latticeBase + off;
                     }
                 }
                 break;   // no lattice yet: stay armed
@@ -144,16 +184,20 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
             startOffset = (int) off;
             waiting = false;
             main.start (startPos);
+            startedNow = true;
         }
     }
-    else if (main.isRunning() && info.latticeValid && info.latticeBase >= 0 && grooveBar == info.barSamples)
+    if (! startedNow && main.isRunning() && info.latticeValid && info.latticeBase >= 0 && grooveBar == info.barSamples)
     {
+        const bool loopStarted = ! prevLatticeValid || prevLatticeBase < 0;
         // The loops define the grid: stay on their bar lines (e.g. after Resume-all restarted the master clock).
         // Only a real mismatch is corrected: a few ms of latency-compensation offset must not skip or
         // double a hit at the seam.
+        // The loop just started (end of a count-in, first block of a recording, resume after a stop): drum bar 0
+        // is the loop's bar 0, unconditionally, so fills and bar parity count from the loop.
         const int64_t bar = grooveBar;
         const int64_t d = floorMod (info.latticeBase - main.position(), bar);
-        if (std::min (d, bar - d) > kFollowTolerance)
+        if (loopStarted || std::min (d, bar - d) > kFollowTolerance)
             main.setPosition (info.latticeBase);
     }
 }
@@ -177,7 +221,31 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
 
         const float level = ctl.level.load (std::memory_order_relaxed);
         const float gain = std::clamp (level, 0.0f, 1.0f) * 1.2f;
-        sampler_.render (out[0], nCh > 1 ? out[1] : nullptr, n, gain);
+        if (n <= (int) busL.size())
+        {
+            // Drum bus: rendered on its own, soft-limited (can never exceed +/-1 by itself, whatever the level),
+            // then ADDED to the output. A mono output gets L+R summed (-6 dB).
+            std::fill (busL.begin(), busL.begin() + n, 0.0f);
+            std::fill (busR.begin(), busR.begin() + n, 0.0f);
+            sampler_.render (busL.data(), busR.data(), n, gain);
+            if (nCh > 1 && out[1] != nullptr)
+            {
+                for (int i = 0; i < n; ++i)
+                {
+                    if (out[0] != nullptr) out[0][i] += softClip (busL[(size_t) i]);
+                    out[1][i] += softClip (busR[(size_t) i]);
+                }
+            }
+            else if (out[0] != nullptr)
+            {
+                for (int i = 0; i < n; ++i)
+                    out[0][i] += softClip (0.5f * (busL[(size_t) i] + busR[(size_t) i]));
+            }
+        }
+        else
+        {
+            sampler_.render (out[0], nCh > 1 ? out[1] : nullptr, n, gain);   // oversized block (device misbehaving)
+        }
     }
     else
     {
@@ -186,6 +254,8 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
             main.process (std::max (0, startOffset), n - std::max (0, startOffset), grooveBar, nullSink);
     }
 
+    prevLatticeValid = latticeSeen;
+    prevLatticeBase = latticeBaseSeen;
     ctl.running.store (main.isRunning(), std::memory_order_relaxed);
     ctl.armed.store (waiting, std::memory_order_relaxed);
     ctl.fillPlaying.store (main.isRunning() && main.fillPlayingNow(), std::memory_order_relaxed);
