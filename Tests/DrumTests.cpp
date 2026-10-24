@@ -1077,6 +1077,20 @@ void testCompoundMeterTiming()
     CHECK (tempo::barSamplesForBpm (60.0, 2, SR) == 2 * 48000);
 }
 
+void testLockedGridFit()
+{
+    Groove g68;  g68.beatsPerBar = 2; g68.compound = true;      // 6/8
+    Groove g24;  g24.beatsPerBar = 2; g24.compound = false;     // 2/4
+    Groove g98;  g98.beatsPerBar = 3; g98.compound = true;      // 9/8
+    Groove g34;  g34.beatsPerBar = 3; g34.compound = false;     // 3/4
+    Groove g128; g128.beatsPerBar = 4; g128.compound = true;    // 12/8
+    CHECK (grooveFitsGrid (g68, 2, true) && ! grooveFitsGrid (g68, 2, false));   // 6/8 groove refused on 2/4 loops
+    CHECK (grooveFitsGrid (g24, 2, false) && ! grooveFitsGrid (g24, 2, true));
+    CHECK (! grooveFitsGrid (g98, 3, false) && ! grooveFitsGrid (g34, 3, true) && grooveFitsGrid (g98, 3, true));
+    CHECK (grooveFitsGrid (g128, 4, true) && ! grooveFitsGrid (g128, 4, false) && ! grooveFitsGrid (g128, 3, true));
+    CHECK (tempo::signatureText (g98.beatsPerBar, g98.compound) == "9/8" && tempo::signatureText (3, false) == "3/4");
+}
+
 void testTempoSignatureHelpers()
 {
     CHECK (tempo::signatureText (4, false) == "4/4" && tempo::signatureText (4, true) == "12/8"
@@ -1093,6 +1107,10 @@ void testTempoSignatureHelpers()
     }
     CHECK ((seen == std::vector<std::string> { "2/4", "3/4", "4/4", "5/4", "6/4", "7/4", "6/8", "9/8", "12/8" }));
     CHECK (beats == 2 && ! comp);
+    // flipping the meter while keeping the BPM keeps the real speed: 12/8 at 52 dotted quarters = 78 BPM in 4/4
+    CHECK (std::fabs (tempo::retargetBpmForMeter (52.0, true, false) - 78.0) < 1e-9);
+    CHECK (std::fabs (tempo::retargetBpmForMeter (78.0, false, true) - 52.0) < 1e-9);
+    CHECK (tempo::retargetBpmForMeter (90.0, false, false) == 90.0 && tempo::retargetBpmForMeter (60.0, true, true) == 60.0);
 }
 
 void testVariationAndFillRotation()
@@ -1571,6 +1589,7 @@ int main()
     testLoopStartMakesBarsCountFromLoop();
     testCompoundMeterTiming();
     testTempoSignatureHelpers();
+    testLockedGridFit();
     testVariationAndFillRotation();
     testNewGrooveFieldsParse();
     testHatChoke();

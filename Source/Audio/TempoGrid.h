@@ -88,6 +88,14 @@ inline std::string signatureText (int beatsPerBar, bool compound)
 }
 /** Quarter-note BPM equivalent of the felt-beat BPM (x1.5 for compound meters). */
 inline double quarterBpm (double feltBpm, bool compound) noexcept { return compound ? feltBpm * 1.5 : feltBpm; }
+/** BPM that keeps the same real speed when the meter flips between simple and compound: the felt beat of a compound
+    meter is a dotted quarter (1.5 quarters), so 12/8 at 52 felt BPM is 78 quarters/min = 78 BPM in 4/4. */
+inline double retargetBpmForMeter (double bpm, bool fromCompound, bool toCompound) noexcept
+{
+    if (fromCompound == toCompound) return bpm;
+    return toCompound ? bpm / 1.5 : bpm * 1.5;
+}
+
 /** Next signature in the UI cycle: 2/4 .. 7/4, then 6/8, 9/8, 12/8, then back to 2/4. */
 inline void cycleSignature (int& beatsPerBar, bool& compound) noexcept
 {

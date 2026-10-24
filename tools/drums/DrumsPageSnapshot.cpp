@@ -13,6 +13,7 @@ struct FakeHost final : drums::DrumHost
     bool locked = false;
     bool tempoLocked() override { return locked; }
     int gridBeatsPerBar() override { return 4; }
+    bool gridCompound() override { return false; }
     int64_t gridBarSamples() override { return 96000; }
     double sampleRate() override { return 48000.0; }
     void setDrumTempo (double, int, bool) override {}

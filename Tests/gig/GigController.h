@@ -605,7 +605,7 @@ public:
     {
         if (tempoLocked())
         {
-            if (tempoState.beatsPerBar != g.beatsPerBar)
+            if (tempoState.beatsPerBar != g.beatsPerBar || tempoState.compound != g.compound)
             {
                 showNotice ("groove doesn't fit the loops");
                 return false;

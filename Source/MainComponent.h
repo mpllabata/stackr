@@ -144,6 +144,7 @@ private:
 
     // drums::DrumHost
     int gridBeatsPerBar() override { return tempoState.beatsPerBar; }
+    bool gridCompound() override { return tempoState.compound; }
     int64_t gridBarSamples() override { return publishedShape.barSamples(); }
     double sampleRate() override { return audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed); }
     void setDrumTempo (double bpm, int beatsPerBar, bool compound) override;

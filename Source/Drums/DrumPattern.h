@@ -83,6 +83,12 @@ struct Groove
     const Pattern& fillAt (int i) const noexcept { return i <= 0 || (size_t) (i - 1) >= extraFills.size() ? fill : extraFills[(size_t) (i - 1)]; }
 };
 
+/** A groove fits locked loops only if both the felt-beat count AND the beat kind (simple/compound) match. */
+inline bool grooveFitsGrid (const Groove& g, int gridBeats, bool gridCompound) noexcept
+{
+    return g.beatsPerBar == gridBeats && g.compound == gridCompound;
+}
+
 /** Parses one groove file. false (and `error`) on anything unusable; `out` is untouched then. */
 bool parseGroove (const juce::String& json, Groove& out, juce::String* error = nullptr);
 

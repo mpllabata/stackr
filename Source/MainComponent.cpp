@@ -2008,6 +2008,8 @@ void MainComponent::setDrumTempo (double bpm, int beatsPerBar, bool compound)
     tempoState.mode = tempo::Mode::SetTempo;
     if (bpm > 0.0)
         tempoState.bpm = tempo::clampBpm (bpm);
+    else if (tempoState.compound != compound)      // keeping the BPM: keep the real speed across a meter flip
+        tempoState.bpm = tempo::clampBpm (tempo::retargetBpmForMeter (tempoState.bpm, tempoState.compound, compound));
     tempoState.compound = compound;
     tempoState.beatsPerBar = juce::jlimit (tempo::MIN_BEATS_PER_BAR, tempo::MAX_BEATS_PER_BAR, beatsPerBar);
     tapTempo.reset();

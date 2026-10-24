@@ -86,10 +86,10 @@ bool DrumController::setGroove (const juce::String& id, bool adoptGrooveBpm)
     }
     if (host.tempoLocked())
     {
-        if (host.gridBeatsPerBar() != g->beatsPerBar)
+        if (! grooveFitsGrid (*g, host.gridBeatsPerBar(), host.gridCompound()))
         {
-            host.notice (juce::String (g->beatsPerBar) + "/4 groove doesn't fit the loops (" + juce::String (host.gridBeatsPerBar())
-                         + "/4) - clear all first");
+            host.notice (juce::String (tempo::signatureText (g->beatsPerBar, g->compound)) + " groove doesn't fit the loops ("
+                         + juce::String (tempo::signatureText (host.gridBeatsPerBar(), host.gridCompound())) + ") - clear all first");
             return false;
         }
     }
