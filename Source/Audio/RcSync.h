@@ -83,17 +83,23 @@ inline int64_t planStart (const MasterTimeline& tl, int64_t grace, int64_t histo
     return samplesToNextBoundary (tl.clock, tl.masterLength) + tl.compensationSamples;
 }
 
-/** Playhead for a loop that (re)joins the timeline: every loop plays at
-    clock % its own length. */
-inline int64_t alignedPlayPos (int64_t clock, int64_t loopLength) noexcept
+/** Playhead of a loop on the timeline: loop index i plays at clock == origin + i
+    (mod loopLength). `origin` is the NOMINAL master boundary the recording was
+    queued for (not boundary + latency compensation); free/master loops use 0.
+    Used for the first block after a synced recording closes and for resume, so
+    both agree even for 2x/4x loops that started on an odd master cycle. */
+inline int64_t phasedPlayPos (int64_t clock, int64_t origin, int64_t loopLength) noexcept
 {
-    return loopLength > 0 ? clock % loopLength : 0;
+    if (loopLength <= 0)
+        return 0;
+    const auto p = (clock - origin) % loopLength;
+    return p < 0 ? p + loopLength : p;
 }
 
-/** Playhead right after a synced recording closes: the recording began on the
-    timeline, so it has already played `recordedSamples` of itself. */
-inline int64_t playPosAfterSyncedRecord (int64_t recordedSamples, int64_t loopLength) noexcept
+/** Nominal boundary clock a start plan refers to (see planStart). */
+inline int64_t nominalBoundary (const MasterTimeline& tl, int64_t startIn) noexcept
 {
-    return loopLength > 0 ? recordedSamples % loopLength : 0;
+    return (tl.isActive() && tl.running) ? tl.clock + startIn - tl.compensationSamples
+                                         : tl.clock + startIn;
 }
 }

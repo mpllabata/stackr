@@ -128,13 +128,17 @@ void LoopEngine::processBlock (const float* input,
     {
         if (trackState.alignAfterRecord.load (std::memory_order_acquire))
         {
-            // A synced recording began on the timeline: it has already played recordedSamples.
-            currentPlayPos = rcsync::playPosAfterSyncedRecord (recordedSamples, loopLengthSamples);
+            // A synced recording began on a master boundary: continue on the timeline.
+            currentPlayPos = timeline.isActive()
+                                 ? rcsync::phasedPlayPos (timeline.clock, phaseOrigin, loopLengthSamples) : 0;
             trackState.alignAfterRecord.store (false, std::memory_order_relaxed);
         }
         if (trackState.alignOnResume.load (std::memory_order_acquire))
         {
-            currentPlayPos = timeline.isActive() ? rcsync::alignedPlayPos (timeline.clock, loopLengthSamples) : 0;
+            if (timeline.isActive())
+                currentPlayPos = rcsync::phasedPlayPos (timeline.clock, phaseOrigin, loopLengthSamples);
+            else if (stopBehavior == StopBehavior::ResetToStart)
+                currentPlayPos = 0;
             trackState.alignOnResume.store (false, std::memory_order_relaxed);
         }
     }
@@ -174,6 +178,14 @@ void LoopEngine::processBlock (const float* input,
             {
                 lastArmSerial = serial;
                 armedStartIn = rcsync::planStart (timeline, rcsync::graceSamples (currentSampleRate), historyValid);
+                armedBoundary = rcsync::nominalBoundary (timeline, armedStartIn);
+            }
+            else if (! (timeline.isActive() && timeline.running))
+            {
+                // The timeline stopped (or the master vanished) while waiting: the queued
+                // countdown is stale. Start now; this recording defines its own origin.
+                armedStartIn = 0;
+                armedBoundary = timeline.clock;
             }
 
             if (armedStartIn >= numSamples)
@@ -189,6 +201,8 @@ void LoopEngine::processBlock (const float* input,
                 break;
 
             lastProcessedState = LoopState::Recording;
+            phaseOrigin = armedBoundary;
+            syncedPhase = true;
             const int offset = static_cast<int> (std::max<int64_t> (armedStartIn, 0));
 
             if (armedStartIn < 0)
@@ -263,6 +277,9 @@ void LoopEngine::recordInto (const float* input, int numSamples, float inputGain
         trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
         currentPlayPos = 0;
         trackState.playbackPos.store (0, std::memory_order_relaxed);
+        // A synced recording keeps its timeline phase: next block aligns the playhead.
+        if (syncedPhase)
+            trackState.alignAfterRecord.store (true, std::memory_order_release);
         trackState.loopState.store (static_cast<int> (LoopState::Playing), std::memory_order_release);
     }
 }
@@ -460,6 +477,8 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
 {
     prepareRecording (targetLength);
     syncedRecording = false;
+    syncedPhase = false;
+    phaseOrigin = 0;
 
     // Release store ensures preceding relaxed stores are visible before state change
     trackState.loopState.store (static_cast<int> (LoopState::Recording),
@@ -673,18 +692,19 @@ void LoopEngine::cancelOverdub()
 
 void LoopEngine::stop()
 {
+    if (cancelArm())    // Stop/Space also drops a queued record start
+        return;
+
     trackState.loopState.store (static_cast<int> (LoopState::Stopped),
                                 std::memory_order_release);
 }
 
 void LoopEngine::resume()
 {
-    if (stopBehavior == StopBehavior::ResetToStart)
-    {
-        // Audio thread restarts the loop: at 0 with no master timeline, otherwise on the
-        // master timeline (clock % length) so a resumed track stays phase-aligned.
-        trackState.alignOnResume.store (true, std::memory_order_release);
-    }
+    // Audio thread rejoins the master timeline (phased by the loop's origin) when one is
+    // running, in either stop mode, so a resumed track stays aligned. Without a timeline:
+    // ResetToStart -> 0, ResumeFromPosition -> keep the position.
+    trackState.alignOnResume.store (true, std::memory_order_release);
     // If ResumeFromPosition, currentPlayPos is unchanged -- audio thread continues from where it left off
 
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
