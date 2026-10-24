@@ -585,8 +585,8 @@ int main()
             StereoOutput out (4);
             engine.processBlock (nullptr, out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f, tl);
             const auto expectedPos = recorded % (2 * M);
-            for (int i = 0; i < 4; ++i)
-                assert (nearlyEqual (out.left[(size_t) i], engine.getLoopBuffer().getSample (0, (int) expectedPos + i)));
+            for (int i = 0; i < 4; ++i)   // a loop closed off the bar joins mid-waveform: 5 ms declick fade-in (240 samples @ 48 kHz)
+                assert (nearlyEqual (out.left[(size_t) i], engine.getLoopBuffer().getSample (0, (int) expectedPos + i) * (float) (i + 1) / 240.0f));
             assert (state.playbackPos.load() == expectedPos + 4);
             // Origin is the nominal boundary 20000, so index i plays at clock 20000 + i (mod 40000).
             assert (expectedPos == (clock - 20000) % (2 * M));

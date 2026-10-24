@@ -716,6 +716,14 @@ void MainComponent::pedalTrackStop (int trackIndex, PedalGesture gesture, int bu
                                      <= (double) PedalConfig::DOUBLE_TAP_WINDOW_MS + 150.0;
     lastPedalCycle[(size_t) trackIndex].button = -1;
 
+    // The first tap may have queued a section switch (track in another switching section): the revert takes that back too.
+    if (revertsFirstTap)
+    {
+        auto& sectionCtl = audioEngine.getSections();
+        if (sectionCtl.queued() >= 0 && sectionCtl.queued() == sectionLayout.sectionForTrack (trackIndex))
+            sectionCtl.cancelSwitch();
+    }
+
     if (! revertsFirstTap)
     {
         if (live == LoopState::Playing || live == LoopState::Overdubbing)

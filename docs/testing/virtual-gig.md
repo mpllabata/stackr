@@ -14,7 +14,6 @@ cd build
 ctest -C Debug -R VirtualGig --output-on-failure      # every scenario (one ctest case each; add -j4 to go faster)
 ./Debug/VirtualGigTests --list                        # scenario names
 ./Debug/VirtualGigTests rc_sync_early_late_1x_2x_3x   # one scenario, full log
-./Debug/VirtualGigTests transitions_click_free        # a disabled (known-failure) scenario: naming it runs it
 ```
 
 Whole suite: ~30 s serial, ~15 s with `-j4` (the 10-minute runs dominate). The target is built with `-O2` even in the Debug configuration (asserts stay live).
@@ -66,7 +65,7 @@ fails if a checker does **not** fire — green means the checkers can see.
 | `drift_10min_odd_block` | 4 synced loops playing for 10 simulated minutes, exact-output + phase checks the whole time |
 | `stress_10min_seed1`, `stress_10min_seed2_odd` | 10 minutes of seeded random but valid pedal presses (taps, double-taps, holds, undo/redo, space, next section, tone next/prev) with all checkers on |
 | `checker_positive_controls` | see above |
-| `transitions_click_free` | **disabled** (known failure, see below) |
+| `transitions_click_free` | undo/redo, stop/resume (space), late loop close, hold-to-clear while playing: all must be click-free |
 
 ## Adding a scenario
 
@@ -80,13 +79,11 @@ fails if a checker does **not** fire — green means the checkers can see.
 2. Add the name to `kScenarios` (bottom of the file) **and** to `VIRTUAL_GIG_SCENARIOS` in `CMakeLists.txt`. `cmake -B build -G Xcode`.
 3. Keep it fast (well under 10 s wall); the engine renders ~100x real time.
 
-## Known issues the suite documents (scenario `transitions_click_free`, disabled)
+## Click-free transitions (module M15)
 
-User-initiated transitions have **no fade**, so the output steps by the loop's instantaneous level (typically 0.1-0.5 of full scale):
-`undoOverdub`/`redoOverdub`/`cancelOverdub` swap `loopBuf` under the playhead; `stop()`/`clear()` hard-cut a sounding loop;
-`resume()` and closing a recording off the bar (late snap-down / early round-up) start playback mid-waveform. The normal scenarios
-tolerate and **count** these (`note: audible steps tolerated ...` line) so they cannot hide other clicks; `transitions_click_free`
-(`strictTransitions`) makes them fail. When the engine gets an RT-side declick ramp for these, enable the scenario and delete the tolerance.
+Scenario `transitions_click_free` covers every user-initiated transition that used to step the output (undo/redo/cancel-overdub swaps,
+stop/clear hard cuts, resume and off-the-bar loop close starting mid-waveform). They are now faded (`Source/Audio/Declick.h` + minimal hooks
+in `LoopEngine`), and the click detector has no tolerance for them any more.
 
 ## What this does not cover (hardware only)
 

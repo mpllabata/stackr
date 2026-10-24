@@ -340,7 +340,7 @@ if(APPLE)
 endif()
 # One ctest case per scenario (each runs in its own process: isolation + parallelism). `VirtualGigTests --list` is the source of truth.
 set(VIRTUAL_GIG_SCENARIOS
-    basic_record_overdub_undo_redo pedal_gestures
+    basic_record_overdub_undo_redo transitions_click_free pedal_gestures
     rc_sync_early_late_1x_2x_3x rc_sync_with_latency_compensation
     count_in_first_loop count_in_first_loop_odd_block
     sections_exclusive_switching sections_rapid_toggle
