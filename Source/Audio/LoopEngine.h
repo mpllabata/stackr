@@ -1,6 +1,8 @@
 #pragma once
 #include <juce_audio_basics/juce_audio_basics.h>
 #include "TrackState.h"
+#include "RcSync.h"
+#include <vector>
 
 //==============================================================================
 /**
@@ -12,7 +14,8 @@ enum class LoopState : int
     Recording   = 1,
     Playing     = 2,
     Overdubbing = 3,
-    Stopped     = 4
+    Stopped     = 4,
+    Armed       = 5   // record start queued for the next master-loop boundary (RC sync)
 };
 
 //==============================================================================
@@ -54,12 +57,19 @@ public:
     // REAL-TIME SAFE: zero alloc, zero locks (except SpinLock try-acquire during undo)
     void processBlock (const float* input, float* const* outputChannelData,
                        int numOutputChannels, int numSamples,
-                       float inputGain, float playbackGain, float monitorGain);
+                       float inputGain, float playbackGain, float monitorGain,
+                       const MasterTimeline& timeline = MasterTimeline{});
 
     //==========================================================================
     // --- State transitions (ALL called from message thread) ---
     void startRecording();          // EMPTY/STOPPED -> RECORDING
     void startRecordingWithLength (int64_t targetLength); // EMPTY/STOPPED -> RECORDING, with fixed loop length
+    /** Queue a recording start for the next master-loop boundary (EMPTY -> ARMED -> RECORDING).
+        The audio thread flips to Recording at the exact boundary sample (see RcSync.h).
+        Use only when a master loop exists; otherwise call startRecording(). */
+    void armRecordingAtBoundary();
+    /** ARMED -> EMPTY. Returns false if the audio thread already started recording. */
+    bool cancelArm();
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
     void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = 8); // RECORDING -> PLAYING, snap to a multiple of masterLength
 
@@ -124,6 +134,12 @@ private:
     // publishes layerCount.
     void captureOverdubLayerSnapshot();
 
+    // RT-safe helpers for the Recording state / RC sync.
+    void prepareRecording (int64_t targetLength);
+    void recordInto (const float* input, int numSamples, float inputGain);
+    void pushHistory (const float* input, int numSamples);
+    void copyHistoryTail (int64_t count, float inputGain);
+
     TrackState& trackState;
 
     // Pre-allocated buffers (allocated in prepare(), never in processBlock)
@@ -162,6 +178,16 @@ private:
     LoopState lastProcessedState = LoopState::Empty;
     int       declickSamples     = 240;
     float     overdubEnvelope    = 0.0f;
+
+    // RC sync (audio thread only, except buffers allocated in prepare()).
+    // history = raw input of the most recent blocks while Empty/Armed, so a press just
+    // after a boundary can be backfilled. historyValid = how many of those samples are real.
+    std::vector<float> history;
+    int64_t historyWrite = 0;
+    int64_t historyValid = 0;
+    int     lastArmSerial = 0;
+    int64_t armedStartIn  = 0;     // samples from current block start until recording begins
+    bool    syncedRecording = false; // message thread: current/last recording began via arm
 
     static constexpr double MAX_LOOP_MINUTES = 5.0;
     static constexpr double DECLICK_MS       = 5.0;

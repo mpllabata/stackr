@@ -75,6 +75,17 @@ public:
     */
     LoopEngine& getLoopEngine (int i) { return *loopEngines[i]; }
 
+    /**
+        RC sync (see RcSync.h): publish the master loop length and which track defined it
+        (0 / any = no master). Message thread. The audio thread owns the master clock and
+        syncs it to that track's playhead when the length changes.
+    */
+    void setMasterLength (int64_t lengthSamples, int masterTrackIndex)
+    {
+        masterTrack.store (masterTrackIndex, std::memory_order_relaxed);
+        masterLength.store (lengthSamples, std::memory_order_release);
+    }
+
     /** Convenience: number of tracks. */
     static constexpr int getNumTracks() { return NUM_TRACKS; }
 
@@ -130,6 +141,14 @@ private:
     // Per-track state and engine arrays (trackStates must be declared before loopEngines)
     TrackState trackStates[NUM_TRACKS];
     std::unique_ptr<LoopEngine> loopEngines[NUM_TRACKS];
+
+    // RC sync master timeline. masterLength/masterTrack: message thread -> audio thread.
+    // rtMasterLength/rtClock: audio thread only (clock = samples since the timeline started;
+    // parked at 0 while no track is playing/overdubbing/recording).
+    std::atomic<int64_t> masterLength { 0 };
+    std::atomic<int>     masterTrack  { 0 };
+    int64_t rtMasterLength = 0;
+    int64_t rtClock = 0;
 
     // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
     juce::AudioBuffer<float> scratchOutput;

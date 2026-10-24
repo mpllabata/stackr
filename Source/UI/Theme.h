@@ -63,6 +63,7 @@ inline juce::Colour stateColour (LoopState state)
         case LoopState::Playing:     return statePlay;
         case LoopState::Overdubbing: return stateOverdub;
         case LoopState::Stopped:     return stateStopped;
+        case LoopState::Armed:       return stateArmed;
     }
     return stateEmpty; // default fallback
 }

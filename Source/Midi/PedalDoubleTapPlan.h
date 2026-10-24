@@ -44,6 +44,8 @@ struct PedalDoubleTapPlan
             case LoopState::Playing:     return { Revert::CancelOverdub,   true  };
             case LoopState::Overdubbing: return { Revert::None,            true  };
             case LoopState::Stopped:     return { Revert::None,            true  };
+            // First tap cancelled the queued start (-> Empty); a double-tap there changes nothing more.
+            case LoopState::Armed:       return { Revert::None,            false };
         }
         return {};
     }

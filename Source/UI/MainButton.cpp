@@ -92,6 +92,7 @@ juce::String MainButton::getButtonLabel() const
         case LoopState::Playing:     return "OVERDUB";
         case LoopState::Overdubbing: return "PLAY";
         case LoopState::Stopped:     return "PLAY";
+        case LoopState::Armed:       return "CANCEL";
         default:                     return "REC";
     }
 }
