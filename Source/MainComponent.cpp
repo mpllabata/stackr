@@ -4,6 +4,7 @@
 MainComponent::MainComponent()
 {
     setLookAndFeel (&lookAndFeel);
+    addAndMakeVisible (playContainer);
 
     // Initialise the audio engine -- restores saved device state, starts callback
     audioEngine.initialise();
@@ -18,12 +19,11 @@ MainComponent::MainComponent()
 
     // ------------------------------------------------------------------
     // Device selectors (input + output)
+    // (hosted by the Audio page, see setupSongs())
     deviceSelector.setDeviceManager (&audioEngine.getDeviceManager());
-    addAndMakeVisible (deviceSelector);
 
     // Buffer size selector
     bufferSizeSelector.setDeviceManager (&audioEngine.getDeviceManager());
-    addAndMakeVisible (bufferSizeSelector);
 
     // ------------------------------------------------------------------
     // Gain knobs -- constructed here so AudioState atomics are already valid
@@ -33,23 +33,22 @@ MainComponent::MainComponent()
                                                      &audioEngine.getAudioState().monitorGain);
     inputGainKnob->persistTo (audioEngine.getUserSettings(), "inputGain");
     monitorVolumeKnob->persistTo (audioEngine.getUserSettings(), "monitorGain");
-    addAndMakeVisible (*inputGainKnob);
-    addAndMakeVisible (*monitorVolumeKnob);
+    playContainer.addAndMakeVisible (*inputGainKnob);
+    playContainer.addAndMakeVisible (*monitorVolumeKnob);
 
     // ------------------------------------------------------------------
     // Input meter
-    addAndMakeVisible (inputMeter);
+    playContainer.addAndMakeVisible (inputMeter);
 
     // Latency display
-    addAndMakeVisible (latencyDisplay);
-    addAndMakeVisible (measureLatencyButton);
+    playContainer.addAndMakeVisible (latencyDisplay);
 
     // Glitch indicator
     addAndMakeVisible (glitchIndicator);
 
     // Tone strip (restores the saved Guitar Rig 7 chain asynchronously)
     toneStrip = std::make_unique<ToneStrip> (audioEngine);
-    addAndMakeVisible (*toneStrip);
+    playContainer.addAndMakeVisible (*toneStrip);
 
     // Tempo strip: restore the saved tempo settings (never the BPM of loops -- those aren't saved).
     if (auto* settings = audioEngine.getUserSettings())
@@ -59,7 +58,7 @@ MainComponent::MainComponent()
             if (tempo::TempoState::fromJson (settings->getValue ("tempoState").toStdString(), saved))
                 tempoState = saved;
         }
-    addAndMakeVisible (tempoStrip);
+    playContainer.addAndMakeVisible (tempoStrip);
     tempoStrip.onToggleMode = [this] { changeMode(); };
     tempoStrip.onBpmDown = [this] { setBpm (tempoState.bpm - 1.0); };
     tempoStrip.onBpmUp = [this] { setBpm (tempoState.bpm + 1.0); };
@@ -94,7 +93,7 @@ MainComponent::MainComponent()
 
     // ------------------------------------------------------------------
     // "No device" message label
-    noDeviceLabel.setText ("Connect an audio interface to get started",
+    noDeviceLabel.setText ("Connect an audio interface to get started (Audio page)",
                            juce::dontSendNotification);
     noDeviceLabel.setColour (juce::Label::textColourId, miggy::theme::stateRec);
     noDeviceLabel.setFont (miggy::theme::labelFont (16.0f, true));
@@ -150,7 +149,7 @@ MainComponent::MainComponent()
 
         trackRows[t]->onSectionDrag = [this, t] (int dir) { moveRowSection (t, dir); };
 
-        addAndMakeVisible (*trackRows[t]);
+        playContainer.addAndMakeVisible (*trackRows[t]);
     }
 
     // Section headers (dividers between section blocks; visible only with >1 section)
@@ -170,7 +169,7 @@ MainComponent::MainComponent()
             l.tail[(size_t) s] = (l.tail[(size_t) s] + 1) % sections::NUM_TAILS;
             applySectionLayout (l, true);
         };
-        addChildComponent (*sectionHeaders[s]);
+        playContainer.addChildComponent (*sectionHeaders[s]);
     }
 
 
@@ -185,7 +184,7 @@ MainComponent::MainComponent()
 
     mainButton->onSingleTap  = [this]() { handleMainButtonTap(); };
 
-    addAndMakeVisible (*mainButton);
+    playContainer.addAndMakeVisible (*mainButton);
 
     // Required for keyStateChanged to reach MainButton via addKeyListener
     setWantsKeyboardFocus (true);
@@ -195,10 +194,10 @@ MainComponent::MainComponent()
 
     // ------------------------------------------------------------------
     // Control buttons: wire callbacks (styling comes from MiggyLookAndFeel)
-    addAndMakeVisible (clearButton);
-    addAndMakeVisible (undoButton);
-    addAndMakeVisible (redoButton);
-    addAndMakeVisible (stopButton);
+    playContainer.addAndMakeVisible (clearButton);
+    playContainer.addAndMakeVisible (undoButton);
+    playContainer.addAndMakeVisible (redoButton);
+    playContainer.addAndMakeVisible (stopButton);
 
     clearButton.onClick = [this]() { clearActiveTrack(); };
 
@@ -243,15 +242,13 @@ MainComponent::MainComponent()
             if (settings->containsKey ("pedalLayout"))
                 if (auto saved = PedalLayout::fromJson (settings->getValue ("pedalLayout").toStdString()))
                     initialLayout = *saved;
+        defaultPedalLayout = initialLayout;
 
         midiPedalController = std::make_unique<MidiPedalController> (
             audioEngine.getDeviceManager(),
             std::make_shared<const PedalLayout> (initialLayout), *this);
         midiPedalController->start();
     }
-
-    addAndMakeVisible (pedalSetupButton);
-    pedalSetupButton.onClick = [this] { openPedalSetup(); };
 
     // ------------------------------------------------------------------
     // Restore the saved section layout (needs every component to exist: it triggers resized())
@@ -275,11 +272,14 @@ MainComponent::MainComponent()
     // Sessions: controller + File menu + FILE button
     setupSessions();
 
+    // Songs, set lists, sidebar + pages (restores the saved song/set list; loads no audio)
+    setupSongs();
+
     // Poll audio state at 60 fps for smooth UI updates
     startTimerHz (60);
 
     // Set size LAST -- triggers resized() which requires all components to exist
-    setSize (800, 820 + ToneStrip::preferredHeight + TempoStrip::preferredHeight);
+    setSize (940, 820 + ToneStrip::preferredHeight + TempoStrip::preferredHeight);
 
     // Offer (never force) the previous session once the window is up.
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]
@@ -296,7 +296,8 @@ MainComponent::~MainComponent()
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
     sessionController.reset();   // waits for any in-flight save/load worker
-    pedalSetupWindow.reset();   // also ends any learn session
+    songController.reset();
+    pedalSetupPage.reset();     // also ends any learn session
     removeKeyListener (mainButton.get());
     removeKeyListener (this);
     setLookAndFeel (nullptr);
@@ -431,6 +432,10 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
             if (code == 'N' && ! mods.isShiftDown()) { sessionController->newSession(); return true; }
         }
     }
+
+    // Looper keys (1-4, space, delete, ...) only act on the Play page.
+    if (currentPage != Page::Play)
+        return false;
 
     // Number keys 1-4: select active track (MUST consume before other handlers)
     const int kc = key.getKeyCode();
@@ -584,6 +589,7 @@ void MainComponent::clearTrack (int trackIndex)
             anyTrackHasContent = true;
     if (!anyTrackHasContent)
     {
+        ++loopEpochCounter;
         masterLoopLength = 0;
         masterTrackIndex = 0;
         audioEngine.setMasterLength (0, 0);
@@ -662,9 +668,14 @@ void MainComponent::onPedalAction (const PedalActionRef& action, PedalGesture ge
             switchToNextSection();
             break;
 
-        // Reserved for later modules: defined in the layout format, no-ops for now.
         case PedalActionId::NextSong:
+            if (songController != nullptr) songController->stepSong (+1);
+            break;
         case PedalActionId::PrevSong:
+            if (songController != nullptr) songController->stepSong (-1);
+            break;
+
+        // Reserved for later modules: defined in the layout format, no-ops for now.
         case PedalActionId::DrumsStartStop:
             break;
 
@@ -752,23 +763,14 @@ void MainComponent::pedalResumeAll()
 //==============================================================================
 void MainComponent::applyPedalLayout (const PedalLayout& layout)
 {
+    // Persists the DEFAULT layout (songs keep their own override in their file) and makes it live.
+    defaultPedalLayout = layout;
     if (auto* settings = audioEngine.getUserSettings())
     {
         settings->setValue ("pedalLayout", juce::String (layout.toJson()));
         settings->saveIfNeeded();
     }
     midiPedalController->setLayout (std::make_shared<const PedalLayout> (layout));
-}
-
-void MainComponent::openPedalSetup()
-{
-    if (pedalSetupWindow == nullptr)
-        pedalSetupWindow = std::make_unique<PedalSetupWindow> (
-            *midiPedalController, *midiPedalController->getLayout(),
-            [this] (const PedalLayout& l) { applyPedalLayout (l); });
-
-    pedalSetupWindow->setVisible (true);
-    pedalSetupWindow->toFront (true);
 }
 
 //==============================================================================
@@ -780,6 +782,7 @@ void MainComponent::clearAllTracks()
         trackRows[t]->flashClear();
         lastThumbnailFeedPos[t] = 0;
     }
+    ++loopEpochCounter;
     masterLoopLength = 0;
     masterTrackIndex = 0;
     audioEngine.setMasterLength (0, 0);
@@ -916,10 +919,10 @@ void MainComponent::switchToNextSection()
         switchToSection (next);
 }
 
-void MainComponent::showNotice (const juce::String& text)
+void MainComponent::showNotice (const juce::String& text, double durationMs)
 {
     sampleRateNoticeLabel.setText (text, juce::dontSendNotification);
-    sampleRateNoticeEndMs = juce::Time::getMillisecondCounterHiRes() + 2500.0;
+    sampleRateNoticeEndMs = juce::Time::getMillisecondCounterHiRes() + durationMs;
 }
 
 //==============================================================================
@@ -1145,10 +1148,10 @@ void MainComponent::timerCallback()
         glitchIndicator.flash();
 
     // Show/hide "no device" label and meter based on connection
-    noDeviceLabel .setVisible (!displayConnected);
+    noDeviceLabel .setVisible (!displayConnected && currentPage == Page::Play);
     inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
-    measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);
+    measureLatencyButton.setVisible (displayConnected);
     measureLatencyButton.setEnabled (
         displayConnected
         && latencyMeasureStatus != static_cast<int> (LatencyMeasureStatus::Measuring));
@@ -1207,6 +1210,8 @@ void MainComponent::timerCallback()
                             || activeState == LoopState::Overdubbing
                             || activeState == LoopState::Stopped);
 
+    updateStatusLine();
+
     // Trigger repaint for background/title
     repaint();
 }
@@ -1222,40 +1227,42 @@ void MainComponent::resized()
 {
     // NOTE: FlexBox items wrap Components, not other FlexBox objects -- each
     // section below is its own FlexBox, laid out into a rectangle sliced off
-    // the whole window via removeFromTop/removeFromBottom, rather than nested
+    // the content area via removeFromTop/removeFromBottom, rather than nested
     // inside a single outer FlexBox. This is the safe, unambiguous JUCE
     // pattern for composing multiple flex regions in one resized().
-    auto bounds = getLocalBounds();
-    const bool iconOnly = bounds.getWidth() < 650; // fluid threshold, spec section 7
-    isNarrowWidth = iconOnly;
+    auto window = getLocalBounds();
+    sidebar.setBounds (window.removeFromLeft (sidebar.getDesiredWidth()));
 
-    // ---- Top strip: wordmark + device/buffer readout + glitch LED ----
-    auto topStripBounds = bounds.removeFromTop (52).reduced (8, 4);
+    // ---- Top strip (all pages): wordmark + stage status line + glitch LED + FILE
+    const bool iconOnly = window.getWidth() < 650; // fluid threshold, spec section 7
+    isNarrowWidth = iconOnly;
+    auto topStripBounds = window.removeFromTop (52).reduced (8, 4);
 
     juce::FlexBox topStrip;
     topStrip.flexDirection = juce::FlexBox::Direction::row;
     topStrip.alignItems = juce::FlexBox::AlignItems::center;
 
-    topStrip.items.add (juce::FlexItem (titleLabel).withWidth (iconOnly ? 90.0f : 140.0f).withHeight (24.0f)
+    topStrip.items.add (juce::FlexItem (titleLabel).withWidth (iconOnly ? 70.0f : 100.0f).withHeight (24.0f)
                              .withMargin (juce::FlexItem::Margin (0, 12, 0, 0)));
-    topStrip.items.add (juce::FlexItem (deviceSelector).withFlex (1.0f, 1.0f, 200.0f).withHeight (44.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    topStrip.items.add (juce::FlexItem (bufferSizeSelector).withWidth (72.0f).withHeight (44.0f)
+    topStrip.items.add (juce::FlexItem (statusLabel).withFlex (1.0f, 1.0f, 120.0f).withHeight (32.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
     topStrip.items.add (juce::FlexItem (glitchIndicator).withWidth (14.0f).withHeight (14.0f)
                              .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-
-    topStrip.items.add (juce::FlexItem (fileButton).withWidth (iconOnly ? 44.0f : 52.0f).withHeight (22.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-    topStrip.items.add (juce::FlexItem (pedalSetupButton).withWidth (iconOnly ? 52.0f : 64.0f).withHeight (22.0f)
-                             .withMargin (juce::FlexItem::Margin (0, 8, 0, 0)));
-
-    measureLatencyButton.setVisible (displayConnected && !isNarrowWidth);
-    topStrip.items.add (juce::FlexItem (measureLatencyButton).withWidth (iconOnly ? 0.0f : 64.0f).withHeight (22.0f));
-
+    topStrip.items.add (juce::FlexItem (fileButton).withWidth (iconOnly ? 44.0f : 52.0f).withHeight (22.0f));
     topStrip.performLayout (topStripBounds.toFloat());
 
-    // ---- Tone strip: Guitar Rig 7 host, between setup strip and track 1 ----
+    // ---- Content area: either a page or the Play view
+    const auto content = window;
+    playContainer.setBounds (content);
+    for (juce::Component* page : { (juce::Component*) songsPage.get(), (juce::Component*) tonesPage.get(),
+                                   (juce::Component*) pedalSetupPage.get(), (juce::Component*) audioPage.get() })
+        if (page != nullptr)
+            page->setBounds (content);
+
+    // Everything below is laid out in playContainer-local coordinates.
+    auto bounds = content.withZeroOrigin();
+
+    // ---- Tone strip: Guitar Rig 7 host, above track 1
     toneStrip->setBounds (bounds.removeFromTop (ToneStrip::preferredHeight).reduced (8, 2));
 
     // ---- Tempo strip: mode / BPM / tap / metronome / count-in / bar:beat ----
@@ -1312,8 +1319,9 @@ void MainComponent::resized()
 
     lanes.performLayout (laneArea.toFloat());
 
-    // "No device" / sample-rate notice overlay the lane area
-    noDeviceLabel.setBounds (laneArea.reduced (8).removeFromTop (laneArea.getHeight() / 2));
+    // "No device" / notice overlays (children of this, in window coordinates)
+    const auto overlayArea = laneArea.translated (content.getX(), content.getY());
+    noDeviceLabel.setBounds (overlayArea.reduced (8).removeFromTop (overlayArea.getHeight() / 2));
     sampleRateNoticeLabel.setBounds (noDeviceLabel.getBounds().translated (0, 44).withHeight (30));
 }
 
@@ -1491,4 +1499,268 @@ void MainComponent::showFileMenu()
     auto menu = getMenuForIndex (0, "File");
     menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (fileButton),
                         [this] (int id) { if (id != 0) menuItemSelected (id, 0); });
+}
+
+//==============================================================================
+// Songs, set lists, sidebar (M7)
+
+juce::var MainComponent::parseJsonVar (const std::string& json)
+{
+    return juce::JSON::parse (juce::String (json));
+}
+
+void MainComponent::setupSongs()
+{
+    auto* settings = audioEngine.getUserSettings();
+
+    // ---- pages
+    tonesPage = std::make_unique<TonesPage> (*toneStrip);
+    audioPage = std::make_unique<AudioPage> (deviceSelector, bufferSizeSelector, measureLatencyButton);
+    pedalSetupPage = std::make_unique<PedalSetupPage> (
+        *midiPedalController,
+        [this] (const PedalLayout& l) { onPedalPageEdited (l); },
+        [this]
+        {
+            if (const auto* s = songController->getActiveSong())
+                songController->setSongPedal (s->id, juce::var());   // onChanged re-syncs the live layout
+        });
+    pedalSetupPage->setLayout (*midiPedalController->getLayout(), "Editing the default layout", false);
+
+    // ---- controller (host = this)
+    songController.reset (new SongController (songLibrary, static_cast<SongHost&> (*this)));
+    songsPage = std::make_unique<SongsPage> (*songController, *toneStrip);
+    songsPage->onCaptureLayout = [this] (const juce::String& id)
+    {
+        if (songController->captureLayout (id, parseJsonVar (sectionLayout.toJson()),
+                                           parseJsonVar (midiPedalController->getLayout()->toJson())))
+        {
+            songController->setSongTempo (id, parseJsonVar (tempoState.toJson()));
+            showNotice ("Captured the current sections, pedal layout and tempo");
+        }
+    };
+
+    for (juce::Component* page : { (juce::Component*) songsPage.get(), (juce::Component*) tonesPage.get(),
+                                   (juce::Component*) pedalSetupPage.get(), (juce::Component*) audioPage.get() })
+        addChildComponent (page);
+
+    toneStrip->onLibraryChanged = [this]
+    {
+        tonesPage->refresh();
+        songsPage->refresh();
+        updateStatusLine();
+    };
+
+    juce::StringArray problems;
+    songController->reload (&problems);
+    if (! problems.isEmpty())
+        showNotice (juce::String (problems.size()) + " song/set list file(s) skipped (unreadable)", 4000.0);
+
+    // ---- status line + sidebar
+    statusLabel.setFont (miggy::theme::labelFont (15.0f, true));
+    statusLabel.setColour (juce::Label::textColourId, miggy::theme::fgPrimary);
+    statusLabel.setJustificationType (juce::Justification::centredLeft);
+    statusLabel.setMinimumHorizontalScale (0.7f);
+    addAndMakeVisible (statusLabel);
+
+    addAndMakeVisible (sidebar);
+    sidebar.onPageSelected = [this] (Page p) { showPage (p); };
+    sidebar.onCollapsedChanged = [this]
+    {
+        if (auto* st = audioEngine.getUserSettings())
+        {
+            st->setValue ("sidebarCollapsed", sidebar.isCollapsed());
+            st->saveIfNeeded();
+        }
+        resized();
+    };
+    if (settings != nullptr)
+        sidebar.setCollapsed (settings->getBoolValue ("sidebarCollapsed", false));
+
+    // Overlays above the new siblings
+    noDeviceLabel.toFront (false);
+    sampleRateNoticeLabel.toFront (false);
+
+    // ---- persistence + refresh on any change
+    songController->onChanged = [this]
+    {
+        if (auto* st = audioEngine.getUserSettings())
+        {
+            st->setValue ("activeSetListId", songController->getActiveSetListId());
+            st->setValue ("activeSongId", songController->getActiveSongId());
+            st->saveIfNeeded();
+        }
+        songsPage->refresh();
+        tonesPage->refresh();
+        syncPedalLayout();
+        updateStatusLine();
+    };
+
+    // ---- restore the last set list + song (layouts and tone list only; nothing audible is loaded)
+    if (settings != nullptr)
+        songController->restore (settings->getValue ("activeSetListId"), settings->getValue ("activeSongId"));
+    syncPedalLayout();
+    showPage (Page::Play);
+    updateStatusLine();
+}
+
+void MainComponent::showPage (Page page)
+{
+    currentPage = page;
+    playContainer.setVisible (page == Page::Play);
+    songsPage->setVisible (page == Page::Songs);
+    tonesPage->setVisible (page == Page::Tones);
+    pedalSetupPage->setVisible (page == Page::PedalSetup);
+    audioPage->setVisible (page == Page::Audio);
+    sidebar.setCurrentPage (page);
+
+    // The R-key record gesture must not fire while typing/browsing on another page.
+    if (page == Page::Play)
+    {
+        addKeyListener (mainButton.get());
+        if (isShowing())
+            grabKeyboardFocus();
+    }
+    else
+        removeKeyListener (mainButton.get());
+
+    resized();
+}
+
+void MainComponent::updateStatusLine()
+{
+    if (songController == nullptr)
+        return;
+    const auto dot = juce::String (juce::CharPointer_UTF8 (" \xc2\xb7 "));
+    const auto* song = songController->getActiveSong();
+    auto text = song != nullptr ? "Song: " + song->name : juce::String ("No song selected");
+    text += dot + toneStrip->getToneText();
+    const auto pos = songController->positionText();
+    if (pos.isNotEmpty())
+        text += dot + "Set " + pos;
+    if (text != lastStatusText)
+    {
+        lastStatusText = text;
+        statusLabel.setText (text, juce::dontSendNotification);
+    }
+}
+
+//------------------------------------------------------------------------------
+// Pedal layout: default (settings) vs the active song's override
+
+PedalLayout MainComponent::desiredPedalLayout() const
+{
+    if (songController != nullptr)
+        if (auto o = validPedalOverride (songController->getActiveSong()))
+            return *o;
+    return defaultPedalLayout;
+}
+
+std::optional<PedalLayout> MainComponent::validPedalOverride (const songs::Song* s)
+{
+    if (s == nullptr || ! s->hasPedalOverride())
+        return std::nullopt;
+    return PedalLayout::fromJson (juce::JSON::toString (s->pedal).toStdString());
+}
+
+void MainComponent::syncPedalLayout()
+{
+    if (pedalEditInProgress || pedalSetupPage == nullptr || songController == nullptr)
+        return;
+
+    const auto desired = desiredPedalLayout();
+    if (! (desired == *midiPedalController->getLayout()))
+    {
+        midiPedalController->setLayout (std::make_shared<const PedalLayout> (desired));
+        pedalSetupPage->setLayout (desired, {}, false);
+    }
+
+    const auto* song = songController->getActiveSong();
+    const bool overridden = validPedalOverride (song).has_value();
+    pedalSetupPage->setEditingInfo (overridden ? "Editing the layout of song \"" + song->name + "\""
+                                               : juce::String ("Editing the default layout"),
+                                    overridden);
+}
+
+void MainComponent::onPedalPageEdited (const PedalLayout& layout)
+{
+    pedalEditInProgress = true;
+    const auto* song = songController->getActiveSong();
+    if (validPedalOverride (song).has_value())
+    {
+        const auto id = song->id;
+        midiPedalController->setLayout (std::make_shared<const PedalLayout> (layout));
+        songController->setSongPedal (id, parseJsonVar (layout.toJson()));
+    }
+    else
+        applyPedalLayout (layout);
+    pedalEditInProgress = false;
+}
+
+//------------------------------------------------------------------------------
+// SongHost
+
+bool MainComponent::hasLoops() const
+{
+    if (masterLoopLength > 0)
+        return true;
+    for (int t = 0; t < NUM_TRACKS; ++t)
+        if (const_cast<AudioEngine&> (audioEngine).getLoopEngine (t).getState() != LoopState::Empty)
+            return true;
+    return false;
+}
+
+void MainComponent::applyToneList (const std::vector<juce::String>& ids, bool applyFirst)
+{
+    toneStrip->setActiveToneList (ids, applyFirst);
+}
+
+void MainComponent::applySections (const juce::var& v)
+{
+    auto layout = sections::SectionLayout::makeDefault();
+    if (v.isObject())
+    {
+        sections::SectionLayout parsed;
+        if (sections::SectionLayout::fromJson (juce::JSON::toString (v).toStdString(), parsed))
+            layout = parsed;
+        else
+            showNotice ("The song's section layout is invalid - using the default");
+    }
+    applySectionLayout (layout, true);
+}
+
+void MainComponent::applyPedal (const juce::var&)
+{
+    if (const auto* s = songController->getActiveSong(); s != nullptr && s->hasPedalOverride() && ! validPedalOverride (s))
+        showNotice ("The song's pedal layout is unreadable - using the default layout");
+    syncPedalLayout();   // the controller has already made the song active; this picks override vs default
+}
+
+void MainComponent::applyTempo (const juce::var& v)
+{
+    // A song without tempo leaves the current tempo alone. SongController clears loops BEFORE applying,
+    // so the tempo lock only matters for restore-at-launch / a stale call: skip rather than fight it.
+    if (! v.isObject())
+        return;
+    tempo::TempoState parsed;
+    if (! tempo::TempoState::fromJson (juce::JSON::toString (v).toStdString(), parsed))
+    {
+        showNotice ("The song's tempo is invalid - keeping the current tempo");
+        return;
+    }
+    if (tempoLocked())
+    {
+        showNotice ("Tempo not applied: loops exist");
+        return;
+    }
+    tempoState = parsed;
+    applyTempoState (true);
+}
+
+void MainComponent::confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer)
+{
+    juce::AlertWindow::showAsync (
+        juce::MessageBoxOptions::makeOptionsOkCancel (juce::MessageBoxIconType::WarningIcon, "Switch song",
+                                                      "Clear loops and switch to \"" + songName + "\"?",
+                                                      "Clear and switch", "Cancel"),
+        [cb = std::move (answer)] (int result) { cb (result == 1); });
 }

@@ -19,6 +19,12 @@
 #include "UI/TempoStrip.h"
 #include "Audio/TempoGrid.h"
 #include "UI/PedalSetupPanel.h"
+#include "UI/Sidebar.h"
+#include "UI/SongsPage.h"
+#include "UI/TonesPage.h"
+#include "UI/PedalSetupPage.h"
+#include "UI/AudioPage.h"
+#include "Songs/SongController.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
 #include "Session/SessionController.h"
@@ -27,6 +33,7 @@
 #include "Midi/PedalDoubleTapPlan.h"
 
 #include <array>
+#include <optional>
 #include <memory>
 
 //==============================================================================
@@ -44,6 +51,7 @@ class MainComponent final : public juce::Component,
                             public juce::Timer,
                             public juce::KeyListener,
                             public MidiPedalController::Listener,
+                            private SongHost,
                             public juce::MenuBarModel
 {
 public:
@@ -101,7 +109,7 @@ private:
     bool outgoingSectionRecording (int targetSection);
     void switchToSection (int section);
     void switchToNextSection();
-    void showNotice (const juce::String& text);
+    void showNotice (const juce::String& text, double durationMs = 2500.0);
 
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
     bool tempoLocked();
@@ -133,7 +141,29 @@ private:
     void pedalStopAll();
     void pedalResumeAll();
     void applyPedalLayout (const PedalLayout& layout);
-    void openPedalSetup();
+
+    //==========================================================================
+    // Songs, set lists, sidebar (M7; docs/superpowers/specs/2026-10-24-songs-design.md)
+    void setupSongs();
+    void showPage (Page page);
+    void updateStatusLine();
+    void onPedalPageEdited (const PedalLayout& layout);
+    void syncPedalLayout();
+    PedalLayout desiredPedalLayout() const;
+    /** The song's pedal override if present AND parsable; a broken override counts as none (left untouched in the file). */
+    static std::optional<PedalLayout> validPedalOverride (const songs::Song* song);
+    static juce::var parseJsonVar (const std::string& json);
+
+    // SongHost
+    bool hasLoops() const override;
+    void clearLoops() override { clearAllTracks(); }
+    unsigned loopEpoch() const override { return loopEpochCounter; }
+    void applyToneList (const std::vector<juce::String>& ids, bool applyFirst) override;
+    void applySections (const juce::var& sections) override;
+    void applyPedal (const juce::var& pedal) override;
+    void applyTempo (const juce::var& tempo) override;   ///< no-op until the tempo module is wired
+    void confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer) override;
+    void notice (const juce::String& text) override { showNotice (text, 4000.0); }
 
     //==========================================================================
     // Custom look-and-feel ("Tape Deck" design system)
@@ -218,6 +248,7 @@ private:
     /** Master loop length in samples (0 = not yet defined; set after first
         track finishes recording). All subsequent tracks align to this length
         (multiplied by their trackMultiplier). */
+    unsigned loopEpochCounter = 0;   ///< bumped whenever loops are cleared (SongHost::loopEpoch)
     int64_t masterLoopLength = 0;
 
     /** Track that defined the master loop (for the engine clock and session save). */
@@ -244,8 +275,21 @@ private:
     //==========================================================================
     // MIDI pedal control (see docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
     std::unique_ptr<MidiPedalController> midiPedalController;
-    std::unique_ptr<PedalSetupWindow> pedalSetupWindow;
-    juce::TextButton pedalSetupButton { "PEDAL" };
+    PedalLayout defaultPedalLayout = PedalLayout::makeDefault();   ///< the "pedalLayout" setting; songs may override
+    bool pedalEditInProgress = false;
+
+    // Navigation + pages (M7). The Play view lives in playContainer so a page switch is one setVisible.
+    Sidebar sidebar;
+    juce::Component playContainer;
+    Page currentPage = Page::Play;
+    juce::Label statusLabel;
+    juce::String lastStatusText;
+    SongLibrary songLibrary { SongLibrary::defaultSongsFolder(), SongLibrary::defaultSetListsFolder() };
+    std::unique_ptr<SongController> songController;
+    std::unique_ptr<SongsPage> songsPage;
+    std::unique_ptr<TonesPage> tonesPage;
+    std::unique_ptr<PedalSetupPage> pedalSetupPage;
+    std::unique_ptr<AudioPage> audioPage;
 
     // Session save/load (M6)
     std::unique_ptr<SessionController> sessionController;

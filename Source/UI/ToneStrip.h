@@ -52,6 +52,22 @@ public:
     juce::String getActiveToneId() const { return toneList.getCurrentId(); }
     bool switchToToneId (const juce::String& id);
 
+    //==========================================================================
+    // Songs / Tones page API (M7)
+    const std::vector<Tone>& getTones() const noexcept { return tones; }
+    const ToneList& getToneList() const noexcept { return toneList; }
+    /** "Tone 2/4: Crunch" (or the no-tones hint) for the stage status line. */
+    const juce::String& getToneText() const noexcept { return toneText; }
+    /** Replaces the active tone list with `ids` (unknown ids dropped). applyFirst: switch to its first tone;
+        otherwise the current tone stays current if it is still in the list and nothing is loaded. */
+    void setActiveToneList (const std::vector<juce::String>& ids, bool applyFirst);
+    bool renameTone (const juce::String& id, const juce::String& newName);
+    bool deleteTone (const juce::String& id);
+    /** Adds/removes a library tone to/from the active list (keeps the sound unless the current one goes). */
+    void toggleInActiveList (const juce::String& id);
+    /** Fired (message thread) when the library or the active list changed through the API above or a save. */
+    std::function<void()> onLibraryChanged;
+
     /** Extra latency (ms) the chain adds, for the latency readout. 0 when no plugin or bypassed. */
     double getChainLatencyMs() const;
 
@@ -67,6 +83,7 @@ private:
     void promptSaveTone();
     void saveTone (const juce::String& name);
     void showTonesMenu();
+    void notifyLibraryChanged() { if (onLibraryChanged) onLibraryChanged(); }
     void refreshToneText();
     void applyToneBypass (const Tone& tone);
     bool switchInFlight() const;

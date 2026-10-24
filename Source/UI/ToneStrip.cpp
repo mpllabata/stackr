@@ -250,8 +250,9 @@ void ToneStrip::refreshToneText()
     else
     {
         const auto* t = findTone (toneList.getCurrentId());
-        toneText = "Tone " + juce::String (toneList.getIndex() + 1) + "/" + juce::String (toneList.size()) + ": "
-                 + (t != nullptr ? t->name : juce::String ("?"))
+        toneText = "Tone " + (toneList.getIndex() < 0 ? juce::String ("-") : juce::String (toneList.getIndex() + 1))
+                 + "/" + juce::String (toneList.size()) + ": "
+                 + (t != nullptr ? t->name : juce::String (toneList.getIndex() < 0 ? "-" : "?"))
                  + (switcher != nullptr && (switcher->isBusy() || switcher->hasPending()) ? "  ..." : "");
     }
 
@@ -364,6 +365,108 @@ void ToneStrip::saveTone (const juce::String& name)
     switcher->setApplied (tone.id); // the live sound IS this tone
     showMessage ({}, false);
     afterToneRequest();
+    notifyLibraryChanged();
+}
+
+void ToneStrip::setActiveToneList (const std::vector<juce::String>& idsIn, bool applyFirst)
+{
+    std::vector<juce::String> ids;
+    for (const auto& id : idsIn)
+        if (findTone (id) != nullptr && std::find (ids.begin(), ids.end(), id) == ids.end())
+            ids.push_back (id);
+
+    const auto keep = toneList.getCurrentId();
+    const bool wrap = toneList.wrap;
+    toneList.clear();
+    for (const auto& id : ids)
+        toneList.add (id);
+    toneList.wrap = wrap;
+
+    if (applyFirst)
+    {
+        if (toneList.size() > 0)
+        {
+            toneList.first();
+            switcher->requestCurrent();
+        }
+        else
+            switcher->setApplied ({});
+    }
+    else if (keep.isNotEmpty() && toneList.contains (keep))
+        toneList.goToId (keep);   // sound unchanged: the list just gained/lost neighbours
+    else
+        toneList.clearCurrent();  // the live sound is not in this list: no current tone, Next lands on tone 1
+
+    afterToneRequest();
+    notifyLibraryChanged();
+}
+
+bool ToneStrip::renameTone (const juce::String& id, const juce::String& newName)
+{
+    const auto name = newName.trim();
+    if (name.isEmpty())
+        return false;
+    for (auto& t : tones)
+        if (t.id == id)
+        {
+            const auto old = t.name;
+            t.name = name;
+            t.preset.name = name;
+            if (! toneLibrary.save (t))
+            {
+                t.name = old;
+                t.preset.name = old;
+                showMessage ("Could not write the tone file for \"" + old + "\"", true);
+                return false;
+            }
+            refreshToneText();
+            notifyLibraryChanged();
+            return true;
+        }
+    return false;
+}
+
+bool ToneStrip::deleteTone (const juce::String& id)
+{
+    if (findTone (id) == nullptr)
+        return false;
+
+    const auto idBefore = toneList.getCurrentId();
+    if (! toneLibrary.remove (id))
+    {
+        showMessage ("Could not delete the tone file", true);
+        return false;
+    }
+    toneList.remove (id);
+    tones.erase (std::remove_if (tones.begin(), tones.end(), [&id] (const Tone& x) { return x.id == id; }), tones.end());
+
+    if (toneList.getCurrentId() != idBefore && toneList.size() > 0)
+        switcher->requestCurrent();
+    else if (toneList.size() == 0)
+        switcher->setApplied ({});
+
+    afterToneRequest();
+    notifyLibraryChanged();
+    return true;
+}
+
+void ToneStrip::toggleInActiveList (const juce::String& id)
+{
+    if (findTone (id) == nullptr)
+        return;
+    const auto idBefore = toneList.getCurrentId();
+    if (toneList.contains (id))
+        toneList.remove (id);
+    else
+        toneList.add (id);
+
+    if (toneList.getCurrentId() != idBefore && toneList.size() > 0)
+        switcher->requestCurrent();
+    else if (toneList.size() == 0)
+        switcher->setApplied ({});
+
+    afterToneRequest();
+    notifyLibraryChanged();
 }
 
 void ToneStrip::showTonesMenu()
@@ -458,6 +561,7 @@ void ToneStrip::showTonesMenu()
             self->switcher->setApplied ({});
 
         self->afterToneRequest();
+        self->notifyLibraryChanged();
     });
 }
 
