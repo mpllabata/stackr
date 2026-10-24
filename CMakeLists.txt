@@ -35,6 +35,8 @@ target_sources(MiggyLoops PRIVATE
     Source/MainComponent.cpp
     Source/Audio/AudioEngine.cpp
     Source/Audio/Sections.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
     Source/Audio/LoopEngine.cpp
     Source/Midi/PedalGestureRecognizer.cpp
     Source/Midi/PedalMidiParser.cpp
@@ -210,3 +212,44 @@ if(APPLE)
     target_link_libraries(ToneTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME ToneTests COMMAND ToneTests)
+
+add_executable(TempoTests
+    Tests/TempoTests.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/LoopEngine.cpp
+)
+target_compile_options(TempoTests PRIVATE -UNDEBUG)
+target_include_directories(TempoTests PRIVATE Source/Audio)
+target_link_libraries(TempoTests PRIVATE juce::juce_audio_basics juce::juce_core)
+add_test(NAME TempoTests COMMAND TempoTests)
+
+# End-to-end through the real AudioEngine callback (no device): count-in start sample, click never recorded.
+add_executable(TempoEngineTests
+    Tests/TempoEngineTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Sections.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(TempoEngineTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_options(TempoEngineTests PRIVATE -UNDEBUG)
+target_include_directories(TempoEngineTests PRIVATE Source Source/Audio)
+target_link_libraries(TempoEngineTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_processors juce::juce_core
+    juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(TempoEngineTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME TempoEngineTests COMMAND TempoEngineTests)

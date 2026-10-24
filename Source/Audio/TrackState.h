@@ -59,6 +59,12 @@ struct TrackState
     // Set when a synced (queued-start) recording closes: audio thread sets the playhead to
     // recordedSamples % loopLength instead of 0, keeping the loop on the master timeline.
     std::atomic<bool> alignAfterRecord { false };
+    // Count-in (M8). Set BEFORE arming: the Armed track waits (does not plan its start) until the audio
+    // engine releases it by clearing this flag at the start of the count-in.
+    std::atomic<bool> holdArm { false };
+    // Set when a first loop in Set-tempo mode closes (stopRecordingToGrid): the audio thread sets the
+    // playhead to recordedSamples % loopLength (its own exact sample count) instead of 0.
+    std::atomic<bool> alignToRecorded { false };
     // Set by resume(): audio thread rejoins the master timeline (clock % loopLength).
     std::atomic<bool> alignOnResume { false };
 
