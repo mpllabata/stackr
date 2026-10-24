@@ -533,6 +533,88 @@ int main()
             for (int i = 0; i < 4; ++i)
                 assert (nearlyEqual (out.left[(size_t) i], engine.getLoopBuffer().getSample (0, (int) expectedPos + i)));
             assert (state.playbackPos.load() == expectedPos + 4);
+            // Origin is the nominal boundary 20000, so index i plays at clock 20000 + i (mod 40000).
+            assert (expectedPos == (clock - 20000) % (2 * M));
+
+            // Resume must agree with the same phase (not clock % length, which is half a loop off here).
+            engine.stop();
+            engine.resume();
+            MasterTimeline tl2; tl2.masterLength = M; tl2.clock = 70000; tl2.running = true;
+            engine.processBlock (nullptr, out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f, tl2);
+            assert (state.playbackPos.load() == (70000 - 20000) % (2 * M) + 4);
+        }
+
+        // ---- 2x loop starting on an ODD master cycle: boundary B=M, length 2M ----
+        {
+            const int64_t M = 1000;
+            TrackState state;
+            LoopEngine engine (state);
+            engine.prepare (48000.0, 512);
+            runBlock (engine, 500, 100, M);                     // history so grace could apply
+            engine.armRecordingAtBoundary();
+            for (int64_t clock = 600; clock < 1000; clock += 100)
+                runBlock (engine, clock, 100, M);
+            for (int64_t clock = 1000; clock < 3000; clock += 100)   // record cycles 1 and 2
+                runBlock (engine, clock, 100, M);
+            assert (state.recordPos.load() >= 2000 - 100);
+            engine.stopRecordingQuantized (M, 8);
+            MasterTimeline tl; tl.masterLength = M; tl.clock = 3000; tl.running = true;
+            StereoOutput out (4);
+            engine.processBlock (nullptr, out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f, tl);
+            // loop index 0 plays at clock 1000 (mod 2000): at clock 3000 it is back at index 0.
+            assert (engine.getLoopLengthSamples() == 2000);
+            assert (state.playbackPos.load() == 4);
+            for (int i = 0; i < 4; ++i)
+                assert (nearlyEqual (out.left[(size_t) i], engine.getLoopBuffer().getSample (0, i)));
+        }
+
+        // ---- stale arm: timeline stops while waiting -> starts at once, origin = its own clock ----
+        {
+            const int64_t M = 20000;
+            TrackState state;
+            LoopEngine engine (state);
+            engine.prepare (48000.0, 512);
+            runBlock (engine, 5000, 100, M);
+            engine.armRecordingAtBoundary();
+            runBlock (engine, 5100, 100, M);
+            assert (engine.getState() == LoopState::Armed);
+            MasterTimeline tl; tl.masterLength = M; tl.clock = 0; tl.running = false;
+            auto in = makeBlock (0, 64);
+            StereoOutput out (64);
+            engine.processBlock (in.data(), out.ptrs, 2, 64, 1.0f, 1.0f, 0.0f, tl);
+            assert (engine.getState() == LoopState::Recording);
+            assert (state.recordPos.load() == 64);
+        }
+
+        // ---- stop() drops a queued start ----
+        {
+            TrackState state;
+            LoopEngine engine (state);
+            engine.prepare (48000.0, 512);
+            engine.armRecordingAtBoundary();
+            engine.stop();
+            assert (engine.getState() == LoopState::Empty);
+        }
+
+        // ---- synced recording that hits the max length keeps its timeline phase ----
+        {
+            const int64_t M = 20000;
+            TrackState state;
+            LoopEngine engine (state);
+            engine.prepare (48000.0, 512);
+            runBlock (engine, 5000, 100, M);
+            engine.armRecordingAtBoundary();
+            int64_t clock = 5100;
+            while (engine.getState() != LoopState::Playing)
+            {
+                runBlock (engine, clock, 1000, M);
+                clock += 1000;
+            }
+            const int64_t len = engine.getLoopLengthSamples();
+            MasterTimeline tl; tl.masterLength = M; tl.clock = clock; tl.running = true;
+            StereoOutput out (4);
+            engine.processBlock (nullptr, out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f, tl);
+            assert (state.playbackPos.load() == (clock - 20000) % len + 4);
         }
 
         // ---- late press within grace backfills from the input history ----

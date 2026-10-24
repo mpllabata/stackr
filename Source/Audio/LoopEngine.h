@@ -186,6 +186,9 @@ private:
     int64_t historyWrite = 0;
     int64_t historyValid = 0;
     int     lastArmSerial = 0;
+    int64_t armedBoundary = 0;     // nominal master boundary clock the pending start refers to
+    int64_t phaseOrigin   = 0;     // loop index i plays at clock == phaseOrigin + i (mod length); 0 = free/master
+    bool    syncedPhase   = false; // audio-thread view of 'this recording began via arm'
     int64_t armedStartIn  = 0;     // samples from current block start until recording begins
     bool    syncedRecording = false; // message thread: current/last recording began via arm
 

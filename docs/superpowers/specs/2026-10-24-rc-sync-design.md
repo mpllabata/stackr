@@ -15,10 +15,9 @@ right length but started at the press, so their bar 1 was offset from the master
 - **Stop** uses the existing `stopRecordingQuantized` rule (< 25 % of the master past a multiple
   snaps down, else up), so the loop ends on a master boundary.
 - **Playback after stop** continues on the master timeline instead of restarting at 0: the audio
-  thread sets the playhead to `recordedSamples % loopLength` (snap-down: a few ms into the loop;
+  thread sets the playhead to `(clock - origin) % loopLength` (snap-down: a few ms into the loop;
   snap-up: the silent tail still plays out). So the loop's bar 1 always lines up with the master's.
-- **Resume** of a stopped track (`ResetToStart`, the only mode the app uses) rejoins the master
-  timeline at `clock % loopLength` rather than sample 0. Resuming everything with Space restarts
+- **Resume** of a stopped track rejoins the master timeline (phase-origin aware) rather than sample 0. Resuming everything with Space restarts
   all tracks together from the top (see "Master clock").
 - Double-tap on an Empty track whose first tap armed it clears it (same as cancelling a recording).
 
@@ -46,10 +45,16 @@ length is published (`setMasterLength`, message thread) the clock syncs to the m
    timeline restarts from that moment.
 5. **Cancel race** is resolved with compare-exchange on `loopState` on both sides (Armed->Empty /
    Armed->Recording); `loopState` keeps acquire/release.
-6. **Resume while others play** joins at the running clock (phase-aligned, may start mid-loop, like
-   un-muting). `StopBehavior::ResumeFromPosition` (unused by the app) is not re-aligned.
-7. 2x/4x loops are aligned to the master *bar*; which master cycle they restart in after a resume is
-   `clock % loopLength`, not remembered from before the stop.
+6. **Phase origin per loop.** Each synced loop remembers its nominal start boundary B (not B +
+   compensation). Loop index i plays at clock == B + i (mod length), used both when a synced
+   recording closes (including auto-close at the max length) and on resume, so 2x/4x loops that began
+   on an odd master cycle stay in phase. Free/master loops use origin 0. Playback origin B (rather
+   than the compensated capture start) lines the compensated recording up with the master as heard.
+7. **Resume** rejoins the running timeline in both stop modes (without a timeline: ResetToStart -> 0,
+   ResumeFromPosition -> keeps position). After an idle period the clock restarts at 0, so master
+   phase (mod M) is preserved but the cycle parity of 2x/4x loops is arbitrary.
+8. **Stale arm.** While Armed, if the timeline stops or the master disappears, the start fires
+   immediately (its own origin = current clock). Stop button, Space and `LoopEngine::stop()` cancel an Armed track.
 
 ## Real-time notes
 

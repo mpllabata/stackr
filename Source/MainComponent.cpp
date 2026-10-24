@@ -347,6 +347,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
                 le.stop();
             else if (state == LoopState::Stopped)
                 le.resume();
+            else if (state == LoopState::Armed)
+                le.cancelArm();
         }
         return true;
     }
@@ -581,6 +583,7 @@ void MainComponent::timerCallback()
     redoButton .setEnabled (activeTs.redoAvailable.load (std::memory_order_relaxed));
     clearButton.setEnabled (activeState != LoopState::Empty);
     stopButton .setEnabled (activeState == LoopState::Playing
+                            || activeState == LoopState::Armed
                             || activeState == LoopState::Overdubbing
                             || activeState == LoopState::Stopped);
 

@@ -60,12 +60,22 @@ int main()
     assert (planStart (tl, 80, 200) == 0);
 
     // ---- playhead after a synced record / on resume ----
-    assert (playPosAfterSyncedRecord (210, 200) == 10);   // snapped down: 10 samples into the loop
-    assert (playPosAfterSyncedRecord (150, 200) == 150);  // snapped up: silence tail still to play
-    assert (playPosAfterSyncedRecord (200, 200) == 0);
-    assert (playPosAfterSyncedRecord (5, 0) == 0);
-    assert (alignedPlayPos (250, 200) == 50);
-    assert (alignedPlayPos (250, 0) == 0);
+    assert (phasedPlayPos (250, 0, 200) == 50);
+    assert (phasedPlayPos (250, 0, 0) == 0);
+    assert (phasedPlayPos (250, 100, 200) == 150);
+    assert (phasedPlayPos (50, 100, 200) == 150);         // negative wraps
+    // 2x loop (len 200, master 100) that started on the odd cycle (origin 100): at the next
+    // master boundary (clock 300) it must be at index 200 % 200 = 0 -> half a loop from clock%len.
+    assert (phasedPlayPos (300, 100, 200) == 0);
+    assert (phasedPlayPos (200, 100, 200) == 100);
+
+    // ---- nominalBoundary ----
+    tl.masterLength = 1000; tl.running = true; tl.clock = 2030; tl.compensationSamples = 10;
+    assert (nominalBoundary (tl, planStart (tl, 80, 200)) == 2000);   // grace path
+    tl.clock = 300;
+    assert (nominalBoundary (tl, planStart (tl, 80, 200)) == 1000);   // wait path
+    tl.running = false; tl.clock = 0;
+    assert (nominalBoundary (tl, planStart (tl, 80, 200)) == 0);
 
     std::printf ("RcSyncTests: all checks passed\n");
     return 0;
