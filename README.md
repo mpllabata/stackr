@@ -13,13 +13,13 @@ nothing that risks a glitch in the record/play/overdub path ships.
 - Boss RC-style sync: later loops start and stop on the first loop's boundary (1–8× multiples)
 - Tempo grid: set or tap a BPM, metronome click (never recorded), count-in
 - Drums: real-drummer grooves (24, Groove MIDI Dataset) on a sample-based kit, preview and drag-to-song browser, count-in from the drums, fills on the pedal (never recorded into loops)
-- Track sections: split tracks into verse/chorus blocks that switch on the beat
+- Groups (Boss RC-style): put tracks in groups A–D — Free, Exclusive (verse/chorus switch at loop end, bar or instantly; cut, fade or let ring) or Step (play N times, then hand over, manual or automatic)
 - Sub-5 ms round-trip monitoring on Core Audio (64-sample buffers)
 - MIDI foot pedal: learn any pedal (CC / note / program change), map tap / hold / double-tap per
   button; hot-plug for audio and MIDI devices
 - Input tone chain: host an AU / VST3 plugin (e.g. Guitar Rig 7) so loops record exactly what you
   hear; save tones and step through them from the pedal; crash-safe out-of-process plugin scanning
-- Songs and set lists: each song carries its tones, sections, tempo and pedal layout
+- Songs and set lists: each song carries its tones, groups, drums, tempo and pedal layout
 - Session save/load (`.stackr` bundles with WAV per track — see [docs/session-format.md](docs/session-format.md))
 - "Tape deck" stage UI with a sidebar
 
