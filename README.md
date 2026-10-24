@@ -10,12 +10,17 @@ nothing that risks a glitch in the record/play/overdub path ships.
 ## Features
 
 - 4 loop tracks: record, play, overdub, undo/redo, clear; per-track volume, mute, solo
-- Later tracks lock to the first loop's length (1–8× multiples)
+- Boss RC-style sync: later loops start and stop on the first loop's boundary (1–8× multiples)
+- Tempo grid: set or tap a BPM, metronome click (never recorded), count-in
+- Track sections: split tracks into verse/chorus blocks that switch on the beat
 - Sub-5 ms round-trip monitoring on Core Audio (64-sample buffers)
-- MIDI foot-pedal control with tap / hold / double-tap gestures, hot-plug for audio and MIDI devices
-- Input tone chain: host an AU / VST3 plugin (e.g. Guitar Rig 7) on the input so loops record
-  exactly what you hear
-- "Tape deck" stage UI
+- MIDI foot pedal: learn any pedal (CC / note / program change), map tap / hold / double-tap per
+  button; hot-plug for audio and MIDI devices
+- Input tone chain: host an AU / VST3 plugin (e.g. Guitar Rig 7) so loops record exactly what you
+  hear; save tones and step through them from the pedal; crash-safe out-of-process plugin scanning
+- Songs and set lists: each song carries its tones, sections, tempo and pedal layout
+- Session save/load (`.stackr` bundles with WAV per track — see [docs/session-format.md](docs/session-format.md))
+- "Tape deck" stage UI with a sidebar
 
 ## Keyboard
 
@@ -27,6 +32,9 @@ nothing that risks a glitch in the record/play/overdub path ships.
 | `⌘Z` / `⌘⇧Z` | Undo / redo overdub |
 | `⌫` | Clear track |
 | `⌘⇧⌫` | Clear all tracks |
+| `N` | Next section |
+| `T` / `M` | Tap tempo / metronome on-off |
+| `⌘N` `⌘O` `⌘S` `⌘⇧S` | New / open / save / save as session |
 
 ## Build
 
