@@ -935,6 +935,11 @@ void LoopEngine::clear()
     if (captureGhostIfSounding())
         ghost.publish();      // declick: fade the old loop out instead of cutting it
 
+    // The audio thread must stop reading loopBuf BEFORE it is zeroed (however long that takes for a multi-minute
+    // loop): leave Playing/Overdubbing now. The ghost holds its own copy of the audible tail. A block already
+    // running holds bufferSwapLock, so the zeroing below waits for it.
+    trackState.loopState.store (static_cast<int> (LoopState::Empty), std::memory_order_release);
+
     const auto previousUsedSamples = std::max (usedSamples,
                                                std::max (loopLengthSamples, recordedSamples));
 

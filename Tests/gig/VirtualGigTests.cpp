@@ -162,6 +162,26 @@ bool transitionsClickFree()
     return r.finish();
 }
 
+// 1c: clearing a ~5 minute loop: the (slow) zeroing runs on the message thread while audio keeps rendering ----------
+bool clearLongLoop()
+{
+    GigConfig c; c.blockSize = 256; c.maxRecordingMs = 6.0 * 60000.0;
+    GigRig r ("clear_5_minute_loop", c);
+    r.guitar.setPhrase (0);
+    r.run (30);
+    r.tap (0);
+    r.run (4.9 * 60.0 * 1000.0);                    // ~4.9 minutes, close to the 5 minute buffer
+    r.tap (0);
+    r.run (700);
+    r.expectState (0, LoopState::Playing, "long loop closed");
+    r.run (3000);
+    r.onMessageThread ([&r] { r.ctl->clearAllTracks(); });   // zeroing ~14M samples while the audio thread keeps running
+    r.run (500);
+    r.expectState (0, LoopState::Empty, "cleared");
+    r.expectSettled ("after clearing the long loop");
+    return r.finish();
+}
+
 // 2 ---------------------------------------------------------------------------
 bool pedalGestures (int blockSize)
 {
@@ -842,6 +862,7 @@ struct Scenario { const char* name; bool (*fn)(); const char* disabledBecause; }
 const Scenario kScenarios[] = {
     S ("basic_record_overdub_undo_redo",      basicRecordOverdubUndoRedo (256)),
     S ("transitions_click_free",              transitionsClickFree()),
+    S ("clear_5_minute_loop",                 clearLongLoop()),
     S ("pedal_gestures",                      pedalGestures (256)),
     S ("rc_sync_early_late_1x_2x_3x",         rcSync (256, 0.0, "rc_sync_early_late_1x_2x_3x")),
     S ("rc_sync_with_latency_compensation",   rcSync (128, 10.0, "rc_sync_with_latency_compensation")),
