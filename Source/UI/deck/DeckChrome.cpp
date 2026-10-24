@@ -1,4 +1,5 @@
 #include "DeckChrome.h"
+#include "../../Audio/TempoGrid.h"
 
 namespace miggy::deck
 {
@@ -21,7 +22,7 @@ void DeckHeader::setView (const View& v)
 {
     if (v == view)
         return;
-    const bool dots = v.beatsPerBar != view.beatsPerBar;
+    const bool dots = v.beatsPerBar != view.beatsPerBar || v.compound != view.compound;
     view = v;
     bpmText = v.bpm > 0.0 ? (std::abs (v.bpm - std::round (v.bpm)) < 0.05 ? juce::String ((int) std::round (v.bpm))
                                                                          : juce::String (v.bpm, 1))
@@ -104,7 +105,7 @@ void DeckHeader::paint (juce::Graphics& g)
     g.drawText ("TEMPO", tempoBlock.withHeight (16), juce::Justification::centredRight, false);
 
     {
-        const juce::String tail = juce::String (juce::CharPointer_UTF8 ("BPM \xC2\xB7 ")) + juce::String (juce::jlimit (1, 16, view.beatsPerBar)) + "/4";
+        const juce::String tail = juce::String (juce::CharPointer_UTF8 ("BPM \xC2\xB7 ")) + juce::String (tempo::signatureText (juce::jlimit (1, 16, view.beatsPerBar), view.compound));
         const float wTail = view.bpm > 0.0 ? smallMono.getStringWidthFloat (tail) : 0.0f;
         const float wBpm = midMono.getStringWidthFloat (bpmText + (view.bpm > 0.0 ? " " : ""));
         auto row = tempoBlock.withTrimmedTop (18).withHeight (28).toFloat();

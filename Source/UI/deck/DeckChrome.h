@@ -22,10 +22,11 @@ public:
         juce::String subtitle;           ///< "Song 3/8 - Harbour Lights"
         double bpm = 0.0;                ///< 0 = unknown -> "--"
         int beatsPerBar = 4;
+        bool compound = false;           ///< 6/8, 9/8, 12/8 (BPM counts dotted quarters)
         bool setTempo = false;           ///< tempo mode (the TEMPO block says so in its tooltip)
         bool operator== (const View& o) const noexcept
         {
-            return subtitle == o.subtitle && bpm == o.bpm && beatsPerBar == o.beatsPerBar && setTempo == o.setTempo;
+            return subtitle == o.subtitle && bpm == o.bpm && beatsPerBar == o.beatsPerBar && compound == o.compound && setTempo == o.setTempo;
         }
     };
 

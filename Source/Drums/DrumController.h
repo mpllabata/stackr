@@ -20,9 +20,9 @@ public:
     virtual int gridBeatsPerBar() = 0;
     virtual int64_t gridBarSamples() = 0;              ///< the published grid's bar, 0 = none
     virtual double sampleRate() = 0;
-    /** The drum clock takes the grid: Set-tempo mode at `bpm` (<= 0: keep the current BPM) with `beatsPerBar`.
+    /** The drum clock takes the grid: Set-tempo mode at `bpm` (<= 0: keep the current BPM) with `beatsPerBar` felt beats (compound: dotted-quarter beats).
         Only called while !tempoLocked(). */
-    virtual void setDrumTempo (double bpm, int beatsPerBar) = 0;
+    virtual void setDrumTempo (double bpm, int beatsPerBar, bool compound) = 0;
     virtual void notice (const juce::String& text) = 0;
 };
 

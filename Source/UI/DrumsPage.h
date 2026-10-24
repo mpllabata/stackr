@@ -2,6 +2,7 @@
 
 #include "DrumWidgets.h"
 #include "../Drums/DrumController.h"
+#include "../Audio/TempoGrid.h"
 
 #include <memory>
 #include <vector>
@@ -61,6 +62,8 @@ private:
     miggy::PillButton transportButton { "START DRUMS" }, fillNowButton { "FILL NOW" }, clearButton { "NO DRUMS" };
     juce::Slider levelSlider;
 
+    std::unique_ptr<miggy::PillButton> feelButtons[5];   ///< All / Straight / Shuffle / Swing / Half-time
+    unsigned feelFilter = 0;                              ///< Feel bit mask, 0 = all
     juce::String selectedGenre;     ///< genre key, "" = first, "*fav" = favourites
     juce::VBlankAttachment vblank;
     bool buildingUi = false;

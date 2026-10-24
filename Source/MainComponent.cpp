@@ -67,8 +67,7 @@ MainComponent::MainComponent()
     tempoStrip.onCycleSignature = [this]
     {
         if (tempoLocked()) { showNotice ("Tempo is locked while loops exist - clear all first"); return; }
-        tempoState.beatsPerBar = tempoState.beatsPerBar >= tempo::MAX_BEATS_PER_BAR ? tempo::MIN_BEATS_PER_BAR
-                                                                                    : tempoState.beatsPerBar + 1;
+        tempo::cycleSignature (tempoState.beatsPerBar, tempoState.compound);
         applyTempoState (true);
     };
     tempoStrip.onCycleCountIn = [this]
@@ -1255,6 +1254,7 @@ void MainComponent::updateTempoStrip()
     TempoStrip::View v;
     v.mode = tempoState.mode;
     v.beatsPerBar = tempoState.beatsPerBar;
+    v.compound = tempoState.compound;
     v.countInBars = tempoState.countInBars;
     v.metronomeOn = tempoState.metronomeOn;
     v.clickLevel = tempoState.clickLevel;
@@ -2003,11 +2003,12 @@ void MainComponent::applyDrums (const juce::var& v)
     }
 }
 
-void MainComponent::setDrumTempo (double bpm, int beatsPerBar)
+void MainComponent::setDrumTempo (double bpm, int beatsPerBar, bool compound)
 {
     tempoState.mode = tempo::Mode::SetTempo;
     if (bpm > 0.0)
         tempoState.bpm = tempo::clampBpm (bpm);
+    tempoState.compound = compound;
     tempoState.beatsPerBar = juce::jlimit (tempo::MIN_BEATS_PER_BAR, tempo::MAX_BEATS_PER_BAR, beatsPerBar);
     tapTempo.reset();
     applyTempoState (true);

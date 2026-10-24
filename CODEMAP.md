@@ -196,9 +196,9 @@ of the master past a multiple snaps down (late press), otherwise rounds up.
 `GridShape` via `publishTempoShape()` (timer + on master change). Tempo is locked while loops exist. Pedal
 Sessions store `tempo` (TempoState + masterBars) and `applyLoadedSession` re-runs `applyTempoState/onMasterChanged`. Count-in recordings are latency-compensated like later loops (`alignComp`, `rtFirstLoopComp`); the click is muted during a loopback measurement. `TapTempo` and key `T` call `tapTempoPressed()`, key `M` toggles the click. Spec: `docs/superpowers/specs/2026-10-24-tempo-design.md`.
 
-**Drums (M14):** assets in `Assets/Drums` (24 GMD grooves as JSON, 2 kits as FLAC + `kit.json`, `CREDITS.md`, `LICENSES/`), built by
+**Drums (M14, library M16):** assets in `Assets/Drums` (54 grooves as JSON: 24 authored + 30 GMD-derived, ordered Rock/Indie/Blues/Jazz/More, with `compound`/`feel`/tempo range/variation/fills metadata; see `docs/superpowers/specs/2026-10-25-groove-library-design.md`; 2 kits as FLAC + `kit.json`, `CREDITS.md`, `LICENSES/`), built by
 `tools/drums/*.py`, bundled into `Stackr.app/Contents/Resources/Drums` by CMake (`MACOSX_PACKAGE_LOCATION`); `DrumLibrary::findAssetsRoot` falls
-back to `STACKR_DRUMS_DIR` (source tree). **The drum clock owns the grid:** while `DrumController::hasGroove()` the app is forced into Set tempo at
+back to `STACKR_DRUMS_DIR` (source tree). **Compound meters (M16):** `TempoState::compound` + `tempo::signatureText/cycleSignature/beatTicks/quarterBpm`: the grid still counts FELT beats (12/8 = 4 dotted-quarter beats, BPM = dotted quarters), so bars, loop snapping, click and count-in are unchanged; `Groove::beatTicks()/barTicks()` carry the 720-tick beat. **The drum clock owns the grid:** while `DrumController::hasGroove()` the app is forced into Set tempo at
 the groove's BPM/signature (`MainComponent::setDrumTempo`, `applyTempoState`, `changeMode` refuses Free); the audio thread reads the same
 `TempoControl::shape` (bar = `shape.barSamples()`), drums and loops both advance by integer samples. In `AudioEngine::renderClick` the loop lattice
 position (count-in = negative, master clock, first-loop `recordPos`) is handed to `DrumEngine::prepareBlock` (`BlockInfo`), which decides when a

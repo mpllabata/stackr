@@ -15,7 +15,7 @@ struct FakeHost final : drums::DrumHost
     int gridBeatsPerBar() override { return 4; }
     int64_t gridBarSamples() override { return 96000; }
     double sampleRate() override { return 48000.0; }
-    void setDrumTempo (double, int) override {}
+    void setDrumTempo (double, int, bool) override {}
     void notice (const juce::String& t) override { std::printf ("notice: %s\n", t.toRawUTF8()); }
 };
 
@@ -53,11 +53,11 @@ int main (int argc, char** argv)
             page.refresh();
             save (page, outDir.getChildFile ("drums-idle.png"));
 
-            ctl.useGroove ("funk-02");
+            ctl.useGroove ("blues-slow-12-8");
             ctl.setFillEvery (8);
-            ctl.toggleFavourite ("rock-01");
+            ctl.toggleFavourite ("rock-halftime");
             page.refresh();
-            ctl.startPreview ("rock-02");
+            ctl.startPreview ("rock-drive16");
             // emulate a playing preview on the card: run the engine for a while and read its position
             std::vector<float> in (512), l (512), r (512);
             const float* ins[1] = { in.data() };

@@ -95,7 +95,7 @@ bool DrumController::setGroove (const juce::String& id, bool adoptGrooveBpm)
     }
     else
     {
-        host.setDrumTempo (adoptGrooveBpm ? (double) g->bpm : 0.0, g->beatsPerBar);   // the drum clock owns the grid
+        host.setDrumTempo (adoptGrooveBpm ? (double) g->bpm : 0.0, g->beatsPerBar, g->compound);   // the drum clock owns the grid
     }
     publishGrooveToEngine (*g);
     current.grooveId = id;

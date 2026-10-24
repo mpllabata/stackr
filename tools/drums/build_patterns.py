@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the Stackr groove library from the Groove MIDI Dataset (GMD).
+"""Build the Stackr groove library: grooves mined from the Groove MIDI Dataset (GMD) + self-authored ones.
 
 Source : https://magenta.tensorflow.org/datasets/groove  (Google LLC, CC BY 4.0)
 Citation: Gillick, Roberts, Engel, Eck, Bamman. "Learning to Groove with Inverse Sequence
@@ -13,7 +13,9 @@ recorded in Assets/Drums/CREDITS.md):
   * trims each beat to whole bars (2 bars, the most "typical" window of the take),
   * extracts a one-bar fill from a fill take of the same genre (same drummer first),
   * reduces the Roland TD-11 note map to a fixed 11-piece GM subset,
-  * writes one compact JSON file per groove plus index.json to Assets/Drums/Patterns/.
+  * adds the self-authored grooves of author_patterns.py (project licence; provenance is marked per groove),
+  * writes one compact JSON file per groove plus index.json (ordered Rock, Indie, Blues, Jazz, More) to
+    Assets/Drums/Patterns/.
 
 Usage:  python3 tools/drums/build_patterns.py [--src /path/to/unzipped/groove] [--out Assets/Drums]
 Needs only the Python 3 standard library.
@@ -42,22 +44,6 @@ NOTE_MAP = {
     51: 51, 59: 51, 53: 51,
 }
 
-# (id prefix, display genre, GMD style prefix, time signature, count)
-PLAN = [
-    ("rock",   "Rock",    "rock",    "4-4", 4),
-    ("rock",   "Rock",    "rock",    "3-4", 1),
-    ("funk",   "Funk",    "funk",    "4-4", 3),
-    ("hiphop", "Hip-hop", "hiphop",  "4-4", 3),
-    ("jazz",   "Jazz",    "jazz",    "4-4", 2),
-    ("jazz",   "Jazz",    "jazz",    "3-4", 1),
-    ("latin",  "Latin",   "latin",   "4-4", 2),
-    ("latin",  "Latin",   "latin",   "3-4", 1),
-    ("reggae", "Reggae",  "reggae",  "4-4", 2),
-    ("soul",   "Soul",    "soul",    "4-4", 3),
-    ("pop",    "Pop",     "pop",     "4-4", 2),
-]
-BPM_RANGE = {"reggae": (60, 130), "hiphop": (70, 130), "jazz": (80, 200)}
-DEFAULT_BPM_RANGE = (75, 170)
 MIN_BARS_IN_TAKE = 4
 TOLERANCE_BEATS = 0.12   # hits this close BEFORE a downbeat belong to the next bar (pickup)
 
@@ -122,15 +108,19 @@ def to_ticks(t, ppq):
     return int(round(t * PPQ / ppq))
 
 
-def load_events(path, beats_per_bar):
+def beat_ticks(compound):
+    return PPQ * 3 // 2 if compound else PPQ
+
+
+def load_events(path, beats_per_bar, compound=False):
+    """beats_per_bar counts FELT beats (dotted quarters when compound)."""
     ppq, notes = parse_midi(open(path, "rb").read())
     ev = []
     for t, n, v in notes:
         m = NOTE_MAP.get(n)
         if m is not None:
             ev.append((to_ticks(t, ppq), m, v))
-    bar_ticks = PPQ * beats_per_bar
-    return ev, bar_ticks
+    return ev, beats_per_bar * beat_ticks(compound)
 
 
 def bar_of(tick, bar_ticks):
@@ -164,25 +154,23 @@ def bar_stats(events, bar_ticks, nbars):
     return per
 
 
-def typical_window(events, bar_ticks, n_bars_out):
-    """Pick the n_bars_out window whose density is closest to the take's median and without crashes/toms
-    (those mark fills / transitions)."""
+def ranked_windows(events, bar_ticks, n_bars_out):
+    """Windows of the take ranked by how typical they are (density near the median, no crashes/toms = no fills)."""
     nb = take_bars(events, bar_ticks)
     per = bar_stats(events, bar_ticks, nb)
     counts = [len(p) for p in per]
     med = statistics.median(counts[1:] or counts)
-    best, best_s = 0, 1e9
+    ranked = []
     for s in range(0, max(1, nb - n_bars_out) + 1):
         w = per[s:s + n_bars_out]
         if len(w) < n_bars_out:
             continue
         dens = sum(len(p) for p in w) / n_bars_out
         fillish = sum(1 for p in w for n in p if n in (49, 43, 47, 50))
-        has_kick_snare = all(len(p) >= 4 for p in w)   # skip near-empty bars
-        score = abs(dens - med) + 3 * fillish + (0 if has_kick_snare else 10) + (2 if s == 0 else 0)
-        if score < best_s:
-            best, best_s = s, score
-    return best
+        sparse = 0 if all(len(p) >= 4 for p in w) else 10
+        ranked.append((abs(dens - med) + 3 * fillish + sparse + (2 if s == 0 else 0), s))
+    ranked.sort()
+    return [s for _, s in ranked]
 
 
 def fill_bar(events, bar_ticks):
@@ -218,7 +206,41 @@ def pick(rows, count, bpm_range):
     return chosen
 
 
-# ----------------------------------------------------------------------------- main
+# ----------------------------------------------------------------------------- what to mine
+GENRES = [("rock", "Rock"), ("indie", "Indie rock"), ("blues", "Blues"), ("jazz", "Jazz"), ("more", "More")]
+
+
+def style_is(*names):
+    return lambda r: r["style"] in names
+
+
+def style_head(*names):
+    return lambda r: r["style"].split("/")[0].split("-")[0] in names
+
+
+# genre, id, title, GMD row filter, time signature, bpm window, count, feel, fills from (GMD row filter or an authored fill list)
+MINED = [
+    ("rock", "rock-gmd-8ths", "Rock - straight 8ths", style_is("rock"), "4-4", (88, 146), 2, ["straight"], style_is("rock")),
+    ("rock", "rock-gmd-slow", "Rock - slow groove", style_is("rock/groove8"), "4-4", (50, 150), 1, ["straight"], style_is("rock")),
+    ("rock", "rock-gmd-halftime", "Rock - half-time (live)", style_is("rock/halftime"), "4-4", (50, 200), 1, ["half-time"], style_is("rock/halftime")),
+    ("rock", "rock-gmd-shuffle", "Rock shuffle", style_is("rock/shuffle"), "4-4", (60, 160), 1, ["shuffle"], ["T_shuffle_stop", "T_snare_triplets"]),
+    ("rock", "rock-gmd-68", "Rock ballad 6/8 (live)", style_is("rock"), "6-8", (40, 200), 1, ["straight"], ["T_snare_roll", "T_tom_cascade"]),
+    ("indie", "indie-gmd", "Indie rock", style_is("rock/indie"), "4-4", (50, 160), 3, ["straight"], style_is("rock/indie")),
+    ("indie", "indie-gmd-garage", "Garage 8ths", style_head("punk"), "4-4", (110, 210), 1, ["straight"], style_head("punk")),
+    ("blues", "blues-gmd-shuffle", "Blues shuffle (live)", style_is("blues/shuffle"), "4-4", (50, 160), 3, ["shuffle"], ["T_shuffle_stop", "T_snare_roll", "T_tom_run"]),
+    ("jazz", "jazz-gmd-swing", "Swing (live)", style_is("jazz/swing"), "4-4", (90, 240), 2, ["swing"], style_is("jazz")),
+    ("jazz", "jazz-gmd-medium", "Medium-fast swing (live)", style_is("jazz/mediumfast", "jazz/fast"), "4-4", (60, 260), 1, ["swing"], style_is("jazz")),
+    ("jazz", "jazz-gmd-fusion", "Jazz fusion (live)", style_is("jazz/fusion"), "4-4", (60, 220), 1, ["straight"], style_is("jazz/fusion", "jazz")),
+    ("jazz", "jazz-gmd-waltz", "Jazz waltz (live)", style_is("jazz"), "3-4", (60, 220), 1, ["swing"], ["W_roll", "W_toms"]),
+    ("more", "funk", "Funk groove", style_head("funk"), "4-4", (75, 170), 2, ["straight"], style_head("funk")),
+    ("more", "soul", "Soul groove", style_head("soul"), "4-4", (75, 170), 2, ["straight"], style_head("soul")),
+    ("more", "pop", "Pop groove", style_head("pop"), "4-4", (75, 170), 2, ["straight"], style_head("pop")),
+    ("more", "reggae", "Reggae groove", style_head("reggae"), "4-4", (60, 130), 2, ["straight"], style_head("reggae")),
+    ("more", "hiphop", "Hip-hop groove", style_head("hiphop"), "4-4", (70, 130), 2, ["straight"], style_head("hiphop")),
+    ("more", "latin", "Latin groove", style_head("latin"), "4-4", (75, 170), 2, ["straight"], style_head("latin")),
+]
+
+
 def fetch_src(args):
     if args.src:
         return args.src
@@ -231,6 +253,84 @@ def fetch_src(args):
     if not os.path.isdir(os.path.join(dest, "groove")):
         zipfile.ZipFile(cache).extractall(dest)
     return os.path.join(dest, "groove")
+
+
+def mine(src, rows, authored_fills_render):
+    """Returns the GMD-derived grooves as JSON dicts."""
+    out = []
+    for genre, gid, title, filt, sig, bpm_range, count, feel, fills_from in MINED:
+        beats_num, _ = (int(x) for x in sig.split("-"))
+        compound = sig == "6-8"
+        beats = 2 if compound else beats_num               # felt beats per bar (6/8 = 2 dotted quarters)
+        beat_rows = [r for r in rows if r["beat_type"] == "beat" and r["time_signature"] == sig and filt(r)]
+        usable = []
+        for r in beat_rows:
+            try:
+                ev, bt = load_events(os.path.join(src, r["midi_filename"]), beats, compound)
+            except Exception as e:  # noqa
+                print("skip", r["midi_filename"], e)
+                continue
+            if take_bars(ev, bt) >= MIN_BARS_IN_TAKE and len(ev) > 20:
+                usable.append(r)
+        picked = pick(usable, count, bpm_range)
+        for n, r in enumerate(picked, 1):
+            ev, bt = load_events(os.path.join(src, r["midi_filename"]), beats, compound)
+            wins = ranked_windows(ev, bt, 2)
+            start = wins[0]
+            felt_bpm = float(r["bpm"]) / (1.5 if compound else 1.0)       # GMD bpm counts quarters
+            bpm = int(round(felt_bpm))
+            g = {
+                "format": "stackr-groove", "version": 1, "id": ("%s-%02d" % (gid, n) if genre == "more" else "%s-%d" % (gid, n)) if count > 1 else gid,
+                "name": ("%s %d" % (title, n) if genre == "more" else "%s %s" % (title, "ABC"[n - 1])) if count > 1 else title,
+                "genre": genre, "style": r["style"], "bpm": bpm,
+                "bpmMin": max(40, int(round(bpm * 0.8))), "bpmMax": min(240, int(round(bpm * 1.25))),
+                "beatsPerBar": beats, "compound": compound, "feel": feel, "ppq": PPQ, "bars": 2,
+                "events": slice_bars(ev, bt, start, 2),
+                "source": {"dataset": "Groove MIDI Dataset", "file": r["midi_filename"], "drummer": r["drummer"],
+                           "firstBar": start + 1, "licence": "CC BY 4.0"},
+            }
+            # variation: the next most typical, non-overlapping 2-bar window of the same take
+            for w in wins[1:]:
+                if abs(w - start) >= 2:
+                    var = slice_bars(ev, bt, w, 2)
+                    if len(var) >= 8:
+                        g["variation"] = {"bars": 2, "events": var, "firstBar": w + 1}
+                    break
+            fills = []
+            if callable(fills_from):
+                cands = [f for f in rows if f["beat_type"] == "fill" and f["time_signature"] == "4-4" and fills_from(f)]
+                cands.sort(key=lambda f: (f["drummer"] != r["drummer"], abs(int(f["bpm"]) - int(r["bpm"])), digest(f["midi_filename"])))
+                if compound or beats != 4:
+                    cands = []
+                for f in cands:
+                    fev, fbt = load_events(os.path.join(src, f["midi_filename"]), 4)
+                    if take_bars(fev, fbt) < 1:
+                        continue
+                    fb = fill_bar(fev, fbt)
+                    fe = slice_bars(fev, fbt, fb, 1)
+                    if len(fe) >= 6 and all(x["events"] != fe for x in fills):
+                        fills.append({"bars": 1, "events": fe, "source": {"file": f["midi_filename"], "bar": fb + 1}})
+                    if len(fills) == 2:
+                        break
+            if not fills:
+                # no usable GMD fill take (shuffle / blues / 6/8 / 3/4): authored fills of the matching grid
+                steps = 9 if beats == 3 else (12 if (compound or "shuffle" in feel or "swing" in feel) else 16)
+                if isinstance(fills_from, list):
+                    names = fills_from
+                else:
+                    names = {9: ["W_roll", "W_toms"], 12: ["T_snare_roll", "T_tom_cascade"], 16: ["snare_build", "tom_run"]}[steps]
+                fills = authored_fills_render(names, steps, bt, "%s/fills" % g["id"])
+                g["fillsAuthored"] = True
+            g["fills"] = fills
+            out.append(g)
+            print("mined", g["id"], r["midi_filename"], "bpm", bpm, "6/8" if compound else sig, "fills", len(fills), "var" if "variation" in g else "-")
+    return out
+
+
+def finish(g):
+    """Common metadata for the index; drops helper keys."""
+    g.pop("fillsAuthored", None)
+    return g
 
 
 def main():
@@ -257,63 +357,39 @@ def main():
     legal = open(args.legal, encoding="utf-8").read() if args.legal else urllib.request.urlopen(CC_LEGAL_URL).read().decode()
     open(os.path.join(lic_dir, "CC-BY-4.0.txt"), "w", encoding="utf-8").write(legal)
 
-    index, counters = [], {}
-    for prefix, genre, gmd_style, sig, count in PLAN:
-        beats = int(sig.split("-")[0])
-        rng = BPM_RANGE.get(prefix, DEFAULT_BPM_RANGE)
-        beat_rows = [r for r in rows if r["beat_type"] == "beat" and r["time_signature"] == sig
-                     and r["style"].split("/")[0].split("-")[0] == gmd_style]
-        usable = []
-        for r in beat_rows:
-            try:
-                ev, bt = load_events(os.path.join(src, r["midi_filename"]), beats)
-            except Exception as e:  # noqa
-                print("skip", r["midi_filename"], e)
-                continue
-            if take_bars(ev, bt) >= MIN_BARS_IN_TAKE and len(ev) > 20:
-                usable.append(r)
-        fill_rows = [r for r in rows if r["beat_type"] == "fill" and r["time_signature"] == "4-4"
-                     and r["style"].split("/")[0].split("-")[0] == gmd_style]
-        for r in pick(usable, count, rng):
-            counters[prefix] = counters.get(prefix, 0) + 1
-            gid = "%s-%02d" % (prefix, counters[prefix])
-            ev, bt = load_events(os.path.join(src, r["midi_filename"]), beats)
-            n_bars = 2
-            start = typical_window(ev, bt, n_bars)
-            pattern = slice_bars(ev, bt, start, n_bars)
-            g = {
-                "format": "stackr-groove", "version": 1, "id": gid,
-                "name": "%s groove %d" % (genre, counters[prefix]),
-                "genre": prefix, "bpm": int(r["bpm"]), "beatsPerBar": beats, "ppq": PPQ,
-                "bars": n_bars, "events": pattern,
-                "source": {"dataset": "Groove MIDI Dataset", "file": r["midi_filename"], "drummer": r["drummer"],
-                           "firstBar": start + 1, "licence": "CC BY 4.0"},
-            }
-            if beats == 4 and fill_rows:
-                same = [f for f in fill_rows if f["drummer"] == r["drummer"]] or fill_rows
-                same.sort(key=lambda f: (abs(int(f["bpm"]) - int(r["bpm"])), digest(f["midi_filename"])))
-                for f in same[:6]:
-                    fev, fbt = load_events(os.path.join(src, f["midi_filename"]), 4)
-                    if take_bars(fev, fbt) < 1:
-                        continue
-                    fb = fill_bar(fev, fbt)
-                    fe = slice_bars(fev, fbt, fb, 1)
-                    if len(fe) >= 6:
-                        g["fill"] = {"bars": 1, "events": fe,
-                                     "source": {"file": f["midi_filename"], "bar": fb + 1, "bpm": int(f["bpm"])}}
-                        break
-            fn = gid + ".json"
-            with open(os.path.join(pat_dir, fn), "w") as fh:
-                json.dump(g, fh, separators=(",", ":"))
-            index.append({"id": gid, "name": g["name"], "genre": prefix, "genreName": genre, "bpm": g["bpm"],
-                          "beatsPerBar": beats, "bars": n_bars, "hasFill": "fill" in g, "file": fn,
-                          "drummer": r["drummer"]})
-            print(gid, r["midi_filename"], "bar", start + 1, "events", len(pattern), "fill" if "fill" in g else "-")
+    import random
+    import author_patterns as ap_
 
+    def authored_fills(names, steps, bar_ticks, seed):
+        rng = random.Random(seed)
+        return [{"bars": 1, "events": ap_.render_bars([ap_.FILLS[steps][n]], steps, bar_ticks, rng, "laid"), "name": n} for n in names]
+
+    grooves = mine(src, rows, authored_fills) + ap_.author_all()
+    order = {k: i for i, (k, _) in enumerate(GENRES)}
+    names = dict(GENRES)
+    # browser order: genre, then authored before mined inside Rock/Indie/Blues/Jazz (the styles the project is built around),
+    # "More" keeps the dataset order
+    grooves.sort(key=lambda g: (order[g["genre"]], 0 if (g["source"].get("authored") and g["genre"] != "more") else 1))
+
+    index = []
+    for g in grooves:
+        finish(g)
+        assert g["fills"], g["id"]
+        assert g["bpmMin"] <= g["bpm"] <= g["bpmMax"], g["id"]
+        with open(os.path.join(pat_dir, g["id"] + ".json"), "w") as fh:
+            json.dump(g, fh, separators=(",", ":"))
+        index.append({"id": g["id"], "name": g["name"], "genre": g["genre"], "genreName": names[g["genre"]], "style": g["style"],
+                      "bpm": g["bpm"], "bpmMin": g["bpmMin"], "bpmMax": g["bpmMax"], "beatsPerBar": g["beatsPerBar"],
+                      "compound": g["compound"], "feel": g["feel"], "bars": g["bars"], "hasFill": True,
+                      "numFills": len(g["fills"]), "hasVariation": "variation" in g, "file": g["id"] + ".json",
+                      "authored": bool(g["source"].get("authored")), "drummer": g["source"].get("drummer", "")})
     with open(os.path.join(pat_dir, "index.json"), "w") as fh:
-        json.dump({"format": "stackr-groove-index", "version": 1, "pieces": GM_PIECES, "grooves": index},
-                  fh, separators=(",", ":"))
-    print("wrote", len(index), "grooves to", pat_dir)
+        json.dump({"format": "stackr-groove-index", "version": 1, "pieces": GM_PIECES, "genres": [{"key": k, "name": n} for k, n in GENRES],
+                   "grooves": index}, fh, separators=(",", ":"))
+    by = {}
+    for i in index:
+        by.setdefault(i["genre"], [0, 0])[0 if i["authored"] else 1] += 1
+    print("wrote", len(index), "grooves (authored, mined) per genre:", by)
 
 
 if __name__ == "__main__":
