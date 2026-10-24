@@ -66,6 +66,8 @@ public:
     int activeTrack = 0;
     unsigned loopEpochCounter = 0;
     tempo::TempoState tempoState;
+    bool drumsHaveGroove = false;          ///< mirror of MainComponent::drumsOwnTempo()
+    drums::DrumSettings drumSettings;      ///< the song's drum settings (start mode, count-in only)
     tempo::GridShape publishedShape;
     groups::GroupsConfig groupsConfig;
     bool lastPressWasQueueOnly = false;
@@ -110,30 +112,49 @@ public:
             {
                 le.armRecordingAtBoundary();
             }
-            else if (tempoState.mode == tempo::Mode::SetTempo && tempoState.countInBars > 0)
-            {
-                for (int t = 0; t < N; ++t)
-                {
-                    const auto other = eng.getLoopEngine (t).getState();
-                    if (other == LoopState::Armed || other == LoopState::Recording)
-                    {
-                        showNotice ("Finish the current count-in / recording first");
-                        return;
-                    }
-                }
-                publishTempoShape();
-                le.armRecordingForCountIn();
-                eng.getTempo().requestCountIn (trackIndex, tempoState.countInBars);
-            }
             else
             {
-                le.startRecording();
+                // mirror of MainComponent::handleMainButtonTap (drums, M14)
+                const bool setMode = tempoState.mode == tempo::Mode::SetTempo;
+                const bool drumsMayDrive = setMode && drumsHaveGroove;
+                if (setMode && (tempoState.countInBars > 0 || drumsMayDrive))
+                {
+                    for (int t = 0; t < N; ++t)
+                    {
+                        const auto other = eng.getLoopEngine (t).getState();
+                        if (other == LoopState::Armed || other == LoopState::Recording)
+                        {
+                            showNotice ("Finish the current count-in / recording first");
+                            return;
+                        }
+                    }
+                }
+                drums::RecordPlan plan;
+                if (drumsMayDrive)
+                {
+                    publishTempoShape();
+                    plan = drums::planFirstLoop (eng.getDrums().control(), drumSettings.start, drumSettings.countInOnly,
+                                                 eng.getDrums().control().running.load(), tempoState.countInBars);
+                }
+                const int countInBars = setMode ? (plan.countInBars >= 0 ? plan.countInBars : tempoState.countInBars) : 0;
+                if (setMode && countInBars > 0)
+                {
+                    publishTempoShape();
+                    le.armRecordingForCountIn();
+                    eng.getTempo().requestCountIn (trackIndex, countInBars);
+                }
+                else
+                {
+                    le.startRecording();
+                }
             }
         }
         else if (state == LoopState::Armed)
         {
             if (! le.cancelArm())
                 handleMainButtonTap (trackIndex);
+            else
+                eng.getDrums().control().requestCancelArm();
         }
         else if (state == LoopState::Recording)
         {
@@ -187,6 +208,7 @@ public:
         log ("clear track " + std::to_string (trackIndex + 1));
         touch (trackIndex);
         eng.getLoopEngine (trackIndex).clear();
+        eng.getDrums().control().requestCancelArm();
         bool anyTrackHasContent = false;
         for (int t = 0; t < N; ++t)
             if (eng.getLoopEngine (t).getState() != LoopState::Empty)
@@ -204,6 +226,7 @@ public:
     void clearAllTracks()
     {
         log ("clear all");
+        eng.getDrums().control().requestCancelArm();
         for (int t = 0; t < N; ++t)
         {
             touch (t);
@@ -561,6 +584,44 @@ public:
             if (eng.getLoopEngine (t).getState() != LoopState::Empty)
                 return true;
         return false;
+    }
+
+    /** mirror of MainComponent::setBpm */
+    void setBpm (double bpm)
+    {
+        if (tempoLocked())
+        {
+            showNotice ("Tempo is locked while loops exist - clear all first");
+            return;
+        }
+        if (tempoState.mode != tempo::Mode::SetTempo)
+            return;
+        tempoState.bpm = tempo::clampBpm (bpm);
+        applyTempoState();
+    }
+
+    /** mirror of MainComponent::setDrumTempo + DrumController::setGroove (tempo part): the drum clock owns the grid. */
+    bool selectGroove (const drums::Groove& g, bool adoptBpm = true)
+    {
+        if (tempoLocked())
+        {
+            if (tempoState.beatsPerBar != g.beatsPerBar)
+            {
+                showNotice ("groove doesn't fit the loops");
+                return false;
+            }
+        }
+        else
+        {
+            tempoState.mode = tempo::Mode::SetTempo;
+            if (adoptBpm)
+                tempoState.bpm = tempo::clampBpm ((double) g.bpm);
+            tempoState.beatsPerBar = g.beatsPerBar;
+            applyTempoState();
+        }
+        eng.getDrums().publishGroove (std::make_unique<drums::Groove> (g));
+        drumsHaveGroove = true;
+        return true;
     }
 
     void applyTempoState()

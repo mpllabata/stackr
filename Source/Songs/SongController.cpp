@@ -184,6 +184,17 @@ bool SongController::setSongTempo (const juce::String& id, const juce::var& temp
     return ok;
 }
 
+bool SongController::setSongDrums (const juce::String& id, const juce::var& drumsOrVoid)
+{
+    auto* s = mutableSong (id);
+    if (s == nullptr)
+        return false;
+    s->drums = drumsOrVoid.isObject() ? drumsOrVoid : juce::var();
+    const bool ok = saveSong (*s);
+    changed();
+    return ok;
+}
+
 //==============================================================================
 juce::String SongController::createSetList (const juce::String& nameIn)
 {
@@ -274,6 +285,7 @@ void SongController::applySong (const songs::Song& songIn, bool passive)
     host.applyGroups (song.groups);
     host.applyPedal (song.pedal);
     host.applyTempo (song.tempo);
+    host.applyDrums (song.drums);
     host.applyToneList (song.toneIds, ! passive);
     changed();
 }

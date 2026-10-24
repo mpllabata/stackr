@@ -12,6 +12,7 @@ nothing that risks a glitch in the record/play/overdub path ships.
 - 4 loop tracks: record, play, overdub, undo/redo, clear; per-track volume, mute, solo
 - Boss RC-style sync: later loops start and stop on the first loop's boundary (1–8× multiples)
 - Tempo grid: set or tap a BPM, metronome click (never recorded), count-in
+- Drums: real-drummer grooves (24, Groove MIDI Dataset) on a sample-based kit, preview and drag-to-song browser, count-in from the drums, fills on the pedal (never recorded into loops)
 - Track sections: split tracks into verse/chorus blocks that switch on the beat
 - Sub-5 ms round-trip monitoring on Core Audio (64-sample buffers)
 - MIDI foot pedal: learn any pedal (CC / note / program change), map tap / hold / double-tap per
@@ -70,3 +71,10 @@ See [CONTRIBUTING.md](CONTRIBUTING.md).
 Stackr is licensed under the [GNU AGPL v3](LICENSE). It is built on [JUCE](https://juce.com),
 used under JUCE's AGPLv3 licence option. Third-party plugins you load (e.g. Guitar Rig) are
 your own and are not distributed with Stackr.
+
+## Third-party content (drums)
+
+The drum patterns are derived from the **Groove MIDI Dataset** (Google LLC, CC BY 4.0) and the *Studio kit* samples
+are **MuldjordKit** by Lars Muldjord / DrumGizmo.org (FreePats build, CC BY 4.0). Drum samples provided by
+DrumGizmo.org. Full credits, the changes made and licence texts: `Assets/Drums/CREDITS.md` and `Assets/Drums/LICENSES/`.
+

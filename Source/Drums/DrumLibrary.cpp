@@ -1,0 +1,269 @@
+#include "DrumLibrary.h"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#ifndef STACKR_DRUMS_DIR
+ #define STACKR_DRUMS_DIR ""
+#endif
+
+namespace drums
+{
+namespace
+{
+    bool safeName (const juce::String& n)
+    {
+        return n.isNotEmpty() && ! n.containsAnyOf ("/\\:") && ! n.startsWith (".");
+    }
+}
+
+DrumLibrary::DrumLibrary (juce::File assetsRoot) : rootDir (std::move (assetsRoot)) {}
+
+juce::File DrumLibrary::findAssetsRoot()
+{
+    const auto app = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
+    const auto bundled = app.getChildFile ("Contents/Resources/Drums");
+    if (bundled.getChildFile ("Patterns/index.json").existsAsFile())
+        return bundled;
+    return juce::File (juce::String (STACKR_DRUMS_DIR));
+}
+
+bool DrumLibrary::reload (juce::String* error)
+{
+    grooveInfos.clear();
+    kitInfos.clear();
+    cache.clear();
+
+    const auto indexFile = rootDir.getChildFile ("Patterns/index.json");
+    if (! indexFile.existsAsFile())
+    {
+        if (error != nullptr) *error = "Drum patterns not found";
+        return false;
+    }
+    if (! parseIndex (indexFile.loadFileAsString(), grooveInfos, error))
+        return false;
+
+    const auto kitsDir = rootDir.getChildFile ("Kits");
+    for (const auto& d : kitsDir.findChildFiles (juce::File::findDirectories, false))
+    {
+        juce::var j;
+        if (juce::JSON::parse (d.getChildFile ("kit.json").loadFileAsString(), j).failed() || ! j.isObject()
+            || j["format"].toString() != "stackr-kit")
+            continue;
+        KitInfo k;
+        k.id = j["id"].toString();
+        if (! safeName (k.id))
+            continue;
+        k.name = j["name"].toString().isNotEmpty() ? j["name"].toString() : k.id;
+        k.licence = j["licence"].toString();
+        k.credit = j["credit"].toString();
+        k.folder = d;
+        kitInfos.push_back (std::move (k));
+    }
+    std::sort (kitInfos.begin(), kitInfos.end(), [] (const KitInfo& a, const KitInfo& b)
+               { return a.id.compareNatural (b.id) < 0; });
+    // The studio kit first when present (it is the default).
+    std::stable_partition (kitInfos.begin(), kitInfos.end(), [] (const KitInfo& k) { return k.id == "muldjord"; });
+    return true;
+}
+
+const GrooveInfo* DrumLibrary::findInfo (const juce::String& id) const
+{
+    for (const auto& g : grooveInfos)
+        if (g.id == id)
+            return &g;
+    return nullptr;
+}
+
+const KitInfo* DrumLibrary::findKit (const juce::String& id) const
+{
+    for (const auto& k : kitInfos)
+        if (k.id == id)
+            return &k;
+    return nullptr;
+}
+
+juce::String DrumLibrary::resolveKitId (const juce::String& wanted) const
+{
+    if (findKit (wanted) != nullptr)
+        return wanted;
+    return kitInfos.empty() ? juce::String() : kitInfos.front().id;
+}
+
+std::shared_ptr<const Groove> DrumLibrary::loadGroove (const juce::String& id, juce::String* error)
+{
+    if (auto it = cache.find (id); it != cache.end())
+        return it->second;
+    const auto* info = findInfo (id);
+    if (info == nullptr || ! safeName (info->file))
+    {
+        if (error != nullptr) *error = "Unknown groove";
+        return nullptr;
+    }
+    const auto f = rootDir.getChildFile ("Patterns").getChildFile (info->file);
+    if (! f.existsAsFile() || f.getSize() > 4 * 1024 * 1024)
+    {
+        if (error != nullptr) *error = "Groove file missing";
+        return nullptr;
+    }
+    auto g = std::make_shared<Groove>();
+    if (! parseGroove (f.loadFileAsString(), *g, error))
+        return nullptr;
+    if (g->id != info->id)
+    {
+        if (error != nullptr) *error = "Groove id mismatch";
+        return nullptr;
+    }
+    cache[id] = g;
+    return g;
+}
+
+//==============================================================================
+std::unique_ptr<Kit> DrumLibrary::buildKit (const juce::var& j, const SampleLoader& loadSample, double sampleRate,
+                                            juce::String* error)
+{
+    auto fail = [&] (const char* m) -> std::unique_ptr<Kit>
+    {
+        if (error != nullptr) *error = m;
+        return nullptr;
+    };
+    if (! j.isObject() || j["format"].toString() != "stackr-kit")
+        return fail ("not a kit file");
+    const auto* pieces = j["pieces"].getArray();
+    if (pieces == nullptr || pieces->isEmpty())
+        return fail ("kit has no pieces");
+
+    auto kit = std::make_unique<Kit>();
+    kit->id = j["id"].toString().toStdString();
+    kit->name = j["name"].toString().toStdString();
+    kit->sampleRate = sampleRate;
+
+    std::map<juce::String, int> indexByFile;
+    int64_t frames = 0;
+    for (const auto& pj : *pieces)
+    {
+        if (! pj.isObject())
+            continue;
+        const auto noteV = pj["note"];
+        if (! (noteV.isInt() || noteV.isInt64()) || (int) noteV < 0 || (int) noteV > 127)
+            continue;
+        Piece p;
+        p.note = (int) noteV;
+        p.chokeGroup = (int) pj["chokeGroup"] == HAT_GROUP ? HAT_GROUP : NO_GROUP;
+        const auto gv = pj["gain"];
+        p.gain = (gv.isDouble() || gv.isInt()) ? juce::jlimit (0.05f, 4.0f, (float) (double) gv) : 1.0f;
+        if (const auto* layers = pj["layers"].getArray())
+        {
+            for (const auto& lj : *layers)
+            {
+                Layer l;
+                const auto mv = lj["maxVelocity"];
+                l.maxVelocity = (mv.isInt() || mv.isInt64()) ? juce::jlimit (1, 127, (int) mv) : 127;
+                if (const auto* files = lj["files"].getArray())
+                {
+                    for (const auto& fv : *files)
+                    {
+                        const auto name = fv.toString();
+                        if (! safeName (name))
+                            continue;
+                        auto it = indexByFile.find (name);
+                        if (it == indexByFile.end())
+                        {
+                            Sample s;
+                            if (! loadSample (name, s) || s.left.empty() || s.right.size() != s.left.size())
+                                return fail ("could not load a kit sample");
+                            frames += s.length();
+                            if (frames > kMaxKitFrames)
+                                return fail ("kit too large");
+                            it = indexByFile.emplace (name, kit->addSample (std::move (s))).first;
+                        }
+                        l.samples.push_back (it->second);
+                    }
+                }
+                if (! l.samples.empty())
+                    p.layers.push_back (std::move (l));
+            }
+        }
+        std::sort (p.layers.begin(), p.layers.end(), [] (const Layer& a, const Layer& b) { return a.maxVelocity < b.maxVelocity; });
+        if (! p.layers.empty())
+        {
+            p.layers.back().maxVelocity = 127;   // the loudest layer always catches the rest
+            kit->addPiece (std::move (p));
+        }
+    }
+    if (! kit->valid())
+        return fail ("kit has no playable pieces");
+    return kit;
+}
+
+std::unique_ptr<Kit> DrumLibrary::loadKit (const juce::String& kitId, double targetRate, juce::String* error) const
+{
+    const auto* info = findKit (kitId);
+    if (info == nullptr)
+    {
+        if (error != nullptr) *error = "Unknown kit";
+        return nullptr;
+    }
+    juce::var j;
+    if (juce::JSON::parse (info->folder.getChildFile ("kit.json").loadFileAsString(), j).failed())
+    {
+        if (error != nullptr) *error = "kit.json unreadable";
+        return nullptr;
+    }
+
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    const auto folder = info->folder;
+    auto loader = [&] (const juce::String& name, Sample& out) -> bool
+    {
+        std::unique_ptr<juce::AudioFormatReader> r (formats.createReaderFor (folder.getChildFile (name)));
+        if (r == nullptr || r->lengthInSamples <= 0 || r->lengthInSamples > 20 * 48000 || r->numChannels < 1
+            || r->sampleRate < 8000.0)
+            return false;
+        const int len = (int) r->lengthInSamples;
+        juce::AudioBuffer<float> buf ((int) std::min<unsigned> (2u, r->numChannels), len);
+        r->read (&buf, 0, len, 0, true, true);
+        const float* l = buf.getReadPointer (0);
+        const float* rch = buf.getNumChannels() > 1 ? buf.getReadPointer (1) : l;
+
+        if (std::abs (r->sampleRate - targetRate) < 0.5)
+        {
+            out.left.assign (l, l + len);
+            out.right.assign (rch, rch + len);
+            return true;
+        }
+        const double ratio = r->sampleRate / targetRate;
+        const int outLen = (int) std::ceil ((double) len / ratio);
+
+        // Interpolator input: zero-padded (it reads ahead of outLen * ratio), and low-passed first when
+        // downsampling so nothing above the new Nyquist folds back.
+        const int padded = (int) std::ceil ((double) outLen * ratio) + 32;
+        std::vector<float> inL ((size_t) padded, 0.0f), inR ((size_t) padded, 0.0f);
+        std::copy (l, l + len, inL.begin());
+        std::copy (rch, rch + len, inR.begin());
+        if (ratio > 1.0)
+        {
+            const double fc = 0.45 * targetRate;               // Hz, relative to the source rate below
+            const float a = (float) (1.0 - std::exp (-2.0 * juce::MathConstants<double>::pi * fc / r->sampleRate));
+            for (auto* ch : { &inL, &inR })
+                for (int pass = 0; pass < 4; ++pass)          // 4 cascaded one-poles ~ 24 dB/oct
+                {
+                    float y = 0.0f;
+                    for (auto& x : *ch)
+                    {
+                        y += a * (x - y);
+                        x = y;
+                    }
+                }
+        }
+        out.left.assign ((size_t) outLen, 0.0f);
+        out.right.assign ((size_t) outLen, 0.0f);
+        juce::LagrangeInterpolator a, b;
+        a.process (ratio, inL.data(), out.left.data(), outLen);
+        b.process (ratio, inR.data(), out.right.data(), outLen);
+        return true;
+    };
+    return buildKit (j, loader, targetRate, error);
+}
+} // namespace drums

@@ -15,6 +15,16 @@ static const juce::Colour bgApp          = juce::Colour (0xFF14100D);  ///< Wind
 static const juce::Colour bgLane         = juce::Colour (0xFF1C1712);  ///< Track lane surface
 static const juce::Colour bgLaneElevated = juce::Colour (0xFF241D16);  ///< Active/selected lane
 
+// Drums page (M14)
+static const juce::Colour bgPanel        = juce::Colour (0xFF0F0C0A);  ///< Side panels (sidebar-dark)
+static const juce::Colour bgCard         = juce::Colour (0xFF1A1511);  ///< Groove card
+static const juce::Colour bgCardActive   = juce::Colour (0xFF211A13);  ///< Playing / hovered card
+static const juce::Colour lineStrong     = juce::Colour (0xFF3A2E22);  ///< Pill / card outlines
+static const juce::Colour lineInSong     = juce::Colour (0xFF7A5A2A);  ///< Card border when used by the song
+static const juce::Colour stepEmpty      = juce::Colour (0xFF221B15);  ///< Empty step cell
+static const juce::Colour stepHit        = juce::Colour (0xFFF3E6CC);  ///< Step cell at the playhead
+static const juce::Colour drumHat        = juce::Colour (0xFFC9BDA6);  ///< Hat row / soft text
+
 // Lines / separators
 static const juce::Colour lineHairline = juce::Colour (0xFF2A2119);  ///< Lane borders, dividers
 static const juce::Colour lineBorder   = juce::Colour (0xFF2A2119);  ///< Panel / window borders

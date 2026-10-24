@@ -31,6 +31,7 @@ public:
         int     masterTrack = 0;
         juce::var groups;                         ///< GroupsConfig JSON object (void = default)
         juce::var tempo;                          ///< {state: TempoState JSON object, masterBars} (void = none)
+        juce::var drums;                          ///< drums::DrumSettings JSON object (void = no drums; M14)
     };
 
     struct Host

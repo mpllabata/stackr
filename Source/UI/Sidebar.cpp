@@ -12,7 +12,7 @@ const std::array<Sidebar::Entry, (size_t) Page::Count>& Sidebar::entries()
         { "Tones",             "T", true  },
         { "Pedal Setup",       "M", true  },
         { "Audio",             "A", true  },
-        { "Drums (soon)",      "D", false },
+        { "Drums",             "D", true  },
     }};
     return e;
 }

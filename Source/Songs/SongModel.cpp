@@ -116,6 +116,7 @@ juce::String toJson (const Song& s)
     o->setProperty ("groups", optObject (s.groups));
     o->setProperty ("pedalLayout", optObject (s.pedal));
     o->setProperty ("tempo", optObject (s.tempo));
+    o->setProperty ("drums", optObject (s.drums));
     o->setProperty ("sessionPath", s.sessionPath.isEmpty() ? juce::var() : juce::var (s.sessionPath));
     return juce::JSON::toString (root, false);
 }
@@ -141,6 +142,7 @@ bool fromJson (const juce::String& text, Song& out)
         s.groups = optObject (o->getProperty ("sections"));
     s.pedal = optObject (o->getProperty ("pedalLayout"));
     s.tempo = optObject (o->getProperty ("tempo"));
+    s.drums = optObject (o->getProperty ("drums"));
     const auto path = o->getProperty ("sessionPath");
     s.sessionPath = path.isString() ? path.toString() : juce::String();
     out = std::move (s);

@@ -31,6 +31,7 @@ const char* actionIdToString (PedalActionId id)
         case PedalActionId::NextStep:        return "next_step";
         case PedalActionId::PrevStep:        return "prev_step";
         case PedalActionId::DrumsStartStop:  return "drums_start_stop";
+        case PedalActionId::DrumsFill:       return "drums_fill";
         case PedalActionId::TapTempo:        return "tap_tempo";
     }
     return "none";
@@ -44,7 +45,7 @@ PedalActionId actionIdFromString (const std::string& name)
         PedalActionId::StopAll, PedalActionId::ResumeAll, PedalActionId::SelectNextTrack,
         PedalActionId::SelectPrevTrack, PedalActionId::NextTone, PedalActionId::PrevTone,
         PedalActionId::FirstTone, PedalActionId::NextSong, PedalActionId::PrevSong, PedalActionId::SwitchGroup,
-        PedalActionId::NextStep, PedalActionId::PrevStep, PedalActionId::DrumsStartStop, PedalActionId::TapTempo };
+        PedalActionId::NextStep, PedalActionId::PrevStep, PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo };
 
     // Layouts saved before M12 (sections) keep working: the old names map to the group actions.
     if (name == "switch_section") return PedalActionId::SwitchGroup;
@@ -79,7 +80,8 @@ std::string actionLabel (const PedalActionRef& a)
         case PedalActionId::SwitchGroup:     return std::string ("Switch to group ") + (char) ('A' + std::clamp (a.track, 0, 3));
         case PedalActionId::NextStep:        return "Next step";
         case PedalActionId::PrevStep:        return "Previous step";
-        case PedalActionId::DrumsStartStop:  return "Drums start / stop (coming soon)";
+        case PedalActionId::DrumsStartStop:  return "Drums start / stop";
+        case PedalActionId::DrumsFill:       return "Drums fill (next bar)";
         case PedalActionId::TapTempo:        return "Tap tempo";
     }
     return "";
@@ -102,7 +104,7 @@ std::vector<PedalActionRef> actionCatalog (int numTracks)
     out.push_back ({ PedalActionId::PrevStep, 0 });
     for (auto id : { PedalActionId::NextTone, PedalActionId::PrevTone, PedalActionId::FirstTone,
                      PedalActionId::NextSong, PedalActionId::PrevSong,
-                     PedalActionId::DrumsStartStop, PedalActionId::TapTempo })
+                     PedalActionId::DrumsStartStop, PedalActionId::DrumsFill, PedalActionId::TapTempo })
         out.push_back ({ id, 0 });
     return out;
 }

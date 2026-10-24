@@ -4,7 +4,9 @@
 //   VirtualGigTests                  run every enabled scenario
 #include "GigRig.h"
 
+#include <algorithm>
 #include <cstring>
+#include <set>
 #include <string>
 
 using namespace gig;
@@ -1117,6 +1119,254 @@ bool groupsOverdubWhileQueued()
 }
 
 //==============================================================================
+
+//==============================================================================
+// Drums (M14)
+//==============================================================================
+drums::Event dEv (int tick, int note, int vel = 100)
+{
+    drums::Event e;
+    e.tick = tick; e.note = (uint8_t) note; e.velocity = (uint8_t) vel;
+    return e;
+}
+
+/** 2-bar 4/4 groove at 120 bpm with a 1-bar fill (toms): hits are told apart by their bar position. */
+drums::Groove gigGroove (int beatsPerBar = 4)
+{
+    drums::Groove g;
+    g.id = "gig-1"; g.name = "Gig groove"; g.bpm = 120; g.beatsPerBar = beatsPerBar;
+    g.beat.bars = { { dEv (0, 36), dEv (480, 38), dEv (1000, 42, 70), dEv (1440, 38) },
+                    { dEv (0, 36), dEv (700, 43), dEv (1440, 38) } };
+    g.hasFill = true;
+    g.fill.bars = { { dEv (0, 43), dEv (240, 43), dEv (1700, 43) } };
+    return g;
+}
+
+/** Set tempo 120 4/4 + a selected groove (the drum clock owns the grid), as the Drums page does. */
+void drumSetup (GigRig& r, int countInBars, drums::StartMode mode = drums::StartMode::AfterCountIn, int fillEvery = 0,
+                bool countInOnly = false)
+{
+    r.ctl->tempoState.mode = tempo::Mode::SetTempo;
+    r.ctl->tempoState.bpm = 100.0;
+    r.ctl->tempoState.beatsPerBar = 4;
+    r.ctl->tempoState.countInBars = countInBars;
+    r.ctl->tempoState.metronomeOn = false;
+    r.ctl->applyTempoState();
+    const auto g = gigGroove();
+    r.expectTrue (r.ctl->selectGroove (g), "groove selected");            // adopts the groove's 120 bpm
+    r.ctl->drumSettings.start = mode;
+    r.ctl->drumSettings.countInOnly = countInOnly;
+    r.ctl->drumSettings.fillEvery = fillEvery;
+    r.eng.getDrums().control().fillEvery.store (fillEvery);
+}
+
+/** Hit onsets from the positions of non-zero output samples (the test kit rings for ~60 ms; hits are > 100 samples apart). */
+std::vector<int64_t> onsetsOf (const std::vector<int64_t>& nz)
+{
+    std::vector<int64_t> out;
+    for (size_t i = 0; i < nz.size(); ++i)
+        if (i == 0 || nz[i] - nz[i - 1] > 100)
+            out.push_back (nz[i]);
+    return out;
+}
+
+/** Hit positions of the groove for drums whose bar index `firstBar` starts at `startAbs` (fill bars by index). */
+std::set<int64_t> drumHits (const drums::Groove& g, int64_t BAR, int64_t startAbs, int64_t endAbs, int firstBar,
+                            const std::set<int>& fillBars = {}, int fillEvery = 0)
+{
+    std::set<int64_t> out;
+    for (int64_t k = 0; startAbs + k * BAR < endAbs; ++k)
+    {
+        const int bar = firstBar + (int) k;
+        const bool fill = fillBars.count (bar) > 0 || (fillEvery > 0 && bar % fillEvery == fillEvery - 1);
+        const auto& evs = fill ? g.fill.bars[0] : g.beat.bars[(size_t) (bar % g.beat.numBars())];
+        for (const auto& e : evs)
+        {
+            const int64_t h = startAbs + k * BAR + drums::tickToSample (e.tick, BAR, g.barTicks());
+            if (h < endAbs) out.insert (h);
+        }
+    }
+    return out;
+}
+
+// A: drums are the count-in; the loop starts on their downbeat; the guitar loop never contains drums
+bool drumsCountInFirstLoop (int blockSize, const char* name)
+{
+    GigConfig c; c.blockSize = blockSize; c.discontinuity = false; c.drums = true;
+    GigRig r (name, c);
+    drumSetup (r, 1);
+    r.guitar.setPhrase (0);
+    r.run (777);
+
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    r.expectNear ((double) BAR, 96000.0, 1.0, "the groove's 120 bpm drives the grid");
+    const int64_t press = r.pos;
+    r.tap (0);
+    r.run (150);
+    r.expectState (0, LoopState::Armed, "the drums count in");
+    r.expectTrue (r.eng.getDrums().control().running.load(), "drums are playing the count-in");
+
+    r.runUntil (1000.0 * (double) (press + BAR) / SR + 400.0);
+    r.expectState (0, LoopState::Recording, "recording started after the drum count-in");
+    const int64_t rec = r.eng.getTrackState (0).recordPos.load();
+    r.expectNear ((double) rec, (double) (r.pos - (press + BAR)), 1.0, "first loop starts on the drums' downbeat sample", 0);
+
+    r.runUntil (1000.0 * (double) (press + 3 * BAR) / SR + 60.0);
+    r.tap (0);
+    r.run (500);
+    r.expectState (0, LoopState::Playing, "first loop closed");
+    r.expectNear ((double) r.masterLen(), (double) (2 * BAR), 1.0, "first loop snapped to 2 whole bars");
+
+    r.guitar.setPhrase (2);
+    r.run (2500);
+    r.tap (1);
+    r.run (2.0 * (double) BAR / kMs + 100.0);
+    r.tap (1);
+    r.run (2500);
+    r.expectTrue (r.drumPeak > 0.1f, "the drums were audible on the output");
+    r.expectTrue (r.eng.getDrums().control().running.load(), "drums keep playing with the loops");
+    r.expectSettled ("end of drums count-in");   // includes click-in-recording: no 1200/1800 Hz drum energy in any loop
+    return r.finish();
+}
+
+// B: bar-exact over loop wraps, fills count from the loop start, the recorded loop is empty (silent guitar)
+bool drumsLockedFills()
+{
+    GigConfig c; c.blockSize = 333; c.discontinuity = false; c.drums = true;
+    GigRig r ("drums_locked_fills", c);
+    drumSetup (r, 1, drums::StartMode::AfterCountIn, 4);
+    r.guitar.silence();
+    r.trackOutput = true;
+    r.run (777);
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    const int64_t press = r.pos;
+    r.tap (0);
+    const int64_t recStart = press + BAR;
+    r.runUntil (1000.0 * (double) (recStart + 2 * BAR) / SR + 60.0);
+    r.tap (0);
+    r.run (500);
+    r.expectNear ((double) r.masterLen(), (double) (2 * BAR), 1.0, "first loop is 2 bars");
+    r.run (8.0 * (double) BAR / kMs);
+    const int64_t end = r.pos;
+
+    // one pre-roll bar (the count-in), then bars counted from the LOOP's bar 0; every 4th bar is the fill
+    const auto g = gigGroove();
+    auto expected = drumHits (g, BAR, press, recStart, 0);
+    const auto loopPart = drumHits (g, BAR, recStart, end, 0, {}, 4);
+    expected.insert (loopPart.begin(), loopPart.end());
+    const auto onsets = onsetsOf (r.outNonZero);
+    int64_t bad = -1;
+    bool allExpected = true;
+    for (auto o : onsets)
+        if (expected.count (o) == 0) { allExpected = false; bad = o; break; }
+    if (! allExpected) std::printf ("  bad drum onset at loop+%lld\n", (long long) (bad - recStart));
+    r.expectTrue (allExpected, "every drum output sample is a groove hit");
+    bool allPresent = true;
+    for (auto h : expected)
+        if (h < end - 3000 && std::find (onsets.begin(), onsets.end(), h) == onsets.end()) allPresent = false;
+    r.expectTrue (allPresent, "every groove hit sounded exactly on its sample");
+    const int64_t fillHit = recStart + 3 * BAR + drums::tickToSample (240, BAR, g.barTicks());
+    r.expectTrue (std::find (onsets.begin(), onsets.end(), fillHit) != onsets.end(), "fill lands in loop bar 4 (index 3)");
+
+    // drums are not in the recorded buffer: the guitar was silent, so the loop must be exactly silent
+    const auto& buf = r.eng.getLoopEngine (0).getLoopBuffer();
+    float maxAbs = 0.0f;
+    for (int64_t i = 0; i < 2 * BAR; ++i) maxAbs = std::max (maxAbs, std::fabs (buf.getSample (0, (int) i)));
+    r.expectTrue (maxAbs < 0.002f, "recorded loop contains no drums (only the -80 dB dither)");
+    r.expectSettled ("end of locked fills");
+    return r.finish();
+}
+
+// C: tempo lock with drums, 3/4 groove refused against 4/4 loops, tempo follows again after clear
+bool drumsTempoLock()
+{
+    GigConfig c; c.blockSize = 256; c.discontinuity = false; c.drums = true;
+    GigRig r ("drums_tempo_lock", c);
+    drumSetup (r, 1);
+    r.guitar.setPhrase (0);
+    r.run (500);
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    r.tap (0);
+    r.runUntil (1000.0 * (double) (r.pos + BAR) / SR + 400.0);
+    r.run (2.0 * (double) BAR / kMs);
+    r.tap (0);
+    r.run (600);
+    r.expectState (0, LoopState::Playing, "loop playing");
+    r.expectTrue (r.ctl->tempoLocked(), "tempo locked while loops exist");
+
+    r.ctl->setBpm (90.0);                                   // refused (M8 lock)
+    r.run (100);
+    r.expectNear ((double) r.ctl->publishedShape.barSamples(), (double) BAR, 0.5, "BPM change refused while loops exist");
+    r.expectNear ((double) r.eng.getDrums().control().barSamples.load(), (double) BAR, 0.5, "drums keep the loops' bar");
+    auto waltz = gigGroove (3);
+    r.expectTrue (! r.ctl->selectGroove (waltz), "a 3/4 groove is refused against 4/4 loops");
+    r.expectTrue (r.eng.getDrums().control().running.load(), "drums keep playing");
+
+    r.ctl->clearAllTracks();
+    r.run (300);
+    r.ctl->setBpm (90.0);                                   // unlocked: the drum clock follows
+    r.run (300);
+    const int64_t bar90 = 128000;
+    r.expectNear ((double) r.ctl->publishedShape.barSamples(), (double) bar90, 0.5, "BPM change applies once the loops are cleared");
+    r.expectNear ((double) r.eng.getDrums().control().barSamples.load(), (double) bar90, 0.5, "drums follow the new tempo");
+    r.expectTrue (r.eng.getDrums().control().running.load(), "drums still running after the tempo change");
+    r.expectTrue (r.ctl->selectGroove (waltz), "3/4 groove accepted once no loops exist");
+    r.run (200);
+    r.expectNear ((double) r.ctl->publishedShape.beatsPerBar, 3.0, 0.1, "signature follows the groove");
+    return r.finish();
+}
+
+// D: drums started while loops play land on a master bar line; a fill replaces the NEXT bar
+bool drumsJoinAndFill()
+{
+    GigConfig c; c.blockSize = 97; c.discontinuity = false; c.drums = true;
+    GigRig r ("drums_join_and_fill", c);
+    drumSetup (r, 1, drums::StartMode::OnPedal);
+    r.guitar.silence();
+    r.trackOutput = true;
+    r.run (700);
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    const int64_t press = r.pos;
+    r.tap (0);                                               // On pedal: the normal count-in flow (clicks), no drums
+    r.expectTrue (! r.eng.getDrums().control().running.load(), "On pedal: the drums do not start with the recording");
+    const int64_t recStart = press + BAR;
+    r.runUntil (1000.0 * (double) (recStart + 2 * BAR) / SR + 60.0);
+    r.tap (0);
+    r.run (700);
+    r.expectNear ((double) r.masterLen(), (double) (2 * BAR), 1.0, "2 bar loop");
+    r.expectTrue (! r.eng.getDrums().control().running.load(), "still no drums");
+
+    r.run (0.37 * (double) BAR / kMs);                      // mid-bar
+    r.eng.getDrums().control().requestStart (drums::StartKind::AtBoundary);   // pedal / START DRUMS
+    r.run (0.9 * (double) BAR / kMs);
+    r.expectTrue (r.eng.getDrums().control().running.load(), "drums started");
+    r.expectTrue (! r.outNonZero.empty(), "drums audible");
+    const int64_t first = r.outNonZero.front();
+    if ((first - recStart) % BAR != 0) std::printf ("  first drum hit is +%lld off the bar line\n", (long long) ((first - recStart) % BAR));
+    r.expectTrue ((first - recStart) % BAR == 0, "the first drum hit is on a bar line of the master clock");
+
+    // fill requested mid-bar: the NEXT bar is the fill
+    const int64_t barIdx = (r.pos - recStart) / BAR;
+    r.run (0.4 * (double) BAR / kMs);
+    const int64_t nextBarStart = recStart + ((r.pos - recStart) / BAR + 1) * BAR;
+    r.eng.getDrums().control().requestFill();
+    r.run (3.0 * (double) BAR / kMs);
+    const int64_t end = r.pos;
+    const int fillBar = (int) ((nextBarStart - recStart) / BAR);
+    const auto g = gigGroove();
+    const auto expected = drumHits (g, BAR, first, end, (int) ((first - recStart) / BAR), { fillBar });
+    const auto onsets = onsetsOf (r.outNonZero);
+    bool allExpected = true;
+    for (auto o : onsets)
+        if (expected.count (o) == 0) { allExpected = false; std::printf ("  unexpected onset at first+%lld\n", (long long) (o - first)); break; }
+    r.expectTrue (allExpected, "output hits = groove from the first bar line, the requested bar replaced by the fill");
+    r.expectTrue (std::find (onsets.begin(), onsets.end(), nextBarStart + drums::tickToSample (240, BAR, g.barTicks())) != onsets.end(),
+                  "the fill's tom hit is there");
+    (void) barIdx;
+    r.expectSettled ("end of join and fill");
+    return r.finish();
+}
+
 struct Scenario { const char* name; bool (*fn)(); const char* disabledBecause; };
 
 #define S(name, expr) { name, [] { return (expr); }, nullptr }
@@ -1129,6 +1379,11 @@ const Scenario kScenarios[] = {
     S ("rc_sync_with_latency_compensation",   rcSync (128, 10.0, "rc_sync_with_latency_compensation")),
     S ("count_in_first_loop",                 countIn (512, "count_in_first_loop")),
     S ("count_in_first_loop_odd_block",       countIn (97, "count_in_first_loop_odd_block")),
+    S ("drums_count_in_first_loop",           drumsCountInFirstLoop (256, "drums_count_in_first_loop")),
+    S ("drums_count_in_first_loop_odd_block", drumsCountInFirstLoop (97, "drums_count_in_first_loop_odd_block")),
+    S ("drums_locked_fills",                  drumsLockedFills()),
+    S ("drums_tempo_lock",                    drumsTempoLock()),
+    S ("drums_join_and_fill",                 drumsJoinAndFill()),
     S ("groups_exclusive_switching",        groupsExclusive (128)),
     S ("groups_rapid_toggle",               groupsRapidToggle()),
     S ("groups_exclusive_loop_end_cut",       groupsExclusiveMatrix ("groups_exclusive_loop_end_cut", groups::Outgoing::Cut, groups::Timing::LoopEnd, 256)),

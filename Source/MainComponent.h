@@ -25,6 +25,9 @@
 #include "UI/TonesPage.h"
 #include "UI/PedalSetupPage.h"
 #include "UI/AudioPage.h"
+#include "UI/DrumsPage.h"
+#include "UI/DrumIndicator.h"
+#include "Drums/DrumController.h"
 #include "Songs/SongController.h"
 #include "UI/MiggyLookAndFeel.h"
 #include "UI/Theme.h"
@@ -53,6 +56,7 @@ class MainComponent final : public juce::Component,
                             public juce::KeyListener,
                             public MidiPedalController::Listener,
                             private SongHost,
+                            private drums::DrumHost,
                             public juce::MenuBarModel
 {
 public:
@@ -132,7 +136,7 @@ private:
     void showNotice (const juce::String& text, double durationMs = 2500.0);
 
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
-    bool tempoLocked();
+    bool tempoLocked() override;
     void applyTempoState (bool persist);
     void publishTempoShape (bool forceRestartClick = false);
     void onMasterChanged();
@@ -142,6 +146,19 @@ private:
     void changeBars (int factorUp, int factorDown);
     void updateTempoStrip();
     int  defaultCurrentSection() const;
+
+    //==========================================================================
+    // Drums (M14; docs/superpowers/specs/2026-10-24-drums-design.md)
+    void setupDrums();
+    void onDrumsEdited (const drums::DrumSettings& s);
+    void updateDrumIndicator();
+    bool drumsOwnTempo() const { return drumController != nullptr && drumController->hasGroove(); }
+
+    // drums::DrumHost
+    int gridBeatsPerBar() override { return tempoState.beatsPerBar; }
+    int64_t gridBarSamples() override { return publishedShape.barSamples(); }
+    double sampleRate() override { return audioEngine.getAudioState().currentSampleRate.load (std::memory_order_relaxed); }
+    void setDrumTempo (double bpm, int beatsPerBar) override;
 
     //==========================================================================
     // Sessions (M6; docs/superpowers/specs/2026-10-24-sessions-design.md)
@@ -182,6 +199,7 @@ private:
     void applyGroups (const juce::var& groups) override;
     void applyPedal (const juce::var& pedal) override;
     void applyTempo (const juce::var& tempo) override;   ///< no-op until the tempo module is wired
+    void applyDrums (const juce::var& drums) override;   ///< M14: void = no drums
     void confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer) override;
     void notice (const juce::String& text) override { showNotice (text, 4000.0); }
 
@@ -325,6 +343,10 @@ private:
     std::unique_ptr<TonesPage> tonesPage;
     std::unique_ptr<PedalSetupPage> pedalSetupPage;
     std::unique_ptr<AudioPage> audioPage;
+    std::unique_ptr<drums::DrumController> drumController;
+    std::unique_ptr<DrumsPage> drumsPage;
+    DrumIndicator drumIndicator;
+    bool songSuppliedTempo = false;   ///< the last applied song carried a tempo (its BPM wins over the groove's)
 
     // Session save/load (M6)
     std::unique_ptr<SessionController> sessionController;

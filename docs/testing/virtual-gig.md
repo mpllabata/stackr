@@ -56,6 +56,10 @@ fails if a checker does **not** fire — green means the checkers can see.
 | `pedal_gestures` | double-tap on empty/playing/armed tracks, resume, cancel queued start |
 | `rc_sync_early_late_1x_2x_3x`, `rc_sync_with_latency_compensation` | later loops with early / inside-grace / past-grace presses, 1x/2x/3x, early/late stops, marker-note downbeat alignment (0 and 10 ms round trip) |
 | `count_in_first_loop` (+ `_odd_block`) | Set-tempo count-in, record starts on the exact downbeat sample, snap to bars, click audible but never recorded |
+| `drums_count_in_first_loop` (+ `_odd_block`) | drums replace the click count-in, loop starts on their downbeat sample, snap to 2 bars, later loop, drums audible, tonal test kit (1200/1800 Hz) never found in a loop by the click-in-recording checker |
+| `drums_locked_fills` | silent guitar: every output sample is a groove hit at its exact position across loop wraps, fill every 4 bars counted from the loop's bar 0, recorded loop exactly silent |
+| `drums_tempo_lock` | BPM change refused while loops exist, drums keep the loops' bar, 3/4 groove refused against 4/4 loops, tempo + signature follow after clear-all |
+| `drums_join_and_fill` | On-pedal start with loops playing lands on a master bar line, a fill requested mid-bar replaces the next bar |
 | `groups_exclusive_switching`, `groups_rapid_toggle` | exclusive switching on the boundary with fades, queue-and-record, re-queue mid-fade, switches faster than the fade |
 | `groups_exclusive_{loop_end,next_bar,immediate}_{cut,fade,finish}` | the timing x outgoing-transition matrix (tempo grid for Next bar): 6 back-and-forth changes each, a cancelling second press, all checkers on |
 | `groups_let_finish_unequal` | 1x + 3x tracks in the outgoing group with Let it finish: change at the longest loop's end, the others end on their own wraps |
