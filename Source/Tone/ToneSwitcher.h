@@ -35,6 +35,10 @@ public:
 
     bool quantizeToLoop = false;
     double leadMs = 12.0;
+    /** A switch that has not completed after this long is abandoned (its late completion is ignored), so a
+        lost callback can never leave pedal tone switching dead. Reloads can take seconds: keep it generous. */
+    double watchdogMs = 20000.0;
+    std::function<double()> clockMs = [] { return juce::Time::getMillisecondCounterHiRes(); };
 
     /** Pedal / UI entry points: move the requested position, then arm an apply. */
     bool next()  { return moved (list.next()); }
@@ -43,6 +47,8 @@ public:
     bool goTo (int i) { return moved (list.goTo (i)); }
     /** Re-applies the current tone even if already applied (e.g. after Update/rename). */
     void requestReapply() { appliedId = {}; pending = true; tick(); }
+    /** The list's current tone changed behind the switcher's back (menu edit): make the sound follow. */
+    void requestCurrent() { pending = true; tick(); }
 
     void tick();
 
@@ -68,6 +74,9 @@ private:
     std::function<const Tone* (const juce::String&)> findTone;
 
     bool busy = false, pending = false;
+    unsigned epoch = 0;
+    double busySinceMs = 0.0;
+    double lastBoundaryMs = -1.0; // previous poll while armed; a rise means the boundary just wrapped
     juce::String appliedId;
     double lastSilentMs = 0.0;
 };

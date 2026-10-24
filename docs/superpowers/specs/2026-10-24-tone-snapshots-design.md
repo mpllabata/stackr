@@ -34,6 +34,18 @@ Silent time = 10 ms down + state load + 10 ms up; measured per switch (`SwitchRe
 measured ~53 ms. The real number is dominated by Guitar Rig's `setStateInformation` and must be measured
 on hardware (TESTING.md M5).
 
+## Hardening (review fixes)
+- Slow path pre-checks every plugin (`doesPluginStillExist`, blacklist) BEFORE tearing anything down; an unavailable
+  tone fails synchronously and the old chain keeps playing. A part-way load failure rolls back to the previous chain
+  (`SwitchResult::restored`); partial = failure. `onBeforeTeardown` lets the UI close the plugin editor before any
+  node is destroyed. A superseded/abandoned load always calls `done` (`superseded`); the switcher also has a 20 s watchdog.
+- In-place path: `graphIdle`/`graphBusy` handshake with release/acquire on `targetGain`; if idle cannot be confirmed
+  (stalled audio thread, timeout) state is NOT touched and the switch fails with the gain restored. Idle grace scales
+  with the block size. `reset()` is called on each plugin after its state is set (tail flush); this relies on the plugin
+  honouring reset (hardware check). The tone's bypass flag is applied before the unmute.
+- Quantize also fires when the boundary just wrapped (poll stall). Menu delete/toggle of the current tone re-applies the
+  new current one; save/update are refused while a switch is in flight; duplicate tone ids get fresh ids on load.
+
 ## Quantize to loop boundary (implemented, default off)
 Menu option "Switch on the loop boundary". `AudioEngine` publishes `masterSamplesToBoundary` each block
 (-1 when no running master loop). The switcher fires when the boundary is within `max(12 ms, last

@@ -158,6 +158,9 @@ public:
         bool inPlace = false;   ///< true = same plugins, state swapped under a mute (fast path)
         int loaded = 0, skipped = 0;
         double silentMs = 0.0;  ///< wall time from mute start to unmute complete (+ the unmute ramp)
+        bool superseded = false;///< a newer load/switch replaced this one (or the chain went away); nothing to trust
+        bool restored = false;  ///< the load failed part-way and the previous chain was reloaded
+        juce::String error;
     };
 
     /** True when `preset` has exactly the plugins now loaded (same order), so only state needs swapping. */
@@ -170,7 +173,12 @@ public:
         back to loadPresetAsync (re-instantiates; slow). `done` always runs on the message thread
         (synchronously on the fast path).
     */
-    void switchToPreset (const Preset& preset, std::function<void (const SwitchResult&)> done = {});
+    void switchToPreset (const Preset& preset, std::function<void (const SwitchResult&)> done = {},
+                         std::function<void()> beforeUnmute = {});
+
+    /** Called (message thread) right before any plugin node is removed/destroyed, so the owner can close
+        plugin editors that would otherwise outlive their processor. */
+    std::function<void()> onBeforeTeardown;
 
     /** Silent time of the most recent switchToPreset(), ms (0 before any). */
     double getLastSwitchSilentMs() const noexcept { return lastSwitchSilentMs.load (std::memory_order_relaxed); }
@@ -215,6 +223,9 @@ private:
     bool rampAndWait (float target, int timeoutMs);
     /** After a mute landed: waits (bounded) until the audio thread reports it is no longer running the graph. */
     bool waitForGraphIdle (int timeoutMs);
+    int  idleGraceMs() const noexcept;
+    struct LoadCallbacks;
+    void loadPresetAsyncImpl (const Preset& preset, LoadCallbacks callbacks);
     void processChunk (const float* inputMono, float* outL, float* outR, int n) noexcept;
     NodeID adoptInstance (std::unique_ptr<juce::AudioPluginInstance> instance, const PluginSlotState& slot);
     struct AsyncLoad;
@@ -243,6 +254,7 @@ private:
     // Audio thread: true while it is skipping the graph (muted at gain 0 and target 0). Lets the message
     // thread change plugin state without racing the plugin's processBlock.
     std::atomic<bool> graphIdle { false };
+    std::atomic<bool> graphBusy { false }; // audio thread is inside graph.processBlock right now
     std::atomic<double> lastSwitchSilentMs { 0.0 };
     float currentGain = 1.0f;
     float rampStepPerSample = 0.01f; // set in prepare()

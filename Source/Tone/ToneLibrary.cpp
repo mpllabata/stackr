@@ -76,17 +76,35 @@ bool ToneLibrary::remove (const juce::String& id)
     return fileForId (id).deleteFile();
 }
 
-std::vector<Tone> ToneLibrary::loadAll (juce::StringArray* problems) const
+std::vector<Tone> ToneLibrary::loadAll (juce::StringArray* problems)
 {
     std::vector<Tone> tones;
 
-    for (const auto& f : dir.findChildFiles (juce::File::findFiles, false, juce::String ("*") + extension))
+    auto files = dir.findChildFiles (juce::File::findFiles, false, juce::String ("*") + extension);
+    // Id-named files (the ones we wrote) win a duplicate-id tie over copies with arbitrary names.
+    std::stable_sort (files.begin(), files.end(), [] (const juce::File& a, const juce::File& b)
+    {
+        return (a.getFileNameWithoutExtension().length() == 36) > (b.getFileNameWithoutExtension().length() == 36);
+    });
+
+    for (const auto& f : files)
     {
         Tone t;
         std::unique_ptr<juce::XmlElement> xml (juce::XmlDocument::parse (f));
 
         if (xml != nullptr && fromXml (*xml, t))
+        {
+            // A copied file carries the same id: give it a fresh one (and its own file) so the list can
+            // refer to each tone unambiguously. The copy's old file is removed after the new one is written.
+            const bool duplicate = std::any_of (tones.begin(), tones.end(), [&t] (const Tone& o) { return o.id == t.id; });
+            if (duplicate)
+            {
+                t.id = juce::Uuid().toDashedString();
+                if (save (t))
+                    f.deleteFile();
+            }
             tones.push_back (std::move (t));
+        }
         else if (problems != nullptr)
             problems->add (f.getFileName());
     }

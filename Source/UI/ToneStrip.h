@@ -63,6 +63,8 @@ private:
     void saveTone (const juce::String& name);
     void showTonesMenu();
     void refreshToneText();
+    void applyToneBypass (const Tone& tone);
+    bool switchInFlight() const;
     void saveToneSettings();
     void restoreToneSettings();
     const Tone* findTone (const juce::String& id) const;

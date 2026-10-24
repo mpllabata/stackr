@@ -63,7 +63,7 @@ private:
 class ToneStrip::ChainBackend final : public ToneSwitchBackend
 {
 public:
-    explicit ChainBackend (AudioEngine& e) : engine (e) {}
+    ChainBackend (AudioEngine& e, juce::WeakReference<ToneStrip> o) : engine (e), owner (o) {}
     ~ChainBackend() override { *alive = false; }
 
     void applyTone (const Tone& tone, std::function<void (bool, double)> done) override
@@ -73,6 +73,12 @@ public:
             {
                 if (*flag)   // the strip (and switcher) may have been destroyed mid-load
                     onDone (r.ok, r.silentMs);
+            },
+            // Runs while the chain is still muted, so the bypass flag changes without an audible step.
+            [weak = owner, tone]
+            {
+                if (auto* strip = weak.get())
+                    strip->applyToneBypass (tone);
             });
     }
 
@@ -85,24 +91,27 @@ public:
 
 private:
     AudioEngine& engine;
+    juce::WeakReference<ToneStrip> owner;
     std::shared_ptr<bool> alive = std::make_shared<bool> (true);
 };
 
 //==============================================================================
 ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
 {
-    backend = std::make_unique<ChainBackend> (audioEngine);
+    backend = std::make_unique<ChainBackend> (audioEngine, this);
+    audioEngine.getInputPluginChain().onBeforeTeardown = [this] { closeEditor(); }; // editor must not outlive its plugin
     switcher = std::make_unique<ToneSwitcher> (*backend, toneList,
                                                [this] (const juce::String& id) { return findTone (id); });
     switcher->onApplied = [this] (const Tone& tone, bool ok, double silentMs)
     {
         if (ok)
         {
-            bypassed = tone.bypassed;
-            audioEngine.setToneChainEnabled (hasPlugin() && ! bypassed);
             saveToSettings();
             juce::Logger::writeToLog ("Tone '" + tone.name + "' applied, silent " + juce::String (silentMs, 1) + " ms");
         }
+
+        if (! ok && ! switcher->hasPending() && switcher->getAppliedId().isNotEmpty())
+            toneList.goToId (switcher->getAppliedId()); // the old sound is still playing: say so
 
         showMessage (ok ? juce::String() : "Tone '" + tone.name + "' could not be applied", ! ok);
         messageLabel.setTooltip (ok ? "Last tone switch was silent for " + juce::String (silentMs, 0) + " ms" : juce::String());
@@ -154,6 +163,7 @@ void ToneStrip::shutdown()
 {
     masterReference.clear(); // pending async callbacks become no-ops
     stopTimer();
+    audioEngine.getInputPluginChain().onBeforeTeardown = nullptr;
     backend.reset(); // late switch completions must not reach the switcher
     saveToneSettings();
     if (hasPlugin())
@@ -222,6 +232,17 @@ const Tone* ToneStrip::findTone (const juce::String& id) const
     return nullptr;
 }
 
+void ToneStrip::applyToneBypass (const Tone& tone)
+{
+    bypassed = tone.bypassed;
+    audioEngine.setToneChainEnabled (hasPlugin() && ! bypassed);
+}
+
+bool ToneStrip::switchInFlight() const
+{
+    return switcher != nullptr && (switcher->isBusy() || switcher->hasPending());
+}
+
 void ToneStrip::refreshToneText()
 {
     if (toneList.size() == 0)
@@ -279,6 +300,12 @@ void ToneStrip::promptSaveTone()
     if (! hasPlugin())
         return;
 
+    if (switchInFlight())
+    {
+        showMessage ("Wait for the tone switch to finish before saving", true);
+        return;
+    }
+
     auto* window = new juce::AlertWindow ("Save tone", "Name this tone (captures the current sound of the plugin chain):",
                                           juce::MessageBoxIconType::NoIcon);
     window->addTextEditor ("name", "Tone " + juce::String ((int) tones.size() + 1));
@@ -299,6 +326,12 @@ void ToneStrip::saveTone (const juce::String& name)
 {
     if (! hasPlugin())
         return;
+
+    if (switchInFlight()) // the live sound is mid-change: a snapshot now would capture garbage
+    {
+        showMessage ("A tone switch is in progress - try Save again in a moment", true);
+        return;
+    }
 
     Tone tone;
     tone.name = name;
@@ -347,6 +380,14 @@ void ToneStrip::showTonesMenu()
         if (self == nullptr || r == 0)
             return;
 
+        const auto idBefore = self->toneList.getCurrentId();
+
+        if ((r == 2) && self->switchInFlight())
+        {
+            self->showMessage ("Wait for the tone switch to finish before updating", true);
+            return;
+        }
+
         if (r >= 100)
         {
             if (static_cast<size_t> (r - 100) < self->tones.size())
@@ -370,12 +411,18 @@ void ToneStrip::showTonesMenu()
                 {
                     t.preset = self->audioEngine.getInputPluginChain().savePreset (t.name);
                     t.bypassed = self->bypassed;
-                    self->toneLibrary.save (t);
-                    self->switcher->setApplied (t.id);
+                    if (self->toneLibrary.save (t))
+                        self->switcher->setApplied (t.id);
+                    else
+                        self->showMessage ("Could not write the tone file for \"" + t.name + "\"", true);
                 }
                 else
                 {
-                    self->toneLibrary.remove (id);
+                    if (! self->toneLibrary.remove (id))
+                    {
+                        self->showMessage ("Could not delete the tone file for \"" + t.name + "\"", true);
+                        break;
+                    }
                     self->toneList.remove (id);
                     self->tones.erase (std::remove_if (self->tones.begin(), self->tones.end(),
                                                        [&id] (const Tone& x) { return x.id == id; }),
@@ -388,6 +435,13 @@ void ToneStrip::showTonesMenu()
             self->switcher->quantizeToLoop = ! self->switcher->quantizeToLoop;
         else if (r == 5)
             self->toneList.wrap = ! self->toneList.wrap;
+
+        // The list's current tone changed without a pedal press (toggle/delete): make the sound follow so
+        // the label never shows a tone that isn't playing.
+        if (self->toneList.getCurrentId() != idBefore && self->toneList.size() > 0)
+            self->switcher->requestCurrent();
+        else if (self->toneList.size() == 0)
+            self->switcher->setApplied ({});
 
         self->afterToneRequest();
     });

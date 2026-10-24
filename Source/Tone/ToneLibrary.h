@@ -22,7 +22,7 @@ public:
     const juce::File& getFolder() const noexcept { return dir; }
 
     /** Loads every tone file, oldest first. Unreadable files are skipped; their names go to `problems`. */
-    std::vector<Tone> loadAll (juce::StringArray* problems = nullptr) const;
+    std::vector<Tone> loadAll (juce::StringArray* problems = nullptr);
 
     /** Writes (or overwrites, keyed by tone.id) the tone's file. Assigns id/createdMs when empty. */
     bool save (Tone& tone);
