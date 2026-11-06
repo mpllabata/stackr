@@ -521,6 +521,55 @@ int main()
         assert (engine.getLoopLengthSamples() == 200);
     }
 
+    // ---- Later loops are any whole number of master loops (no 8x cap); silence at the end is kept. ----
+    {
+        const int64_t m = 1000;
+        for (int n = 1; n <= 64; ++n)
+        {
+            assert (LoopEngine::quantizedMultiplier (n * m, m, 100000) == n);              // exact
+            assert (LoopEngine::quantizedMultiplier (n * m - 300, m, 100000) == n);        // 30 % early -> rounds up
+            assert (LoopEngine::quantizedMultiplier (n * m + 200, m, 100000) == n);        // 20 % late -> snaps down
+            assert (LoopEngine::quantizedMultiplier (n * m + 250, m, 100000) == n + 1);    // 25 % late -> up
+        }
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        for (int n : { 17, 64 })
+        {
+            engine.startRecording();
+            std::vector<float> tone (100, 0.5f), silence (100, 0.0f);
+            StereoOutput out (100);
+            for (int i = 0; i < n * 10 - 10; ++i)       // (n-1) bars of tone, then 1 bar of silence; 10 x 100 = 1000 per bar
+                engine.processBlock (tone.data(), out.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+            for (int i = 0; i < 10; ++i)
+                engine.processBlock (silence.data(), out.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+            engine.stopRecordingQuantized (m);
+            assert (engine.getLoopLengthSamples() == n * m);
+            assert (state.loopLength.load() == n * m);
+            assert (nearlyEqual (engine.getLoopBuffer().getSample (0, (int) ((n - 1) * m - 1)), 0.5f));
+            for (int i = (int) ((n - 1) * m); i < n * m; ++i)
+                assert (engine.getLoopBuffer().getSample (0, i) == 0.0f);                  // silent last bar kept
+            engine.stop();
+            engine.clear();
+        }
+    }
+
+    // ---- Max loop length still limits a later loop, as a whole number of master loops. ----
+    {
+        const int64_t m = 5000000;                       // 14.4M-sample buffer holds 2 of these
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+        std::vector<float> in (512, 0.25f);
+        StereoOutput out (512);
+        for (int64_t done = 0; done < 12600000; done += 512)   // 2.52 x master
+            engine.processBlock (in.data(), out.ptrs, 2, 512, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingQuantized (m);
+        assert (engine.getLoopLengthSamples() == 2 * m);       // 3x would not fit
+        assert (engine.getLoopLengthSamples() <= engine.getLoopBuffer().getNumSamples());
+    }
+
     // ================= RC sync (queued record start on master boundaries) =================
     {
         // Distinct per-sample input: value depends on the absolute sample index.

@@ -101,7 +101,7 @@ int main()
     //---- Degradation: clamps / bad entries / hostile file names
     {
         auto r = fromJson (R"({"format":"stackr-session","version":1,"sampleRate":48000,
-            "tracks":[{"index":0,"length":-5,"volume":9,"multiplier":99,"audio":"../evil.wav"},
+            "tracks":[{"index":0,"length":-5,"volume":9,"multiplier":9999999,"audio":"../evil.wav"},
                       {"index":0,"length":10},{"index":7,"length":10},"junk",
                       {"index":2,"length":100,"volume":-3,"audio":"track3.wav","phaseOrigin":250}]})");
         assert (r.ok);

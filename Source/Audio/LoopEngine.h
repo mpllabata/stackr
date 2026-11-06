@@ -4,6 +4,7 @@
 #include "RcSync.h"
 #include "Declick.h"
 #include <atomic>
+#include <limits>
 #include <vector>
 
 //==============================================================================
@@ -69,7 +70,7 @@ public:
     /** Queue a recording start for the next master-loop boundary (EMPTY -> ARMED -> RECORDING).
         The audio thread flips to Recording at the exact boundary sample (see RcSync.h).
         Use only when a master loop exists; otherwise call startRecording(). */
-    void armRecordingAtBoundary();
+    void armRecordingAtBoundary (int64_t masterLength = 0);   // masterLength: the auto-close at the buffer limit lands on a whole multiple
     /** Count-in variant (M8, first loop in Set-tempo mode): EMPTY -> ARMED, but the track WAITS (holdArm)
         until AudioEngine starts the count-in and supplies the exact start sample via
         MasterTimeline::forcedStartIn. Call TempoControl::requestCountIn right after. */
@@ -83,7 +84,7 @@ public:
     /** ARMED -> EMPTY. Returns false if the audio thread already started recording. */
     bool cancelArm();
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
-    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = 8); // RECORDING -> PLAYING, snap to a multiple of masterLength
+    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = std::numeric_limits<int>::max()); // RECORDING -> PLAYING, snap to a multiple of masterLength
 
     /** Multiple of masterLength a recording of recordedSamples snaps to. A stop
         pressed a little late (overshoot < SNAP_DOWN_FRACTION of masterLength past

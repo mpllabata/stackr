@@ -304,8 +304,9 @@ private:
     /** Track that defined the master loop (for the engine clock and session save). */
     int masterTrackIndex = 0;
 
-    /** Per-track length multiplier (1, 2, or 4). */
+    /** Per-track length multiplier: 1/2/4 before recording (pre-record reference); the recorded loop's real N afterwards. */
     int trackMultiplier[NUM_TRACKS] = { 1, 1, 1, 1 };
+    bool multiplierFromLoop[NUM_TRACKS] = {};   ///< trackMultiplier mirrors the recorded loop (any N), reset when the track clears
 
     /** Per-track thumbnail feed position (tracks last sample position fed to
         the waveform thumbnail during recording). */

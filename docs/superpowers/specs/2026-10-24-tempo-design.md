@@ -40,7 +40,7 @@ First loop:
   stream and the click, which keeps running on the same lattice, stays phase-locked.
 - **Start**: count-in 0 = starts on the press (beat 1 = the press; no waiting for a bar - conservative, a
   free-running click would otherwise make the first loop wait up to a bar). Count-in 1/2 = see below.
-- Later loops: unchanged M2 behaviour (armed, start on the master boundary, 1-8x master).
+- Later loops: unchanged M2 behaviour (armed, start on the master boundary, any whole N x master up to the max loop length).
 
 ## Count-in (Set tempo, first loop only)
 

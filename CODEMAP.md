@@ -188,8 +188,12 @@ gates quit via `requestQuit()` (called from `Main.cpp::systemRequestedQuit`). Te
 
 **LoopEngine state machine:** `Empty → (Armed →) Recording → Playing ⇄ Overdubbing`, `Playing/Overdubbing → Stopped → (resume) Playing`, `any → Empty (clear)`.
 Quantized multi-track recording: first track defines `masterLoopLength`; later tracks snap to
-a multiple (1×–8×) via `stopRecordingQuantized` → `quantizedMultiplier`: a stop less than 25%
-of the master past a multiple snaps down (late press), otherwise rounds up.
+a whole number N ≥ 1 of master loops (no fixed cap; only what fits the 5-minute buffer, and a take that
+auto-closes at the buffer limit is rounded down to a master multiple too) via `stopRecordingQuantized` →
+`quantizedMultiplier`: a stop less than 25% of the master past a multiple snaps down (late press), otherwise
+rounds up; silence at the end of the take is kept. Playback then continues on the master timeline
+(`alignAfterRecord`). Bug F1 (fixed): the cap was 8, so a 17-bar take was truncated to 8 bars with the playhead
+mid-loop. The track's multiplier label mirrors the recorded length ("17×"); `session::MAX_MULTIPLIER` is only a sanity bound.
 
 **Tempo (M8):** `MainComponent` owns the message-thread `TempoState` (settings key `tempoState`), `masterBars`,
 `TapTempo` and the `TempoStrip` (`Source/UI/TempoStrip.h`, hand-drawn chips + BPM field), and publishes the

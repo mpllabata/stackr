@@ -110,7 +110,7 @@ public:
         {
             if (masterLoopLength > 0)
             {
-                le.armRecordingAtBoundary();
+                le.armRecordingAtBoundary (masterLoopLength);
             }
             else
             {
@@ -174,7 +174,7 @@ public:
             }
             else
             {
-                le.stopRecordingQuantized (masterLoopLength, 8);
+                le.stopRecordingQuantized (masterLoopLength);
             }
         }
         else if (state == LoopState::Playing)

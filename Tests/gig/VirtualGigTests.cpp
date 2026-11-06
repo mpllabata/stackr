@@ -278,6 +278,56 @@ bool rcSync (int blockSize, double latencyMs, const char* name)
     return r.finish();
 }
 
+// 3b: the user's first hardware report: a 1-bar master, then a 16-bar take plus one silent bar -----------------
+// Track 2 must close as exactly 17 x master (no 8x cap), keep its silent tail, and keep playing in phase.
+bool longLoopOverShortMaster (double stopRelMs, const char* name)
+{
+    GigConfig c; c.blockSize = 256; c.maxRecordingMs = 120000.0;
+    GigRig r (name, c);
+    r.guitar.silence();
+    r.run (100);
+    r.tap (0);
+    r.guitar.pluck (440.0, 0.5f);
+    r.run (2000);
+    r.tap (0);                                             // 1-bar master (2 s)
+    r.run (500);
+    r.expectState (0, LoopState::Playing, "master closed");
+
+    const int64_t M = r.masterLen();
+    const int N = 17;
+    runPastBoundary (r);
+    const int64_t S = r.nextBoundarySample();              // recording starts on this master boundary
+    for (int b = 0; b < N - 1; ++b)                        // bars 1..16 carry a note on the downbeat, bar 17 is silent
+        r.guitarAt (S + (int64_t) b * M, [&r] { r.guitar.pluck (330.0, 0.5f); });
+    r.runUntil (1000.0 * (double) S / SR + 20.0);          // press inside the 80 ms grace
+    r.tap (1);
+    r.run (30);
+    r.expectState (1, LoopState::Recording, "recording started at the boundary");
+    r.runUntil (1000.0 * (double) (S + (int64_t) N * M) / SR + stopRelMs);
+    r.expectState (1, LoopState::Recording, "still recording before the stop press");
+    r.tap (1);
+    r.run (80);
+    r.expectState (1, LoopState::Playing, "stop press closes the loop");
+
+    auto& le = r.eng.getLoopEngine (1);
+    r.expectNear ((double) le.getLoopLengthSamples(), (double) (N * M), 1.0, "loop is exactly 17 x master", 1);
+    // the played notes and the silent last bar are kept
+    const auto* d = le.getLoopBuffer().getReadPointer (0);
+    r.expectTrue (r.loopOnset (1, 0.06f) >= 0 && r.loopOnset (1, 0.06f) < M / 4, "first bar's note at the start of the loop", 1);
+    int64_t lastLoud = -1;
+    for (int64_t i = 0; i < N * M; ++i) if (std::fabs (d[i]) > 0.002f) lastLoud = i;
+    r.expectTrue (lastLoud > (N - 2) * M && lastLoud < (N - 1) * M + M / 2, "16 bars of tone kept, last bar silent", 1);
+    for (int64_t i = (N - 1) * M + M / 2; i < N * M; ++i)
+        if (std::fabs (d[i]) > 0.002f) { r.fail ("expect", 1, "silent bar 17 was altered at +" + std::to_string (i - (N - 1) * M) + " value " + std::to_string (d[i])); break; }
+    // playback continues on the master timeline: position == samples since the recording began (mod length)
+    const int64_t want = (r.pos - S) % (N * M);
+    const int64_t got = r.eng.getTrackState (1).playbackPos.load();
+    r.expectNear ((double) got, (double) want, (double) (3 * c.blockSize), "playhead continues in phase after the loop closes", 1);
+    r.run (4000);
+    r.expectSettled (name);
+    return r.finish();
+}
+
 // 4 ---------------------------------------------------------------------------
 bool countIn (int blockSize, const char* name)
 {
@@ -1455,6 +1505,9 @@ const Scenario kScenarios[] = {
     S ("pedal_gestures",                      pedalGestures (256)),
     S ("rc_sync_early_late_1x_2x_3x",         rcSync (256, 0.0, "rc_sync_early_late_1x_2x_3x")),
     S ("rc_sync_with_latency_compensation",   rcSync (128, 10.0, "rc_sync_with_latency_compensation")),
+    S ("long_loop_over_short_master_early",   longLoopOverShortMaster (-300.0, "long_loop_over_short_master_early")),
+    S ("long_loop_over_short_master_ontime",  longLoopOverShortMaster (0.0, "long_loop_over_short_master_ontime")),
+    S ("long_loop_over_short_master_late",    longLoopOverShortMaster (200.0, "long_loop_over_short_master_late")),
     S ("count_in_first_loop",                 countIn (512, "count_in_first_loop")),
     S ("count_in_first_loop_odd_block",       countIn (97, "count_in_first_loop_odd_block")),
     S ("drums_count_in_first_loop",           drumsCountInFirstLoop (256, "drums_count_in_first_loop")),

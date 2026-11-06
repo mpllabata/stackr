@@ -700,9 +700,13 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
                                 std::memory_order_release);
 }
 
-void LoopEngine::armRecordingAtBoundary()
+void LoopEngine::armRecordingAtBoundary (int64_t masterLength)
 {
-    prepareRecording (static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES));
+    // If the take runs into the buffer limit it auto-closes: make that a whole number of master loops too.
+    int64_t target = static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES);
+    if (masterLength > 0 && target >= masterLength)
+        target -= target % masterLength;
+    prepareRecording (target);
     syncedRecording = true;
     trackState.holdArm.store (false, std::memory_order_relaxed);
     trackState.armSerial.fetch_add (1, std::memory_order_release);
@@ -787,7 +791,10 @@ void LoopEngine::stopRecordingAndPlay()
 
 void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier)
 {
-    loopLengthSamples = masterLength * quantizedMultiplier (recordedSamples, masterLength, maxMultiplier);
+    // Any whole number of master loops that fits the buffer (no fixed multiplier cap).
+    const int64_t fits = masterLength > 0 ? static_cast<int64_t> (loopBuf.getNumSamples()) / masterLength : 1;
+    const int cap = static_cast<int> (std::clamp<int64_t> (std::min<int64_t> (fits, maxMultiplier), 1, std::numeric_limits<int>::max()));
+    loopLengthSamples = masterLength * quantizedMultiplier (recordedSamples, masterLength, cap);
 
     // Clamp to what we actually have buffer space for
     if (loopLengthSamples > static_cast<int64_t> (loopBuf.getNumSamples()))
