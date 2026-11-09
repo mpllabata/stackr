@@ -25,6 +25,64 @@ StartMode startModeFromString (const juce::String& s, StartMode fallback)
 
 int sanitiseFillEvery (int n) noexcept { return (n == 4 || n == 8) ? n : 0; }
 
+namespace
+{
+    constexpr int kMaxStateChars = 24 * 1024 * 1024;   // base64 of a ~18 MB plugin state; larger is refused
+}
+
+juce::var InstrumentSettings::toVar() const
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty ("use", use);
+    if (pluginXml.isNotEmpty())
+        o->setProperty ("plugin", pluginXml);
+    if (stateBase64.isNotEmpty())
+        o->setProperty ("state", stateBase64);
+    o->setProperty ("map", map.id);
+    if (map.id == "custom")
+    {
+        juce::Array<juce::var> a;
+        for (int n : map.custom)
+            a.add (n);
+        o->setProperty ("notes", a);
+    }
+    return juce::var (o);
+}
+
+bool InstrumentSettings::fromVar (const juce::var& v, InstrumentSettings& out)
+{
+    if (! v.isObject())
+        return false;
+    InstrumentSettings s;
+    s.use = v["use"].isBool() && (bool) v["use"];
+    const auto p = v["plugin"];
+    if (p.isString() && p.toString().length() < 65536)
+        s.pluginXml = p.toString();
+    const auto st = v["state"];
+    if (st.isString() && st.toString().length() < kMaxStateChars)
+        s.stateBase64 = st.toString();
+    const auto id = v["map"].toString();
+    if (id == "custom")
+    {
+        const auto* arr = v["notes"].getArray();
+        if (arr != nullptr && arr->size() == kNumRoles)
+        {
+            s.map.id = "custom";
+            for (int i = 0; i < kNumRoles; ++i)
+            {
+                const auto& e = (*arr)[i];
+                s.map.custom[(size_t) i] = (e.isInt() || e.isInt64() || e.isDouble()) ? juce::jlimit (-1, 127, (int) e) : -1;
+            }
+        }
+    }
+    else if (findNoteMapPreset (id) != nullptr)
+        s.map.id = id;
+    if (! s.hasPlugin())
+        s.use = false;      // nothing to play through
+    out = s;
+    return true;
+}
+
 juce::var DrumSettings::toVar() const
 {
     auto* o = new juce::DynamicObject();
@@ -39,6 +97,10 @@ juce::var DrumSettings::toVar() const
     if (punch >= 0.0f) o->setProperty ("punch", (double) punch);
     if (tone >= 0.0f)  o->setProperty ("tone", (double) tone);
     o->setProperty ("humanise", (double) humanise);
+    if (busBypass)
+        o->setProperty ("busBypass", true);
+    if (instrument.hasPlugin() || instrument.use)
+        o->setProperty ("instrument", instrument.toVar());
     return juce::var (o);
 }
 
@@ -82,6 +144,8 @@ bool DrumSettings::fromVar (const juce::var& v, DrumSettings& out)
     s.punch = unitField ("punch", -1.0f);
     s.tone = unitField ("tone", -1.0f);
     s.humanise = unitField ("humanise", 0.3f);
+    s.busBypass = v["busBypass"].isBool() && (bool) v["busBypass"];
+    InstrumentSettings::fromVar (v["instrument"], s.instrument);
     out = s;
     return true;
 }

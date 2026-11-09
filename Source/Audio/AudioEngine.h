@@ -188,6 +188,7 @@ private:
     int     rtCountInTrack = 0;
     int     rtSeenCountInSerial = 0;
     int     rtSeenIdleSerial = 0;
+    std::array<int, NUM_TRACKS> rtInstantSeen {};   // last armSerial of an instant record start already handled
     bool    rtClockResync = false;     // masterLength changed: re-read the master playhead after the block
     int64_t rtIdleClock = 0;           // free-running click clock while nothing else defines the position
     void prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency);

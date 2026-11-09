@@ -40,7 +40,7 @@ Whole suite: ~30 s serial, ~15 s with `-j4` (the 10-minute runs dominate). The t
 |---|---|
 | **click** | Sample-to-sample jump of the output larger than the synthetic guitar can produce (`Guitar::maxStep() x number of playing sources`). Covers loop seams, group changes, tone switches, steady playback. |
 | **dropout / output-mismatch** | With only steady loops playing, the output must equal `sum(volume x loop[playhead]) + monitor x input` within 2e-3. Silence where loops should sound = `dropout`; anything else (wrong phase, wrong gain, glitch) = `output-mismatch`. Skipped for tone-chain scenarios (monitored signal is the plug-in output) and while the metronome is audible. |
-| **phase** | (1) each playhead advances exactly the block size (mod its length) — drift/skip; (2) all steady tracks have the same offset inside the master bar; (3) every loop length is a multiple of the master length. Downbeat alignment of later loops is checked in the RC-sync scenarios by a marker note (loop onset sample vs the master's). |
+| **phase** | (1) each playhead advances exactly the block size (mod its length) — drift/skip; (2) all steady tracks have the same CLOCK phase inside the master bar (playhead + `getPhaseOrigin()`); (3) every loop length is a multiple of the master length. Downbeat alignment of later loops is checked in the RC-sync scenarios by a marker note (loop onset sample vs the master's). |
 | **stuck** | Armed longer than a master loop (or the count-in), Recording longer than a scenario allows, a group change queued longer than 8 master loops (Loop end = the live group's longest loop). `expectSettled()` also checks end states and that the controller's master length agrees with the engine. |
 | **level** | NaN/inf, L != R, peak > 8. |
 | **click-in-recording** | Goertzel energy at the metronome frequencies (1200/1800 Hz) inside every recorded loop. The synthetic guitar has no energy there. |
@@ -67,6 +67,8 @@ fails if a checker does **not** fire — green means the checkers can see.
 | `groups_step_sequence` | auto-advance after 2 repeats, end of list = Stop, repeat counter, manual next/previous step overriding the countdown |
 | `groups_double_tap_immediate` | pedal double-tap switches at once, single tap waits |
 | `groups_record_inactive` | arm into an inactive group (playing group untouched, cancel leaves it alone), then record it: the change lands with the record start |
+| `groups_instant_record_{alone,free_track,drums}` | F2, the user's case: track 1 loops in exclusive group A, record pressed on track 2 (group B) mid-loop: A stops within the fade, B live at once, recording starts at the press (10 ms comp, marker at loop start), stop 120 ms early = 2x master, downbeat lands on press + k x length; grid re-anchors only when alone (Free track / drums: boundaries and drum bars unmoved, Free track keeps playing) |
+| `groups_instant_record_play_press_unchanged`, `groups_instant_record_off` | play presses still follow the group timing; setting off = old boundary-queued record |
 | `groups_overdub_while_queued` | change queued during an overdub (Immediate promoted to loop end): layer not cut |
 | `tone_switch_playback_overdub`, `tone_switch_quantized` | tone switch deferred while recording, during playback, during overdub, coalesced bursts, quantized to the loop boundary |
 | `session_save_while_playing_then_load` | save (worker thread) while everything plays, refuse while recording, clear, open, bit-identical loops, resume in phase |

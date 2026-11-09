@@ -845,7 +845,9 @@ private:
                 if (! master || x.stable < kStable || x.before != LoopState::Playing || x.after != LoopState::Playing) continue;
                 const int64_t L = eng.getTrackState (t).loopLength.load();
                 if (L <= 0 || L % M != 0) continue;
-                const int64_t ph = x.posAfter % M;
+                // clock phase of this playhead: loop index i plays at clock == origin + i (a record press that switched an
+                // exclusive group instantly starts its loop off the bar, so compare the CLOCK phase, not the raw index)
+                const int64_t ph = (x.posAfter + eng.getLoopEngine (t).getPhaseOrigin()) % M;
                 ++covPair;
                 if (refPhase < 0) { refPhase = ph; refTrack = t; }
                 else if (ph != refPhase)

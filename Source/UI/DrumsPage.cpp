@@ -421,6 +421,143 @@ private:
 };
 
 //==============================================================================
+/** The plugin's own editor in a native window (choose its kit / preset there). */
+class DrumsPage::EditorWindow final : public juce::DocumentWindow
+{
+public:
+    EditorWindow (juce::AudioProcessorEditor* editor, const juce::String& titleText, std::function<void()> onClose)
+        : DocumentWindow (titleText, th::bgApp, DocumentWindow::closeButton), closeCallback (std::move (onClose))
+    {
+        setUsingNativeTitleBar (true);
+        setContentOwned (editor, true);
+        setResizable (editor->isResizable(), false);
+        centreWithSize (getWidth(), getHeight());
+        setVisible (true);
+    }
+    void closeButtonPressed() override
+    {
+        if (closeCallback)
+            closeCallback();   // deferred by the owner: it deletes this window
+    }
+
+private:
+    std::function<void()> closeCallback;
+};
+
+//==============================================================================
+/** Note-map editor: preset, one number per piece (click the name to hear it), test run. */
+class DrumsPage::MapPanel final : public juce::Component
+{
+public:
+    explicit MapPanel (drums::DrumController& c) : ctl (c)
+    {
+        const auto& presets = drums::noteMapPresets();
+        for (size_t i = 0; i < presets.size(); ++i)
+            preset.addItem (presets[i].name, (int) i + 1);
+        preset.addItem ("Custom (edit below)", 100);
+        preset.onChange = [this]
+        {
+            if (building) return;
+            const int id = preset.getSelectedId();
+            ctl.setNoteMapPreset (id == 100 ? juce::String ("custom") : juce::String (drums::noteMapPresets()[(size_t) (id - 1)].id));
+            reload();
+        };
+        preset.setColour (juce::ComboBox::backgroundColourId, th::bgLane);
+        preset.setColour (juce::ComboBox::textColourId, th::fgPrimary);
+        preset.setColour (juce::ComboBox::outlineColourId, th::lineStrong);
+        preset.setColour (juce::ComboBox::arrowColourId, th::fgSecondary);
+        addAndMakeVisible (preset);
+
+        hint.setFont (th::labelFont (11.5f));
+        hint.setColour (juce::Label::textColourId, th::fgSecondary);
+        hint.setJustificationType (juce::Justification::topLeft);
+        hint.setMinimumHorizontalScale (1.0f);
+        hint.setText (drums::mappingHintFor (ctl.instrumentName()), juce::dontSendNotification);
+        addAndMakeVisible (hint);
+
+        for (int i = 0; i < drums::kNumRoles; ++i)
+        {
+            names[i] = std::make_unique<miggy::PillButton> (drums::roleName ((drums::Role) i));
+            names[i]->onClick = [this, i] { ctl.testHit ((drums::Role) i); };
+            addAndMakeVisible (*names[i]);
+            edits[i].setInputRestrictions (3, "0123456789-");
+            edits[i].setJustification (juce::Justification::centred);
+            edits[i].setFont (th::numericFont (14.0f));
+            edits[i].setColour (juce::TextEditor::backgroundColourId, th::bgLane);
+            edits[i].setColour (juce::TextEditor::textColourId, th::fgPrimary);
+            edits[i].setColour (juce::TextEditor::outlineColourId, th::lineStrong);
+            edits[i].setColour (juce::TextEditor::focusedOutlineColourId, th::statePlay);
+            auto commit = [this, i]
+            {
+                if (building) return;
+                const auto t = edits[i].getText().trim();
+                const int v = t.isEmpty() || t == "-" ? -1 : t.getIntValue();
+                ctl.setCustomNote ((drums::Role) i, v);
+                reload();
+            };
+            edits[i].onReturnKey = commit;
+            edits[i].onFocusLost = commit;
+            addAndMakeVisible (edits[i]);
+            labels[i].setFont (th::labelFont (11.5f));
+            labels[i].setColour (juce::Label::textColourId, th::fgTertiary);
+            addAndMakeVisible (labels[i]);
+        }
+        testAll.onClick = [this] { ctl.testHits(); };
+        addAndMakeVisible (testAll);
+        reload();
+        setSize (340, 76 + 40 + drums::kNumRoles * 32 + 56);
+    }
+
+    void reload()
+    {
+        building = true;
+        const auto& m = ctl.noteMapSetting();
+        int sel = 100;
+        for (size_t i = 0; i < drums::noteMapPresets().size(); ++i)
+            if (m.id == drums::noteMapPresets()[i].id)
+                sel = (int) i + 1;
+        preset.setSelectedId (sel, juce::dontSendNotification);
+        const auto notes = m.effective();
+        for (int i = 0; i < drums::kNumRoles; ++i)
+        {
+            edits[i].setText (notes[(size_t) i] < 0 ? juce::String ("-") : juce::String (notes[(size_t) i]), juce::dontSendNotification);
+            labels[i].setText ("Stackr " + juce::String (drums::stackrNote ((drums::Role) i)) + " >", juce::dontSendNotification);
+        }
+        building = false;
+    }
+
+    void paint (juce::Graphics& g) override { g.fillAll (th::bgPanel); }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (12);
+        preset.setBounds (r.removeFromTop (30));
+        r.removeFromTop (6);
+        hint.setBounds (r.removeFromTop (44));
+        r.removeFromTop (6);
+        for (int i = 0; i < drums::kNumRoles; ++i)
+        {
+            auto row = r.removeFromTop (32);
+            names[i]->setBounds (row.removeFromLeft (120).reduced (0, 2));
+            row.removeFromLeft (8);
+            labels[i].setBounds (row.removeFromLeft (100));
+            edits[i].setBounds (row.removeFromLeft (60).reduced (0, 2));
+        }
+        r.removeFromTop (8);
+        testAll.setBounds (r.removeFromTop (34));
+    }
+
+private:
+    drums::DrumController& ctl;
+    juce::ComboBox preset;
+    juce::Label hint, labels[drums::kNumRoles];
+    std::unique_ptr<miggy::PillButton> names[drums::kNumRoles];
+    juce::TextEditor edits[drums::kNumRoles];
+    miggy::PillButton testAll { "Test hits" };
+    bool building = false;
+};
+
+//==============================================================================
 DrumsPage::DrumsPage (drums::DrumController& controller)
     : ctl (controller), vblank (this, [this] { frame(); })
 {
@@ -547,6 +684,12 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
     setupKnob (roomKnob, "Room: how much ambience the drums get");
     setupKnob (punchKnob, "Punch: glue compression and parallel punch");
     setupKnob (toneKnob, "Tone: dark to bright");
+    busButton.setTooltip ("The drum bus (EQ, glue, punch, room) processes the built-in kit and a drum plugin alike. Turn it off for plugins with their own mixer.");
+    busButton.onClick = [this]
+    {
+        if (! buildingUi)
+            ctl.setBusBypass (! ctl.settings().busBypass);
+    };
     humaniseSlider.setSliderStyle (juce::Slider::LinearHorizontal);
     humaniseSlider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
     humaniseSlider.setRange (0.0, 1.0, 0.01);
@@ -568,10 +711,45 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
                                 (juce::Component*) &fillNowButton, (juce::Component*) &clearButton,
                                 (juce::Component*) &levelSlider, (juce::Component*) &mixLabel, (juce::Component*) &roomLabel,
                                 (juce::Component*) &punchLabel, (juce::Component*) &toneLabel, (juce::Component*) &humaniseLabel,
-                                (juce::Component*) &humaniseSlider })
+                                (juce::Component*) &humaniseSlider, (juce::Component*) &busButton })
         addAndMakeVisible (c);
     for (auto& b : startButtons) addAndMakeVisible (b);
     for (auto& b : fillButtons) addAndMakeVisible (b);
+
+    // drum source row
+    sourceStatus.setFont (th::labelFont (11.5f));
+    sourceStatus.setColour (juce::Label::textColourId, th::fgSecondary);
+    pluginBox.setTextWhenNothingSelected ("Choose a drum plugin");
+    pluginBox.setTextWhenNoChoicesAvailable ("No drum plugins found - press Scan");
+    pluginBox.setColour (juce::ComboBox::backgroundColourId, th::bgLane);
+    pluginBox.setColour (juce::ComboBox::textColourId, th::fgPrimary);
+    pluginBox.setColour (juce::ComboBox::outlineColourId, th::lineStrong);
+    pluginBox.setColour (juce::ComboBox::arrowColourId, th::fgSecondary);
+    pluginBox.onChange = [this]
+    {
+        const int i = pluginBox.getSelectedId() - 1;
+        if (! buildingUi && i >= 0 && i < (int) instruments.size())
+            ctl.chooseInstrument (instruments[(size_t) i]);
+    };
+    builtInButton.onClick = [this] { if (! buildingUi) ctl.useBuiltInKit(); };
+    pluginButton.onClick = [this]
+    {
+        if (buildingUi) return;
+        if (ctl.instrumentName().isNotEmpty())
+            ctl.usePluginAgain();
+        else
+            pluginBox.showPopup();
+    };
+    openEditorButton.onClick = [this] { openPluginEditor(); };
+    mapButton.onClick = [this] { showMapPanel(); };
+    testButton.onClick = [this] { ctl.testHits(); };
+    scanButton.onClick = [this] { ctl.scanInstruments(); };
+    ctl.onBeforeInstrumentUnload = [this] { closePluginEditor(); };
+    for (juce::Component* c : { (juce::Component*) &builtInButton, (juce::Component*) &pluginButton,
+                                (juce::Component*) &openEditorButton, (juce::Component*) &mapButton,
+                                (juce::Component*) &testButton, (juce::Component*) &scanButton,
+                                (juce::Component*) &pluginBox, (juce::Component*) &sourceStatus })
+        addAndMakeVisible (c);
 
     rebuildCards();
     refresh();
@@ -579,13 +757,109 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
 
 DrumsPage::~DrumsPage()
 {
+    ctl.onBeforeInstrumentUnload = {};
+    closePluginEditor();
     ctl.stopPreview();
+}
+
+//==============================================================================
+void DrumsPage::openPluginEditor()
+{
+    if (editorWindow != nullptr)
+    {
+        editorWindow->toFront (true);
+        return;
+    }
+    auto* p = ctl.instrumentProcessor();
+    if (p == nullptr)
+    {
+        sourceStatus.setText (ctl.instrumentLoading() ? "Plugin is still loading" : "Choose a drum plugin first", juce::dontSendNotification);
+        return;
+    }
+    if (! p->hasEditor())
+    {
+        sourceStatus.setText ("This plugin has no editor window", juce::dontSendNotification);
+        return;
+    }
+    auto* editor = p->createEditorIfNeeded();
+    if (editor == nullptr)
+    {
+        sourceStatus.setText ("Could not open the plugin editor", juce::dontSendNotification);
+        return;
+    }
+    juce::Component::SafePointer<DrumsPage> self (this);
+    ctl.setEditorOpen (true);
+    editorWindow = std::make_unique<EditorWindow> (editor, p->getName(), [self]
+    {
+        juce::MessageManager::callAsync ([self]
+        {
+            if (self != nullptr)
+            {
+                self->closePluginEditor();
+                self->ctl.flushInstrumentState();    // the kit / preset chosen in the plugin is part of the song
+            }
+        });
+    });
+}
+
+void DrumsPage::closePluginEditor()
+{
+    editorWindow.reset();
+    ctl.setEditorOpen (false);
+}
+
+void DrumsPage::showMapPanel()
+{
+    auto panel = std::make_unique<MapPanel> (ctl);
+    juce::CallOutBox::launchAsynchronously (std::move (panel), mapButton.getScreenBounds(), nullptr);
+}
+
+void DrumsPage::refreshSource()
+{
+    const bool sel = ctl.instrumentSelected();
+    const auto name = ctl.instrumentName();
+    instruments = ctl.availableInstruments();
+    pluginBox.clear (juce::dontSendNotification);
+    int selected = 0;
+    for (size_t i = 0; i < instruments.size(); ++i)
+    {
+        pluginBox.addItem (instruments[i].name + " (" + instruments[i].pluginFormatName + ")", (int) i + 1);
+        if (name.isNotEmpty() && instruments[i].name == name)
+            selected = (int) i + 1;
+    }
+    if (selected > 0)
+        pluginBox.setSelectedId (selected, juce::dontSendNotification);
+    else if (name.isNotEmpty())
+        pluginBox.setText (name, juce::dontSendNotification);
+    else
+        pluginBox.setSelectedId (0, juce::dontSendNotification);
+
+    builtInButton.setToggleState (! sel, juce::dontSendNotification);
+    pluginButton.setToggleState (sel, juce::dontSendNotification);
+    openEditorButton.setEnabled (ctl.instrumentProcessor() != nullptr);
+    mapButton.setEnabled (name.isNotEmpty());
+    testButton.setEnabled (sel ? ctl.instrumentActive() : true);
+    scanButton.setEnabled (! ctl.isScanningPlugins());
+    for (auto& b : kitButtons)
+        b->setEnabled (! sel);
+
+    juce::String status = ctl.instrumentStatus();
+    if (status.isEmpty() && ctl.isScanningPlugins())
+        status = ctl.scanProgress();
+    if (status.isEmpty() && ctl.instrumentActive())
+        status = "Latency " + juce::String (ctl.instrumentLatencyMs(), 1) + " ms (compensated)";
+    if (status.isEmpty())
+        status = ctl.scanProgress();
+    sourceStatus.setText (status, juce::dontSendNotification);
 }
 
 void DrumsPage::visibilityChanged()
 {
     if (! isVisible())
+    {
         ctl.stopPreview();
+        ctl.flushInstrumentState();
+    }
     else
         refresh();
 }
@@ -709,8 +983,13 @@ void DrumsPage::refresh()
         punchKnob.setValue (mix.punch, juce::dontSendNotification);
         toneKnob.setValue (mix.tone, juce::dontSendNotification);
         humaniseSlider.setValue (s.humanise, juce::dontSendNotification);
+        busButton.setToggleState (! s.busBypass, juce::dontSendNotification);
+        busButton.setButtonText (s.busBypass ? "Bus off" : "Bus on");
+        for (auto* k : { &roomKnob, &punchKnob, &toneKnob })
+            k->setEnabled (! s.busBypass);
     }
     kitStatus.setText (ctl.kitStatus(), juce::dontSendNotification);
+    refreshSource();
 
     const bool active = ctl.isRunning() || ctl.isArmed();
     transportButton.setButtonText (active ? "STOP DRUMS" : "START DRUMS");
@@ -839,6 +1118,17 @@ void DrumsPage::resized()
     genres->setBounds (genreColumn.reduced (8, 14).withHeight (genres->preferredHeight()));
 
     {
+        auto src = r.removeFromTop (44).reduced (14, 6);
+        builtInButton.setBounds (src.removeFromLeft (104).reduced (2, 0));
+        pluginButton.setBounds (src.removeFromLeft (104).reduced (2, 0));
+        pluginBox.setBounds (src.removeFromLeft (std::min (220, std::max (120, src.getWidth() / 3))).reduced (2, 0));
+        openEditorButton.setBounds (src.removeFromLeft (100).reduced (2, 0));
+        mapButton.setBounds (src.removeFromLeft (92).reduced (2, 0));
+        testButton.setBounds (src.removeFromLeft (92).reduced (2, 0));
+        scanButton.setBounds (src.removeFromLeft (70).reduced (2, 0));
+        sourceStatus.setBounds (src.reduced (6, 0));
+    }
+    {
         auto feelRow = r.removeFromTop (44).reduced (14, 8);
         for (auto& b : feelButtons)
             if (b != nullptr)
@@ -872,7 +1162,11 @@ void DrumsPage::resized()
     levelLabel.setBounds (p.removeFromTop (16));
     levelSlider.setBounds (p.removeFromTop (22));
     p.removeFromTop (6);
-    mixLabel.setBounds (p.removeFromTop (16));
+    {
+        auto mixRow = p.removeFromTop (22);
+        busButton.setBounds (mixRow.removeFromRight (74));
+        mixLabel.setBounds (mixRow);
+    }
     {
         auto row = p.removeFromTop (62);
         const int w = row.getWidth() / 3;

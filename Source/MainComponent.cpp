@@ -269,6 +269,8 @@ MainComponent::~MainComponent()
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
+    if (drumController != nullptr)
+        drumController->shutdown();   // the drum plugin's state (kit / preset) is saved on quit
     sessionController.reset();   // waits for any in-flight save/load worker
     songController.reset();
     pedalSetupPage.reset();     // also ends any learn session
@@ -293,6 +295,8 @@ void MainComponent::handleMainButtonTap (int trackIndex)
     // Groups: activating a track in an exclusive/step group that isn't live queues a change to that group
     // (the audio thread executes it at the group's timing, sample-accurately).
     int queueGroupAfter = -1;
+    bool instantRecordSwitch = false;   // record press in an inactive exclusive group: stop the old group and record NOW
+    bool reanchorGrid = false;          //   ... and the master clock may restart at the recording's start
     lastPressWasQueueOnly = false;
     {
         auto& ctl = audioEngine.getGroups();
@@ -305,6 +309,14 @@ void MainComponent::handleMainButtonTap (int trackIndex)
                 break;
             case groups::PressPlan::QueueThenProceed:
                 queueGroupAfter = grp;     // queued AFTER the track is armed/recording (the audio thread drops a change to an empty group)
+                if (masterLoopLength > 0 && groupsConfig.g[(size_t) grp].instantRecord)
+                {
+                    instantRecordSwitch = true;
+                    groups::TrackStates ts {};
+                    for (int t = 0; t < NUM_TRACKS; ++t)
+                        ts[(size_t) t] = audioEngine.getLoopEngine (t).getState();
+                    reanchorGrid = groups::recordMayReanchor (groupsConfig, trackIndex, ts);
+                }
                 break;
             case groups::PressPlan::QueueOnly:
                 if (! groupHasContentNow (grp)) return;
@@ -329,7 +341,10 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         // queued for the next master boundary (Boss RC style, sample-accurate in the audio thread).
         if (masterLoopLength > 0)
         {
-            le.armRecordingAtBoundary (masterLoopLength);
+            if (instantRecordSwitch)
+                le.armRecordingInstant (masterLoopLength, reanchorGrid);
+            else
+                le.armRecordingAtBoundary (masterLoopLength);
         }
         else
         {
@@ -434,8 +449,9 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         const auto now = le.getState();
         if (now == LoopState::Armed || now == LoopState::Recording)
             audioEngine.getGroups().requestSwitch (queueGroupAfter,
-                                                   masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
-                                                                        : (int) groups::Timing::Immediate);
+                                                   instantRecordSwitch   ? groups::TIMING_RECORD_NOW
+                                                   : masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
+                                                                          : (int) groups::Timing::Immediate);
     }
 }
 
@@ -1535,6 +1551,8 @@ void MainComponent::setupSessions()
         t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
         t->setProperty ("masterBars", masterBars);
         ui.tempo = juce::var (t);
+        if (drumController != nullptr)
+            drumController->flushInstrumentState();   // the drum plugin's kit / preset belongs to the song
         if (drumController != nullptr && drumController->hasGroove())
             ui.drums = drumController->settings().toVar();
         return ui;

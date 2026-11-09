@@ -1480,14 +1480,17 @@ void testShippedAssets()
             for (int note : { 36, 37, 38, 42, 43, 44, 46, 47, 49, 50, 51 })
                 CHECK (kit->pieceForNote[(size_t) note] >= 0);
             int64_t frames = 0;
+            float kitPeak = 0.0f;
             for (const auto& s : kit->samples)
             {
                 CHECK (s.length() > 0 && s.right.size() == s.left.size());
                 frames += s.length();
                 float peak = 0.0f;
                 for (float f : s.left) { CHECK (std::isfinite (f)); peak = std::max (peak, std::fabs (f)); }
-                CHECK (peak > 0.01f && peak < 1.5f);
+                CHECK (peak < 1.5f);
+                kitPeak = std::max (kitPeak, peak);
             }
+            CHECK (kitPeak > 0.2f);                               // the loud layers are loud, nothing is silent overall
             CHECK (frames * 8 <= DrumLibrary::kMaxKitFrames * 8);   // inside the memory budget (kits are loaded whole)
             CHECK (kit->pieces[(size_t) kit->pieceForNote[42]].chokeGroup == HAT_GROUP);
             CHECK (kit->pieces[(size_t) kit->pieceForNote[46]].chokeGroup == HAT_GROUP);
@@ -1508,7 +1511,7 @@ void testShippedAssets()
     s.pollKit();
     s.noteOn (36, 110, 0);
     s.noteOn (42, 80, 0);
-    CHECK (s.activeVoices() == 2);
+    CHECK (s.activeVoices() >= 2 && s.activeVoices() <= 4);   // each hit may blend two velocity layers
     Out o (4800);
     s.render (o.l.data(), o.r.data(), 4800, 1.0f);
     float peak = 0.0f;

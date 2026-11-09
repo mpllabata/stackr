@@ -2,6 +2,7 @@
 //   VirtualGigTests --list           names of all scenarios
 //   VirtualGigTests <name>           run one scenario (this is what ctest does)
 //   VirtualGigTests                  run every enabled scenario
+#include "../FakeDrumInstrument.h"
 #include "GigRig.h"
 
 #include <algorithm>
@@ -95,6 +96,7 @@ groups::GroupsConfig twoGroups (groups::Outgoing outA = groups::Outgoing::Cut,
     }
     c.g[0].outgoing = outA;
     c.fadeIdx = fadeIdx;
+    for (auto& gs : c.g) gs.instantRecord = false;   // the timing matrix tests the "follow the change timing" path; F2 scenarios opt in
     return c;
 }
 
@@ -997,7 +999,7 @@ bool groupsLetFinishUnequal()
     GigRig r ("groups_let_finish_unequal", c);
     groups::GroupsConfig cfg;
     cfg.groupOf = { 0, 0, 1, 1 };
-    for (int g = 0; g < 2; ++g) { cfg.g[(size_t) g].mode = groups::Mode::Exclusive; cfg.g[(size_t) g].outgoing = groups::Outgoing::LetFinish; }
+    for (int g = 0; g < 2; ++g) { cfg.g[(size_t) g].mode = groups::Mode::Exclusive; cfg.g[(size_t) g].outgoing = groups::Outgoing::LetFinish; cfg.g[(size_t) g].instantRecord = false; }
     r.ctl->applyGroupsConfig (cfg);
     recordFirstLoop (r, 0, 0, 1600);
     laterLoop (r, 1, -100, 3, -20, false, 1);                    // 3x loop in the same group (the cycle track)
@@ -1027,6 +1029,7 @@ bool groupsStepSequence()
     for (int g = 0; g < 2; ++g)
     {
         cfg.g[(size_t) g].mode = groups::Mode::Step;
+        cfg.g[(size_t) g].instantRecord = false;                  // this scenario tests the boundary-queued record start
         cfg.g[(size_t) g].repeats = 1;                            // 2 repeats
         cfg.g[(size_t) g].after = groups::AfterRepeats::NextStep;
         cfg.g[(size_t) g].outgoing = groups::Outgoing::LetFinish;
@@ -1136,6 +1139,7 @@ bool groupsRecordInactive()
     return r.finish();
 }
 
+
 // groups: overdub in progress when a change is queued (even "immediately"): not cut mid-layer
 bool groupsOverdubWhileQueued()
 {
@@ -1239,11 +1243,183 @@ std::set<int64_t> drumHits (const drums::Groove& g, int64_t BAR, int64_t startAb
     return out;
 }
 
+//==============================================================================
+// F2: a record press in an inactive exclusive group switches NOW (old group stops with a 10 ms fade, recording starts at the press)
+// mode 0 = nothing else plays (the grid re-anchors to the recording), 1 = a Free track keeps playing, 2 = drums keep playing
+bool groupsInstantRecord (const char* name, int mode)
+{
+    GigConfig c; c.blockSize = 256; c.latencyMs = 10.0;
+    if (mode == 2) { c.drums = true; c.discontinuity = false; }
+    GigRig r (name, c);
+
+    groups::GroupsConfig cfg;
+    cfg.groupOf = mode == 1 ? std::array<int, 4> { 0, 1, 2, 2 } : std::array<int, 4> { 0, 1, 0, 0 };
+    cfg.g[0].mode = cfg.g[1].mode = groups::Mode::Exclusive;      // instantRecord defaults to true
+    r.ctl->applyGroupsConfig (cfg);
+
+    int64_t BAR = 0;
+    if (mode == 2)
+    {
+        drumSetup (r, 1);
+        r.guitar.setPhrase (0);
+        r.run (777);
+        BAR = r.ctl->publishedShape.barSamples();
+        const int64_t p0 = r.pos;
+        r.tap (0);
+        r.runUntil (1000.0 * (double) (p0 + 3 * BAR) / SR + 60.0);
+        r.tap (0);
+        r.run (500);
+    }
+    else
+    {
+        recordFirstLoop (r, 0, 0, 2000);
+    }
+    r.expectState (0, LoopState::Playing, "track 1 (group A) is looping");
+    if (mode == 1)
+    {
+        laterLoop (r, 2, -100, 1, -20, false, 1);                 // the Free track: a 1x loop in group C
+        r.run (600);
+        r.expectState (2, LoopState::Playing, "Free track looping");
+    }
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "group A live");
+
+    const int64_t M = r.masterLen();
+    runPastBoundary (r);
+    r.run ((double) M / kMs * 0.37);                              // mid-loop
+    r.guitar.setPhrase (2);
+
+    // ---- the press
+    const int64_t B0 = r.nextBoundarySample();
+    const int64_t press = r.pos;
+    const int64_t drumPhase0 = 0; (void) drumPhase0;
+    r.guitarAt (press + r.samplesOf (c.latencyMs), [&r] { r.guitar.pluck (440.0, 0.5f); });   // the player's first note, one round trip after the press
+    r.tap (1);
+    r.run (45);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "group B live at once (not at the loop end)");
+    r.expectTrue (r.eng.getGroups().queued() < 0, "nothing left queued");
+    r.expectState (0, LoopState::Stopped, "track 1 stopped within the 10 ms fade, not at its loop end");
+    r.expectState (1, LoopState::Recording, "track 2 records right away (press + 10 ms compensation)");
+    if (mode == 1)
+        r.expectState (2, LoopState::Playing, "the Free track keeps playing");
+    if (mode == 2)
+        r.expectTrue (r.eng.getDrums().control().running.load(), "drums keep playing");
+
+    // ---- grid: re-anchored only when nothing else is playing
+    const int64_t B1 = r.nextBoundarySample();
+    if (mode == 0)
+        r.expectNear ((double) (B1 - press), (double) M, 600.0, "grid re-anchored: the next boundary is one master loop after the press");
+    else
+    {
+        int64_t d = ((B1 - B0) % M + M) % M;
+        d = std::min (d, M - d);
+        r.expectTrue (d <= 1, "grid NOT re-anchored: master boundaries / drum bars / the Free track stay where they were");
+    }
+
+    // ---- stop 120 ms early: 2 master loops
+    r.runUntil (1000.0 * (double) (press + 2 * M) / SR - 120.0);
+    r.expectState (1, LoopState::Recording, "still recording");
+    r.tap (1);
+    r.run (150);
+    r.expectState (1, LoopState::Playing, "closed");
+    const int64_t L = r.eng.getLoopEngine (1).getLoopLengthSamples();
+    r.expectNear ((double) L, (double) (2 * M), 1.0, "length snapped to 2 whole master loops", 1);
+    const auto on = r.loopOnset (1, 0.06f);
+    r.expectTrue (on >= 0 && on < 200, "the first note sits at the start of the loop (recording began at the press)", 1);
+
+    // ---- playback phase: the loop's downbeat keeps landing on press + k * length
+    int64_t wraps[2] = { -1, -1 };
+    int seen = 0;
+    int64_t prev = r.eng.getTrackState (1).playbackPos.load();
+    for (int guard = 0; guard < 100000 && seen < 2; ++guard)
+    {
+        r.renderBlock (r.nextBlockSize(), false);
+        const int64_t now = r.eng.getTrackState (1).playbackPos.load();
+        if (now < prev)
+            wraps[seen++] = r.pos - now;
+        prev = now;
+    }
+    for (int i = 0; i < seen; ++i)
+    {
+        int64_t d = ((wraps[i] - press) % L + L) % L;
+        d = std::min (d, L - d);
+        r.expectTrue (d <= 600, "loop downbeat lands on the press time + k x length");
+    }
+    r.expectTrue (seen == 2, "the loop wrapped twice");
+    r.run (1500);
+    r.expectSettled (name);
+    return r.finish();
+}
+
+// F2: pressing PLAY on a loop in another exclusive group still follows the group's timing (only record presses are instant)
+bool groupsInstantRecordPlayPressUnchanged()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("groups_instant_record_play_press_unchanged", c);
+    auto cfg = twoGroups (groups::Outgoing::Cut, groups::Timing::LoopEnd);
+    for (auto& gs : cfg.g) gs.instantRecord = true;
+    r.ctl->applyGroupsConfig (cfg);
+    recordFirstLoop (r, 0, 0, 2000);
+    laterLoop (r, 1, -100, 1, -20, false, 1);
+    r.run (500);
+    runPastBoundary (r);
+    r.guitar.setPhrase (2);
+    const int64_t press = r.pos;
+    r.tap (2);                                                      // B's recording: switches instantly
+    r.run (150);
+    r.expectState (2, LoopState::Recording, "track 3 records at once");
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "recording in B switched at its start");
+    r.runUntil (1000.0 * (double) (press + 2 * r.masterLen()) / SR - 120.0);
+    r.tap (2);
+    r.run (200);
+    r.expectNear ((double) r.eng.getLoopEngine (2).getLoopLengthSamples(), 2.0 * (double) r.masterLen(), 1.0, "2x master", 2);
+    r.run (800);
+    runUntilLive (r, 1, 100);
+    r.tap (0);                                                      // PLAY press on A's loop
+    r.run (100);
+    r.expectNear (r.eng.getGroups().queued(), 0, 0.1, "a play press queues A (NEXT), it does not switch now");
+    r.expectState (2, LoopState::Playing, "B keeps playing until its loop end");
+    runUntilLive (r, 0, 2.5 * (double) r.masterLen() / kMs);
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "A took over at B's loop end");
+    r.run (3000);
+    r.expectSettled ("end of play-press-unchanged");
+    return r.finish();
+}
+
+// F2: with "Record press switches" = like a normal press, the old behaviour is kept: the playing group is untouched until the boundary
+bool groupsInstantRecordOff()
+{
+    GigConfig c; c.blockSize = 256;
+    GigRig r ("groups_instant_record_off", c);
+    r.ctl->applyGroupsConfig (twoGroups (groups::Outgoing::Cut, groups::Timing::LoopEnd));   // instantRecord = false
+    recordFirstLoop (r, 0, 0, 2000);
+    runPastBoundary (r);
+    r.tap (2);
+    r.run (300);
+    r.expectState (2, LoopState::Armed, "armed, waits for the boundary");
+    r.expectState (0, LoopState::Playing, "group A keeps playing");
+    r.expectNear (r.eng.getGroups().current(), 0, 0.1, "still group A");
+    r.run ((double) r.masterLen() / kMs + 200.0);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "switched with the record start");
+    r.expectState (2, LoopState::Recording, "recording");
+    r.tap (2);
+    r.run (2500);
+    r.expectSettled ("end of instant-record-off");
+    return r.finish();
+}
+
 // A: drums are the count-in; the loop starts on their downbeat; the guitar loop never contains drums
-bool drumsCountInFirstLoop (int blockSize, const char* name)
+bool drumsCountInFirstLoop (int blockSize, const char* name, int pluginLatency = -1)
 {
     GigConfig c; c.blockSize = blockSize; c.discontinuity = false; c.drums = true;
     GigRig r (name, c);
+    FakeDrumInstrument* fakePlugin = nullptr;
+    if (pluginLatency >= 0)      // M17: the drums are played by a hosted instrument (fake) instead of the built-in kit
+    {
+        auto fake = std::make_unique<FakeDrumInstrument> (pluginLatency);
+        fakePlugin = fake.get();
+        r.expectTrue (r.eng.getDrums().instrument().install (std::move (fake), {}).isEmpty(), "fake drum plugin installed");
+        r.eng.getDrums().control().useInstrument.store (true);
+    }
     drumSetup (r, 1);
     r.guitar.setPhrase (0);
     r.run (777);
@@ -1275,6 +1451,11 @@ bool drumsCountInFirstLoop (int blockSize, const char* name)
     r.run (2500);
     r.expectTrue (r.drumPeak > 0.1f, "the drums were audible on the output");
     r.expectTrue (r.eng.getDrums().control().running.load(), "drums keep playing with the loops");
+    if (fakePlugin != nullptr)
+    {
+        r.expectTrue (! fakePlugin->noteOns.empty() && fakePlugin->noteOns.front().note == 36, "the groove's hits reached the plugin");
+        r.expectTrue (fakePlugin->blocks.load() > 0, "the plugin ran");
+    }
     r.expectSettled ("end of drums count-in");   // includes click-in-recording: no 1200/1800 Hz drum energy in any loop
     return r.finish();
 }
@@ -1512,6 +1693,8 @@ const Scenario kScenarios[] = {
     S ("count_in_first_loop_odd_block",       countIn (97, "count_in_first_loop_odd_block")),
     S ("drums_count_in_first_loop",           drumsCountInFirstLoop (256, "drums_count_in_first_loop")),
     S ("drums_count_in_first_loop_odd_block", drumsCountInFirstLoop (97, "drums_count_in_first_loop_odd_block")),
+    S ("drums_plugin_count_in",               drumsCountInFirstLoop (256, "drums_plugin_count_in", 240)),
+    S ("drums_plugin_count_in_odd_block",     drumsCountInFirstLoop (97, "drums_plugin_count_in_odd_block", 0)),
     S ("drums_locked_fills",                  drumsLockedFills()),
     S ("drums_tempo_lock",                    drumsTempoLock()),
     S ("drums_join_and_fill",                 drumsJoinAndFill()),
@@ -1530,6 +1713,11 @@ const Scenario kScenarios[] = {
     S ("groups_step_sequence",                groupsStepSequence()),
     S ("groups_double_tap_immediate",         groupsDoubleTapImmediate()),
     S ("groups_record_inactive",              groupsRecordInactive()),
+    S ("groups_instant_record_alone",         groupsInstantRecord ("groups_instant_record_alone", 0)),
+    S ("groups_instant_record_free_track",    groupsInstantRecord ("groups_instant_record_free_track", 1)),
+    S ("groups_instant_record_drums",         groupsInstantRecord ("groups_instant_record_drums", 2)),
+    S ("groups_instant_record_play_press_unchanged", groupsInstantRecordPlayPressUnchanged()),
+    S ("groups_instant_record_off",           groupsInstantRecordOff()),
     S ("groups_overdub_while_queued",         groupsOverdubWhileQueued()),
     S ("tone_switch_playback_overdub",        toneSwitching (256, false, "tone_switch_playback_overdub")),
     S ("tone_switch_quantized",               toneQuantized()),

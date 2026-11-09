@@ -28,7 +28,7 @@ N rank groups (the layers) and up to R evenly spaced members of each group are t
 piece (whisker hits are recorded much quieter). `tools/drums/build_kits.py` reproduces everything (DrumGizmo zips are read with HTTP
 range requests: only the needed prefix of each hit is fetched; `--cache` keeps the mixed hits).
 
-Sizes and layers: see `Assets/Drums/CREDITS.md` (total well inside the 150 MB budget). Kits load lazily: `DrumController` decodes only the
+Sizes: Studio 16.6 MB, Rock 24.6, Vintage 22.4, Jazz 16.8, Electro 4.6 (total 83 MB of the 150 MB budget). Kits load lazily: `DrumController` decodes only the
 selected kit on its worker thread; `kMaxKitFrames` is 128 MB of float stereo.
 
 ## 2. Sampler (`DrumSampler`)
@@ -45,14 +45,15 @@ selected kit on its worker thread; `kMaxKitFrames` is 128 MB of float stereo.
 ## 3. Drum bus (`DrumBus`, after the source)
 
 `low cut 38 Hz -> low shelf / high shelf / presence peak (TONE) -> glue compressor (2:1..3.5:1, soft knee, 25/180 ms) + parallel fast
-compressor (12:1, 2/80 ms) mixed by PUNCH + room reverb send (`juce::Reverb`, wet only) mixed by ROOM -> master level (LEVEL x 1.2) -> soft clip`.
+compressor (12:1, 2/80 ms) mixed by PUNCH + room reverb send (`juce::Reverb`, wet only) mixed by ROOM -> master level (LEVEL x 0.9; x1.2 with the bus bypassed) -> soft clip`.
 The sampler renders at gain 1 into `busL/busR`; a hosted drum plugin must sum into the same buffers so the bus processes both.
 Macros 0..1 (`room`, `punch`, `tone`) are smoothed (~50 ms, once per 256-sample chunk) and a negative value means "the kit's `bus` preset"
 (each `kit.json` has one). `DrumSettings` persists them (+ `humanise`) only when the user changed them (old files load unchanged).
 Real-time: everything is allocated in `prepare()`; filter state is double and flushed, `ScopedNoDenormals`, non-finite input becomes 0, a
 tail gate skips all processing (and outputs exact silence) 5 s after the input went quiet, output is soft-clipped to < 1.
 UI: DRUM MIX (ROOM / PUNCH / TONE knobs) and HUMANISE on the Drums page right panel.
-`DrumControl::busBypass` (tests only) skips the bus so timing tests can read exact onsets.
+`DrumControl::busBypass` (`DrumSettings::busBypass`, the BUS ON/OFF pill on the Drums page) skips the bus - for drum plugins with their own mixer; LEVEL and the safety soft clip still apply. Tests also use it to read exact onsets.
+With M17 the bus sits after `SourceSink`: the sampler and the hosted instrument both sum into `busL/busR` before it, so ROOM / PUNCH / TONE work for plugin drums too.
 
 ## 4. Tests
 

@@ -443,6 +443,9 @@ void testSettingsMixFields()
     CHECK (plain.room < 0.0f && plain.punch < 0.0f && plain.tone < 0.0f && std::fabs (plain.humanise - 0.3f) < 1e-6f);
     DrumSettings wild;
     CHECK (DrumSettings::fromVar (juce::JSON::parse (R"({"room":7,"punch":-3,"tone":"x","humanise":99})"), wild));
+    s.busBypass = true;
+    CHECK (DrumSettings::fromVar (s.toVar(), t) && t.busBypass && t == s);
+    CHECK (! plain.busBypass);
     CHECK (wild.room == 1.0f && wild.punch == 0.0f && wild.tone < 0.0f && wild.humanise == 1.0f);
 }
 } // namespace

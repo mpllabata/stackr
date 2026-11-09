@@ -1,10 +1,16 @@
 {
  "format": "stackr-kit",
- "version": 1,
+ "version": 2,
  "id": "electro",
- "name": "Electro kit",
+ "name": "Electro",
+ "order": 4,
  "licence": "CC0",
  "credit": "Synthesised by tools/drums/build_kits.py (CC0).",
+ "bus": {
+  "room": 0.15,
+  "punch": 0.5,
+  "tone": 0.6
+ },
  "pieces": [
   {
    "note": 36,
@@ -12,21 +18,43 @@
    "gain": 0.75,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 24,
      "files": [
-      "36_electro_1.flac"
+      "36_1_1.flac",
+      "36_1_2.flac",
+      "36_1_3.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 52,
      "files": [
-      "36_electro_2.flac"
+      "36_2_1.flac",
+      "36_2_2.flac",
+      "36_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 80,
+     "files": [
+      "36_3_1.flac",
+      "36_3_2.flac",
+      "36_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 104,
+     "files": [
+      "36_4_1.flac",
+      "36_4_2.flac",
+      "36_4_3.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "36_electro_3.flac"
+      "36_5_1.flac",
+      "36_5_2.flac",
+      "36_5_3.flac"
      ]
     }
    ]
@@ -39,19 +67,22 @@
     {
      "maxVelocity": 40,
      "files": [
-      "37_electro_1.flac"
+      "37_1_1.flac",
+      "37_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "37_electro_2.flac"
+      "37_2_1.flac",
+      "37_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "37_electro_3.flac"
+      "37_3_1.flac",
+      "37_3_2.flac"
      ]
     }
    ]
@@ -62,21 +93,43 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 24,
      "files": [
-      "38_electro_1.flac"
+      "38_1_1.flac",
+      "38_1_2.flac",
+      "38_1_3.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 52,
      "files": [
-      "38_electro_2.flac"
+      "38_2_1.flac",
+      "38_2_2.flac",
+      "38_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 80,
+     "files": [
+      "38_3_1.flac",
+      "38_3_2.flac",
+      "38_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 104,
+     "files": [
+      "38_4_1.flac",
+      "38_4_2.flac",
+      "38_4_3.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "38_electro_3.flac"
+      "38_5_1.flac",
+      "38_5_2.flac",
+      "38_5_3.flac"
      ]
     }
    ]
@@ -87,21 +140,35 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 32,
      "files": [
-      "42_electro_1.flac"
+      "42_1_1.flac",
+      "42_1_2.flac",
+      "42_1_3.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 64,
      "files": [
-      "42_electro_2.flac"
+      "42_2_1.flac",
+      "42_2_2.flac",
+      "42_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "42_3_1.flac",
+      "42_3_2.flac",
+      "42_3_3.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "42_electro_3.flac"
+      "42_4_1.flac",
+      "42_4_2.flac",
+      "42_4_3.flac"
      ]
     }
    ]
@@ -114,19 +181,22 @@
     {
      "maxVelocity": 40,
      "files": [
-      "43_electro_1.flac"
+      "43_1_1.flac",
+      "43_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "43_electro_2.flac"
+      "43_2_1.flac",
+      "43_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "43_electro_3.flac"
+      "43_3_1.flac",
+      "43_3_2.flac"
      ]
     }
    ]
@@ -137,21 +207,17 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 64,
      "files": [
-      "44_electro_1.flac"
-     ]
-    },
-    {
-     "maxVelocity": 90,
-     "files": [
-      "44_electro_2.flac"
+      "44_1_1.flac",
+      "44_1_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "44_electro_3.flac"
+      "44_2_1.flac",
+      "44_2_2.flac"
      ]
     }
    ]
@@ -160,23 +226,27 @@
    "note": 46,
    "chokeGroup": 1,
    "gain": 1.0,
+   "releaseMs": 60,
    "layers": [
     {
      "maxVelocity": 40,
      "files": [
-      "46_electro_1.flac"
+      "46_1_1.flac",
+      "46_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "46_electro_2.flac"
+      "46_2_1.flac",
+      "46_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "46_electro_3.flac"
+      "46_3_1.flac",
+      "46_3_2.flac"
      ]
     }
    ]
@@ -189,19 +259,22 @@
     {
      "maxVelocity": 40,
      "files": [
-      "47_electro_1.flac"
+      "47_1_1.flac",
+      "47_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "47_electro_2.flac"
+      "47_2_1.flac",
+      "47_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "47_electro_3.flac"
+      "47_3_1.flac",
+      "47_3_2.flac"
      ]
     }
    ]
@@ -214,19 +287,22 @@
     {
      "maxVelocity": 40,
      "files": [
-      "49_electro_1.flac"
+      "49_1_1.flac",
+      "49_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "49_electro_2.flac"
+      "49_2_1.flac",
+      "49_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "49_electro_3.flac"
+      "49_3_1.flac",
+      "49_3_2.flac"
      ]
     }
    ]
@@ -239,19 +315,22 @@
     {
      "maxVelocity": 40,
      "files": [
-      "50_electro_1.flac"
+      "50_1_1.flac",
+      "50_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "50_electro_2.flac"
+      "50_2_1.flac",
+      "50_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "50_electro_3.flac"
+      "50_3_1.flac",
+      "50_3_2.flac"
      ]
     }
    ]
@@ -264,19 +343,22 @@
     {
      "maxVelocity": 40,
      "files": [
-      "51_electro_1.flac"
+      "51_1_1.flac",
+      "51_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "51_electro_2.flac"
+      "51_2_1.flac",
+      "51_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "51_electro_3.flac"
+      "51_3_1.flac",
+      "51_3_2.flac"
      ]
     }
    ]

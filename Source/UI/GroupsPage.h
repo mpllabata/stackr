@@ -55,12 +55,12 @@ private:
     std::array<std::unique_ptr<GroupCard>, groups::MAX_GROUPS> cards;
     std::array<std::unique_ptr<ModeBox>, 3> modeBoxes;
     juce::TextEditor nameEditor;
-    miggy::deck::PillRow timing, outgoing, incoming, repeats, after, advance, endOfList, fade;
+    miggy::deck::PillRow timing, outgoing, recordSwitch, incoming, repeats, after, advance, endOfList, fade;
 
     // layout (page coordinates), filled by resized()
     juce::Rectangle<int> headerArea, leftCard, tracksArea, middleCard, rightCard;
     juce::Rectangle<int> letterBox, sentenceBox;
-    std::array<juce::Rectangle<int>, 8> labelAt;
+    std::array<juce::Rectangle<int>, 9> labelAt;
     juce::Rectangle<int> fadeLabel, incomingLabel;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (GroupsPage)

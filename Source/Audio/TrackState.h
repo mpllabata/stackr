@@ -56,6 +56,10 @@ struct TrackState
     // Message thread -> audio thread (RC sync, see RcSync.h).
     // armSerial bumps on every queued record start so the audio thread resolves it exactly once.
     std::atomic<int>  armSerial { 0 };
+    // How the Armed start is planned (set BEFORE armSerial bumps): 0 = next master boundary (RC sync),
+    // 1 = at the press (record press that switches an exclusive group instantly), 2 = at the press and the
+    // master clock restarts at the recording's start (when nothing else - no Free track, no drums - plays).
+    std::atomic<int>  armMode { 0 };
     // Set when a synced (queued-start) recording closes: audio thread sets the playhead to
     // recordedSamples % loopLength instead of 0, keeping the loop on the master timeline.
     std::atomic<bool> alignAfterRecord { false };
