@@ -812,12 +812,15 @@ void LoopEngine::stopRecordingAndPlay()
     captureBaseLayerSnapshot();
 }
 
-void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier)
+void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier, bool nearest)
 {
     // Any whole number of master loops that fits the buffer (no fixed multiplier cap).
     const int64_t fits = masterLength > 0 ? static_cast<int64_t> (loopBuf.getNumSamples()) / masterLength : 1;
     const int cap = static_cast<int> (std::clamp<int64_t> (std::min<int64_t> (fits, maxMultiplier), 1, std::numeric_limits<int>::max()));
-    loopLengthSamples = masterLength * quantizedMultiplier (recordedSamples, masterLength, cap);
+    const int64_t mult = nearest && masterLength > 0
+                             ? std::clamp<int64_t> ((recordedSamples + masterLength / 2) / masterLength, 1, cap)
+                             : quantizedMultiplier (recordedSamples, masterLength, cap);
+    loopLengthSamples = masterLength * mult;
 
     // Clamp to what we actually have buffer space for
     if (loopLengthSamples > static_cast<int64_t> (loopBuf.getNumSamples()))

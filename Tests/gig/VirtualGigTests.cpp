@@ -1350,6 +1350,166 @@ bool groupsInstantRecord (const char* name, int mode)
     return r.finish();
 }
 
+//==============================================================================
+// F3: record handoff. Track 1 (group A, Exclusive) is still RECORDING (or overdubbing) when the player presses record on
+// track 2 (group B, Exclusive): ONE press closes track 1 at that sample, stops group A (10 ms fade) and starts track 2.
+// kind 0 = track 1's FIRST loop (no master yet), 1 = overdubbing a loop, 2 = a later loop recording (stopFrac x master long),
+// viaPedal false = the keyboard / UI entry point (handleMainButtonTap) instead of the pedal recognizer.
+bool groupsRecordHandoff (const char* name, int kind, double stopFrac, bool viaPedal)
+{
+    GigConfig c; c.blockSize = 256; c.latencyMs = 10.0;
+    GigRig r (name, c);
+    groups::GroupsConfig cfg;
+    cfg.groupOf = { 0, 0, 1, 1 };            // tracks 1-2 = A, 3-4 = B (kind 0/1 use track 1 -> track 3, kind 2 uses track 2 -> track 3)
+    cfg.g[0].mode = cfg.g[1].mode = groups::Mode::Exclusive;      // instantRecord defaults to true
+    r.ctl->applyGroupsConfig (cfg);
+    const auto press = [&] (int t) { if (viaPedal) r.tap (t); else r.ctl->handleMainButtonTap (t); };
+
+    int rec = 0;                              // the track that is recording / overdubbing when the press comes
+    int64_t t0 = 0, M = 0, pressPos = 0;
+    if (kind == 0)
+    {
+        r.guitar.setPhrase (0);
+        r.run (30);
+        t0 = r.pos;
+        press (0);
+        r.run (1700);
+        r.expectState (0, LoopState::Recording, "track 1 is recording its first loop (no master yet)");
+        r.expectTrue (r.masterLen() == 0, "no master yet");
+    }
+    else
+    {
+        recordFirstLoop (r, 0, 0, 2000);
+        M = r.masterLen();
+        r.expectState (0, LoopState::Playing, "track 1 is a loop");
+        r.run (600);                                                          // outside the pedal's double-tap window
+        runPastBoundary (r);
+        if (kind == 1)
+        {
+            r.guitar.setPhrase (2);
+            press (0);
+            r.run (700);
+            r.expectState (0, LoopState::Overdubbing, "track 1 is overdubbing");
+        }
+        else
+        {
+            rec = 1;
+            const int64_t B = r.nextBoundarySample();
+            r.guitar.setPhrase (2);
+            r.runUntil (1000.0 * (double) B / SR - 100.0);
+            press (1);                                                        // early arm: starts at the boundary
+            r.runUntil (1000.0 * (double) (B + (int64_t) (stopFrac * (double) M)) / SR);
+            r.expectState (1, LoopState::Recording, "track 2 is recording a later loop");
+            t0 = B;
+        }
+    }
+
+    // ---- the press on track 3 (group B, empty)
+    r.guitar.setPhrase (3);
+    pressPos = r.pos;
+    const int64_t B0 = kind == 0 ? 0 : r.nextBoundarySample();
+    r.guitarAt (pressPos + r.samplesOf (c.latencyMs), [&r] { r.guitar.pluck (440.0, 0.5f); });
+    press (2);
+    r.run (45);
+    r.expectNear (r.eng.getGroups().current(), 1, 0.1, "group B live at once");
+    r.expectTrue (r.eng.getGroups().queued() < 0, "nothing left queued");
+    r.expectState (rec, LoopState::Stopped, "track 1/2 closed at the press and stopped within the fade (keeps its content)");
+    r.expectState (2, LoopState::Recording, "track 3 records right away");
+    const auto closedLen = r.eng.getLoopEngine (rec).getLoopLengthSamples();
+    r.expectTrue (closedLen > 0, "the closed loop keeps its content");
+    if (kind == 0)
+    {
+        r.expectNear ((double) closedLen, (double) (pressPos - t0), 2.0 * c.blockSize, "first loop: length = the press point", 0);
+        r.expectTrue (r.masterLen() == closedLen, "the first loop became the master");
+        M = r.masterLen();
+    }
+    else if (kind == 1)
+    {
+        r.expectTrue (r.eng.getLoopEngine (0).getLayerSnapshots().size() == 2, "the overdub layer was committed at the press", 0);
+        r.expectNear ((double) closedLen, (double) M, 1.0, "overdubbed loop keeps its length", 0);
+    }
+    else
+    {
+        const int64_t k = std::max<int64_t> (1, (int64_t) std::floor (stopFrac + 0.5));
+        r.expectNear ((double) closedLen, (double) (k * M), 1.0, "later loop: closed at the press, length = NEAREST master multiple", 1);
+    }
+    (void) B0;
+
+    // ---- stop track 3 120 ms before 2 master loops: length 2 x master, downbeat on the press
+    r.runUntil (1000.0 * (double) (pressPos + 2 * M) / SR - 120.0);
+    r.expectState (2, LoopState::Recording, "still recording");
+    press (2);
+    r.run (150);
+    r.expectState (2, LoopState::Playing, "closed");
+    const int64_t L = r.eng.getLoopEngine (2).getLoopLengthSamples();
+    r.expectNear ((double) L, (double) (2 * M), 1.0, "track 3 length snapped to 2 master loops", 2);
+    const auto on = r.loopOnset (2, 0.06f);
+    r.expectTrue (on >= 0 && on < 200, "track 3's first note sits at the start of its loop", 2);
+    r.expectState (rec, LoopState::Stopped, "group A stays stopped");
+
+    int64_t wraps[2] = { -1, -1 };
+    int seen = 0;
+    int64_t prev = r.eng.getTrackState (2).playbackPos.load();
+    for (int guard = 0; guard < 100000 && seen < 2; ++guard)
+    {
+        r.renderBlock (r.nextBlockSize(), false);
+        const int64_t now = r.eng.getTrackState (2).playbackPos.load();
+        if (now < prev) wraps[seen++] = r.pos - now;
+        prev = now;
+    }
+    for (int i = 0; i < seen; ++i)
+    {
+        int64_t d = ((wraps[i] - pressPos) % L + L) % L;
+        d = std::min (d, L - d);
+        r.expectTrue (d <= 600, "track 3's downbeat lands on the press + k x length", 2);
+    }
+    r.expectTrue (seen == 2, "track 3 wrapped twice");
+
+    // phase lock: both loops share the master timeline (track 3's origin is the press = the new cycle's start)
+    const int64_t o2 = r.eng.getLoopEngine (2).getPhaseOrigin();
+    std::printf ("  handoff phase: press clock origin of track 3 = %lld, closed loop origin = %lld, M = %lld\n",
+                 (long long) o2, (long long) r.eng.getLoopEngine (rec).getPhaseOrigin(), (long long) M);
+    if (kind == 0)
+    {
+        int64_t d = ((o2 - r.eng.getLoopEngine (0).getPhaseOrigin()) % M + M) % M;
+        d = std::min (d, M - d);
+        r.expectTrue (d <= 600, "phase-locked: track 3's phase origin = the first loop's end = start of the new master cycle");
+    }
+    r.run (1500);
+    r.expectSettled (name);
+    return r.finish();
+}
+
+// F3: A Free + B Exclusive: A keeps playing (Free is never stopped; documented) and the hint flag is set
+bool groupsFreeSiblingHint()
+{
+    GigConfig c; c.blockSize = 256; c.latencyMs = 10.0;
+    GigRig r ("groups_free_sibling_hint", c);
+    groups::GroupsConfig cfg;
+    cfg.groupOf = { 0, 1, 0, 0 };
+    cfg.g[0].mode = groups::Mode::Free;
+    cfg.g[1].mode = groups::Mode::Exclusive;
+    r.ctl->applyGroupsConfig (cfg);
+    r.expectNear (r.ctl->exclusiveHintGroup, 0, 0.1, "hint: group A is Free next to a lone Exclusive group");
+
+    recordFirstLoop (r, 0, 0, 2000);
+    r.expectState (0, LoopState::Playing, "track 1 (Free) loops");
+    runPastBoundary (r);
+    r.guitar.setPhrase (2);
+    r.tap (1);
+    r.run (80);
+    r.expectState (0, LoopState::Playing, "Free group A keeps playing through the press (by design)");
+    r.expectState (1, LoopState::Armed == r.eng.getLoopEngine (1).getState() ? LoopState::Armed : LoopState::Recording, "track 2 records");
+
+    // one click on the hint makes A Exclusive too: no hint any more
+    auto c2 = r.ctl->groupsConfig;
+    c2.g[0].mode = groups::Mode::Exclusive;
+    r.ctl->applyGroupsConfig (c2);
+    r.expectNear (r.ctl->exclusiveHintGroup, -1, 0.1, "hint cleared once both groups are Exclusive");
+    r.run (500);
+    return r.finish();
+}
+
 // F2: pressing PLAY on a loop in another exclusive group still follows the group's timing (only record presses are instant)
 bool groupsInstantRecordPlayPressUnchanged()
 {
@@ -1716,6 +1876,12 @@ const Scenario kScenarios[] = {
     S ("groups_instant_record_alone",         groupsInstantRecord ("groups_instant_record_alone", 0)),
     S ("groups_instant_record_free_track",    groupsInstantRecord ("groups_instant_record_free_track", 1)),
     S ("groups_instant_record_drums",         groupsInstantRecord ("groups_instant_record_drums", 2)),
+    S ("groups_handoff_first_loop",           groupsRecordHandoff ("groups_handoff_first_loop", 0, 0.0, true)),
+    S ("groups_handoff_first_loop_keyboard",  groupsRecordHandoff ("groups_handoff_first_loop_keyboard", 0, 0.0, false)),
+    S ("groups_handoff_overdub",              groupsRecordHandoff ("groups_handoff_overdub", 1, 0.0, true)),
+    S ("groups_handoff_later_loop_trim",      groupsRecordHandoff ("groups_handoff_later_loop_trim", 2, 2.3, true)),
+    S ("groups_handoff_later_loop_pad",       groupsRecordHandoff ("groups_handoff_later_loop_pad", 2, 2.7, true)),
+    S ("groups_free_sibling_hint",            groupsFreeSiblingHint()),
     S ("groups_instant_record_play_press_unchanged", groupsInstantRecordPlayPressUnchanged()),
     S ("groups_instant_record_off",           groupsInstantRecordOff()),
     S ("groups_overdub_while_queued",         groupsOverdubWhileQueued()),

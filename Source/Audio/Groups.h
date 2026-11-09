@@ -540,6 +540,22 @@ inline int64_t changeOffset (int timing, const BlockCtx& ctx, int cycle) noexcep
 }
 
 //------------------------------------------------------------------------------
+/** Hint: exactly one Exclusive/Step group has tracks and a Free group has tracks too. Free groups play through and are
+    never stopped by a switch, so the user probably wants that group Exclusive as well. Returns the Free group (the
+    first one), or -1 for no hint. Pure; the UI shows "make it Exclusive too?" with a one-click button. */
+inline int freeSiblingHint (const GroupsConfig& c) noexcept
+{
+    int setGroups = 0, freeGroup = -1;
+    for (int g = 0; g < MAX_GROUPS; ++g)
+    {
+        if (c.trackCount (g) == 0) continue;
+        if (c.inSet (g)) ++setGroups;
+        else if (freeGroup < 0) freeGroup = g;
+    }
+    return setGroups == 1 ? freeGroup : -1;
+}
+
+//------------------------------------------------------------------------------
 // Press planning (message thread): what a track press does about groups.
 
 enum class PressPlan
@@ -549,6 +565,7 @@ enum class PressPlan
     QueueOnly,               ///< queue a change to the track's group; the change itself starts the track
     CancelQueueThenProceed,  ///< drop the pending change, then the normal action
     CancelQueueOnly,         ///< toggle the pending change off; no track action
+    HandoffThenProceed,      ///< record press on an EMPTY track while another set group RECORDS: close that recording at the press, then QueueThenProceed
     Refuse                   ///< a recording is in progress in another set group: ignore (stage-safe)
 };
 
@@ -563,7 +580,7 @@ inline PressPlan planPress (const GroupsConfig& c, int track, LoopState state,
         return queued >= 0 ? PressPlan::CancelQueueThenProceed : PressPlan::Proceed;
 
     if (otherSetGroupRecording)
-        return PressPlan::Refuse;
+        return state == LoopState::Empty && c.g[(size_t) grp].instantRecord ? PressPlan::HandoffThenProceed : PressPlan::Refuse;
 
     if (queued == grp)
     {
