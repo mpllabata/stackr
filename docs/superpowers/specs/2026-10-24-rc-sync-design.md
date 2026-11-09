@@ -52,7 +52,7 @@ length is published (`setMasterLength`, message thread) the clock syncs to the m
    than the compensated capture start) lines the compensated recording up with the master as heard.
 7. **Resume** rejoins the running timeline in both stop modes (without a timeline: ResetToStart -> 0,
    ResumeFromPosition -> keeps position). After an idle period the clock restarts at 0, so master
-   phase (mod M) is preserved but the cycle parity of 2x/4x loops is arbitrary.
+   phase (mod M) is preserved (N is any whole number >= 1, e.g. a 17-bar take over a 1-bar master keeps its silent last bar) but the cycle parity of 2x/4x loops is arbitrary.
 8. **Stale arm.** While Armed, if the timeline stops or the master disappears, the start fires
    immediately (its own origin = current clock). Stop button, Space and `LoopEngine::stop()` cancel an Armed track.
 

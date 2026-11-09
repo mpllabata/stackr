@@ -424,6 +424,7 @@ endif()
 set(VIRTUAL_GIG_SCENARIOS
     basic_record_overdub_undo_redo transitions_click_free clear_5_minute_loop pedal_gestures
     rc_sync_early_late_1x_2x_3x rc_sync_with_latency_compensation
+    long_loop_over_short_master_early long_loop_over_short_master_ontime long_loop_over_short_master_late
     count_in_first_loop count_in_first_loop_odd_block
     drums_count_in_first_loop drums_count_in_first_loop_odd_block drums_locked_fills drums_tempo_lock drums_join_and_fill drums_12_8_count_in_fills
     groups_exclusive_switching groups_rapid_toggle

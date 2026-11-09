@@ -18,7 +18,7 @@ namespace session
 {
 constexpr int  FORMAT_VERSION = 1;
 constexpr int  NUM_TRACKS     = 4;
-constexpr int  MAX_MULTIPLIER = 8;
+constexpr int  MAX_MULTIPLIER = 100000;   // sanity bound only; the real limit is the max loop length
 constexpr const char* FORMAT_TAG = "stackr-session";
 constexpr const char* SESSION_JSON = "session.json";
 constexpr const char* EXTENSION = "stackr";

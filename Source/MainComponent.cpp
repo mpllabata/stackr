@@ -329,7 +329,7 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         // queued for the next master boundary (Boss RC style, sample-accurate in the audio thread).
         if (masterLoopLength > 0)
         {
-            le.armRecordingAtBoundary();
+            le.armRecordingAtBoundary (masterLoopLength);
         }
         else
         {
@@ -407,8 +407,8 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         }
         else
         {
-            // Subsequent tracks snap to nearest multiple of master length (1x-8x)
-            le.stopRecordingQuantized (masterLoopLength, 8);
+            // Subsequent tracks snap to a whole number of master loops (any N >= 1 that fits the buffer)
+            le.stopRecordingQuantized (masterLoopLength);
         }
         rebuildLayerThumbnails (trackIndex);
         updateTrackVisibility();
@@ -1379,6 +1379,24 @@ void MainComponent::timerCallback()
 
         // (lane motion -- playhead, state colour, pulses -- is driven by the display-refresh clock in PlayView)
         juce::ignoreUnused (frac, undoA, redoA);
+
+        // A recorded track shows its real length in master loops ("17x"); a cleared one drops back to 1x.
+        if (state != LoopState::Empty && masterLoopLength > 0 && len > 0)
+        {
+            const int m = (int) std::max<int64_t> (1, (len + masterLoopLength / 2) / masterLoopLength);
+            if (trackMultiplier[t] != m)
+            {
+                trackMultiplier[t] = m;
+                trackRows[t]->setMultiplier (m);
+            }
+            multiplierFromLoop[t] = true;
+        }
+        else if (state == LoopState::Empty && multiplierFromLoop[t])
+        {
+            multiplierFromLoop[t] = false;
+            trackMultiplier[t] = 1;
+            trackRows[t]->setMultiplier (1);
+        }
         trackRows[t]->setReferenceLength (masterLoopLength * trackMultiplier[t]);
 
         // A group change ended this track's overdub on the audio thread: refresh its layer view.
