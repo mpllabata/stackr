@@ -34,6 +34,11 @@ struct Guide
     without an artist or sound name is skipped (reported in `problems` when given). Never throws; garbage in -> empty list. */
 std::vector<Guide> parse (const juce::String& jsonText, juce::StringArray* problems = nullptr);
 
+/** True for the Guitar Rig 7 amplifier components (manual, Components Reference > Amplifiers). */
+bool isAmpComponent (const juce::String& name);
+/** Component families that belong BEFORE the amp in the chain: wah, fuzz, drive/distortion, boosters, compressors. */
+bool isPreAmpComponent (const juce::String& name);
+
 /** The artists in first-seen order (the list column). */
 juce::StringArray artistsOf (const std::vector<Guide>& guides);
 

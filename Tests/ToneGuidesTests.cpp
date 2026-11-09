@@ -76,6 +76,15 @@ static void testShippedFile()
         assert (! g.tags.isEmpty());
         for (const auto& b : g.chain)
             assert (b.settings.isNotEmpty());
+        // signal order: wah / fuzz / drive / booster / compressor never come after the amp
+        int ampAt = -1;
+        for (size_t i = 0; i < g.chain.size(); ++i)
+            if (ampAt < 0 && isAmpComponent (g.chain[i].component))
+                ampAt = (int) i;
+        assert (ampAt >= 0);
+        for (size_t i = 0; i < g.chain.size(); ++i)
+            if (isPreAmpComponent (g.chain[i].component))
+                assert ((int) i < ampAt);
         // every guide ends in a cabinet block
         assert (g.chain.back().component.containsIgnoreCase ("Cabinet"));
     }
