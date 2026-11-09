@@ -5,7 +5,7 @@ namespace miggy::deck
 {
 
 /** Stroke icons from the mockups (24x24 viewBox, no fill, round-less 1.8 stroke), built once as juce::Paths. */
-enum class Icon { Play, Songs, Tones, Groups, Pedal, Audio, Drums, ChevronLeft, ChevronRight, Search, Count };
+enum class Icon { Play, Songs, Tones, Groups, Pedal, Audio, Drums, Guides, ChevronLeft, ChevronRight, Search, Count };
 
 /** The icon's geometry in 24x24 space (built from the mockup SVG data). */
 const juce::Path& iconPath (Icon icon);

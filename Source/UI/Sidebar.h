@@ -7,7 +7,7 @@
 #include <memory>
 
 /** Pages of the app. The ORDER of this enum is only an id; the visual order of the sidebar is in Sidebar.cpp. */
-enum class Page { Play = 0, Groups, Songs, Tones, PedalSetup, Audio, Drums, Count };
+enum class Page { Play = 0, Groups, Songs, Tones, PedalSetup, Audio, Drums, ToneGuides, Count };
 
 //==============================================================================
 /**

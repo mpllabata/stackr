@@ -15,6 +15,7 @@ namespace
         { Page::Play,       dk::Icon::Play,   "Play" },
         { Page::Songs,      dk::Icon::Songs,  "Songs and set lists" },
         { Page::Tones,      dk::Icon::Tones,  "Tones" },
+        { Page::ToneGuides, dk::Icon::Guides, "Tone guides" },
         { Page::Drums,      dk::Icon::Drums,  "Drums" },
         { Page::Groups,     dk::Icon::Groups, "Groups and track settings" },
         { Page::PedalSetup, dk::Icon::Pedal,  "Pedal setup" },

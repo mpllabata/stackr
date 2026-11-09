@@ -26,6 +26,7 @@
 #include "UI/PedalSetupPage.h"
 #include "UI/AudioPage.h"
 #include "UI/DrumsPage.h"
+#include "UI/ToneGuidesPage.h"
 #include "UI/DrumIndicator.h"
 #include "Drums/DrumController.h"
 #include "Songs/SongController.h"
@@ -343,6 +344,7 @@ private:
     std::unique_ptr<AudioPage> audioPage;
     std::unique_ptr<drums::DrumController> drumController;
     std::unique_ptr<DrumsPage> drumsPage;
+    std::unique_ptr<ToneGuidesPage> toneGuidesPage;   // M19
     DrumIndicator drumIndicator;
     bool songSuppliedTempo = false;   ///< the last applied song carried a tempo (its BPM wins over the groove's)
 

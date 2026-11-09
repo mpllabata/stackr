@@ -30,6 +30,8 @@ namespace
           p.addPath (svg ("M8 8V5M16 8V5")); }
         // Audio: level bars
         { auto& p = a[(size_t) Icon::Audio]; p.addPath (svg ("M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2")); }
+        // Guides: an open book
+        { auto& p = a[(size_t) Icon::Guides]; p.addPath (svg ("M12 6v13M12 6C10 4.5 6.5 4 3.5 4.5v13.5c3-.5 6.5 0 8.5 1.5M12 6c2-1.5 5.5-2 8.5-1.5v13.5c-3-.5-6.5 0-8.5 1.5")); }
         // Drums (from Drums mockup)
         { auto& p = a[(size_t) Icon::Drums]; p.addEllipse (4.0f, 6.0f, 16.0f, 6.0f); p.addPath (svg ("M4 9v6c0 1.7 3.6 3 8 3s8-1.3 8-3V9")); p.addPath (svg ("M15 3l4-2M9 3L5 1")); }
         a[(size_t) Icon::ChevronLeft]  .addPath (svg ("M15 6l-6 6 6 6"));
