@@ -19,13 +19,8 @@ Kind kindOf (const juce::String& name)
 {
     if (name.containsIgnoreCase ("cabinet") || name.containsIgnoreCase ("control room"))
         return Kind::Cab;
-    static const char* amps[] = { "AC Box", "AC BOX XV", "Bass Invader", "Bass Pro", "Bass Rage", "Chicago", "Citrus", "Cool Plex",
-                                  "Fire Breather", "Fire Seeker", "Gratifier", "High White", "Hot Plex", "Hot Solo+", "Jazz Amp",
-                                  "Jump", "Lead 800", "Plex", "Rammfire", "Reverb Delight", "Super Fast 100", "Twang Reverb",
-                                  "Tweed Delight", "Tweedman", "Ultrasonic", "Van 51" };
-    for (auto* a : amps)
-        if (name.equalsIgnoreCase (a))
-            return Kind::Amp;
+    if (toneguides::isAmpComponent (name))
+        return Kind::Amp;
     return Kind::Pedal;
 }
 

@@ -40,6 +40,26 @@ bool Guide::matches (const juce::String& needle) const
     return false;
 }
 
+bool isAmpComponent (const juce::String& name)
+{
+    static const char* amps[] = { "AC Box", "AC BOX XV", "Bass Invader", "Bass Pro", "Bass Rage", "Chicago", "Citrus", "Cool Plex",
+                                  "Fire Breather", "Fire Seeker", "Gratifier", "High White", "Hot Plex", "Hot Solo+", "Jazz Amp",
+                                  "Jump", "Lead 800", "Plex", "Rammfire", "Reverb Delight", "Super Fast 100", "Twang Reverb",
+                                  "Tweed Delight", "Tweedman", "Ultrasonic", "Van 51" };
+    for (auto* a : amps)
+        if (name.equalsIgnoreCase (a))
+            return true;
+    return false;
+}
+
+bool isPreAmpComponent (const juce::String& name)
+{
+    for (auto* k : { "Wah", "Fuzz", "Skreamer", "Booster", "Distortion", "Compressor" })
+        if (name.containsIgnoreCase (k))
+            return true;
+    return name.equalsIgnoreCase ("Cat");
+}
+
 std::vector<Guide> parse (const juce::String& jsonText, juce::StringArray* problems)
 {
     std::vector<Guide> out;

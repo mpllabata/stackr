@@ -58,14 +58,14 @@
    "originalGear": "Gibson SG ('The Fool') or a Les Paul, neck pickup, guitar volume at 10 and tone knob rolled fully off for the thick, hollow 'woman tone'. Marshall JTM45 then a 100 W head into stacks, plugged into the Normal channel. Vox wah only for Tales of Brave Ulysses / White Room.",
    "grChain": [
     {
+     "component": "Cry Wah",
+     "settings": "Wah parked or rocked (optional)",
+     "note": "Only for White Room / Brave Ulysses; leave bypassed for the woman tone."
+    },
+    {
      "component": "Hot Plex",
      "settings": "Volume I 2, Volume II 8, Bass 6, Middle 6, Treble 3, Presence 2",
      "note": "Keep it dark; the tone knob on the guitar does the rest."
-    },
-    {
-     "component": "Cry Wah",
-     "settings": "Wah parked at heel-to-toe sweep (optional)",
-     "note": "Only for White Room / Brave Ulysses; leave bypassed for the woman tone."
     },
     {
      "component": "Matched Cabinet",
@@ -194,14 +194,14 @@
      "note": "Gives the front of the amp a push for singing lead."
     },
     {
+     "component": "Stoned Phaser",
+     "settings": "Rate slow, Color 5",
+     "note": "Before the amp, as a Uni-Vibe pedal would be: Uni-Vibe-ish swirl for the rhythm parts; bypass for the lead."
+    },
+    {
      "component": "High White",
      "settings": "Normal 7, Brilliant 0, Bass 5, Mid 6, Treble 5, Presence 4, Master 7",
      "note": "Hiwatt-style amp driven right at the edge of breakup."
-    },
-    {
-     "component": "Stoned Phaser",
-     "settings": "Rate slow, Color 5",
-     "note": "Uni-Vibe-ish swirl for the rhythm parts; bypass for the lead."
     },
     {
      "component": "Tape Echo",
@@ -280,14 +280,14 @@
    "originalGear": "Fender Stratocaster (sources differ: 1961 'red' or a 1968 serial), played mostly on the in-between positions (2 and 4). Brown early-60s Fender Vibrolux (about 30 W, two 6L6, one 12-inch, tremolo, no reverb), bright channel. Almost no effects.",
    "grChain": [
     {
-     "component": "Twang Reverb",
-     "settings": "Bright on, Bass 4, Middle 5, Treble 6, Reverb 0-1, Vibrato off, Volume 6",
-     "note": "Set Volume where the first strum just starts to break up."
-    },
-    {
      "component": "Stomp Compressor",
      "settings": "Sustain 2, Output 5",
      "note": "Optional: a touch of evenness for the fingerstyle."
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 4, Middle 5, Treble 6, Reverb 0-1, Vibrato off, Volume 6",
+     "note": "Set Volume where the first strum just starts to break up."
     },
     {
      "component": "Matched Cabinet",
@@ -488,7 +488,7 @@
     {
      "component": "Ensemble",
      "settings": "Chorus/Vibrato = Chorus, Intensity 7, Rate 3, Depth 6",
-     "note": "CE-3 stand-in. High depth with a slow rate gives the seasick shimmer."
+     "note": "CE-3 stand-in, in front of the amp because Mac runs the pedal into the JC-120 input (deliberate). High depth with a slow rate gives the seasick shimmer."
     },
     {
      "component": "Jazz Amp",
@@ -541,7 +541,7 @@
     {
      "component": "Vintage Vibrato",
      "settings": "Mode vibrato, Rate 4, Blend 50%",
-     "note": "Shaker-style wobble; use a little."
+     "note": "Shaker-style wobble; in front of the amp like the pedal (deliberate). Use a little."
     },
     {
      "component": "Jazz Amp",
