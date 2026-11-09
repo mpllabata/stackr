@@ -1,10 +1,16 @@
 {
  "format": "stackr-kit",
- "version": 1,
+ "version": 2,
  "id": "muldjord",
- "name": "Studio kit",
+ "name": "Studio",
+ "order": 0,
  "licence": "CC BY 4.0",
- "credit": "Drum samples provided by DrumGizmo.org. MuldjordKit by Lars Muldjord (FreePats build 2020-10-18), CC BY 4.0, trimmed and level-matched for Stackr.",
+ "credit": "Drum samples provided by DrumGizmo.org. MuldjordKit by Lars Muldjord (FreePats build 2020-10-18), CC BY 4.0, layered, trimmed and level-matched for Stackr.",
+ "bus": {
+  "room": 0.25,
+  "punch": 0.35,
+  "tone": 0.55
+ },
  "pieces": [
   {
    "note": 36,
@@ -12,21 +18,77 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 20,
      "files": [
-      "36_kdruml_1.flac"
+      "36_1_1.flac",
+      "36_1_2.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 45,
      "files": [
-      "36_kdruml_2.flac"
+      "36_2_1.flac",
+      "36_2_2.flac",
+      "36_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 70,
+     "files": [
+      "36_3_1.flac",
+      "36_3_2.flac",
+      "36_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 92,
+     "files": [
+      "36_4_1.flac",
+      "36_4_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 112,
+     "files": [
+      "36_5_1.flac",
+      "36_5_2.flac",
+      "36_5_3.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "36_kdruml_3.flac"
+      "36_6_1.flac",
+      "36_6_2.flac",
+      "36_6_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 37,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "37_1_1.flac",
+      "37_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "37_2_1.flac",
+      "37_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "37_3_1.flac",
+      "37_3_2.flac"
      ]
     }
    ]
@@ -37,21 +99,49 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 20,
      "files": [
-      "38_snare_1.flac"
+      "38_1_1.flac",
+      "38_1_2.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 45,
      "files": [
-      "38_snare_2.flac"
+      "38_2_1.flac",
+      "38_2_2.flac",
+      "38_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 70,
+     "files": [
+      "38_3_1.flac",
+      "38_3_2.flac",
+      "38_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 92,
+     "files": [
+      "38_4_1.flac",
+      "38_4_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 112,
+     "files": [
+      "38_5_1.flac",
+      "38_5_2.flac",
+      "38_5_3.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "38_snare_3.flac"
+      "38_6_1.flac",
+      "38_6_2.flac",
+      "38_6_3.flac"
      ]
     }
    ]
@@ -62,49 +152,47 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 24,
      "files": [
-      "42_hihatclosed_1.flac"
+      "42_1_1.flac",
+      "42_1_2.flac",
+      "42_1_3.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 52,
      "files": [
-      "42_hihatclosed_2.flac"
+      "42_2_1.flac",
+      "42_2_2.flac",
+      "42_2_3.flac"
      ]
     },
     {
-     "maxVelocity": 127,
+     "maxVelocity": 80,
      "files": [
-      "42_hihatclosed_3.flac"
-     ]
-    }
-   ]
-  },
-  {
-   "note": 46,
-   "chokeGroup": 1,
-   "gain": 1.0,
-   "layers": [
-    {
-     "maxVelocity": 40,
-     "files": [
-      "46_hihatopen_1.flac"
+      "42_3_1.flac",
+      "42_3_2.flac",
+      "42_3_3.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 104,
      "files": [
-      "46_hihatopen_2.flac"
+      "42_4_1.flac",
+      "42_4_2.flac",
+      "42_4_3.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "46_hihatopen_3.flac"
+      "42_5_1.flac",
+      "42_5_2.flac",
+      "42_5_3.flac"
      ]
     }
-   ]
+   ],
+   "releaseMs": 18
   },
   {
    "note": 43,
@@ -112,146 +200,31 @@
    "gain": 1.0,
    "layers": [
     {
-     "maxVelocity": 40,
+     "maxVelocity": 32,
      "files": [
-      "43_tom4_1.flac"
+      "43_1_1.flac",
+      "43_1_2.flac"
      ]
     },
     {
-     "maxVelocity": 90,
+     "maxVelocity": 64,
      "files": [
-      "43_tom4_2.flac"
+      "43_2_1.flac",
+      "43_2_2.flac"
      ]
     },
     {
-     "maxVelocity": 127,
+     "maxVelocity": 96,
      "files": [
-      "43_tom4_3.flac"
-     ]
-    }
-   ]
-  },
-  {
-   "note": 47,
-   "chokeGroup": 0,
-   "gain": 1.0,
-   "layers": [
-    {
-     "maxVelocity": 40,
-     "files": [
-      "47_tom2_1.flac"
-     ]
-    },
-    {
-     "maxVelocity": 90,
-     "files": [
-      "47_tom2_2.flac"
+      "43_3_1.flac",
+      "43_3_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "47_tom2_3.flac"
-     ]
-    }
-   ]
-  },
-  {
-   "note": 50,
-   "chokeGroup": 0,
-   "gain": 1.0,
-   "layers": [
-    {
-     "maxVelocity": 40,
-     "files": [
-      "50_tom1_1.flac"
-     ]
-    },
-    {
-     "maxVelocity": 90,
-     "files": [
-      "50_tom1_2.flac"
-     ]
-    },
-    {
-     "maxVelocity": 127,
-     "files": [
-      "50_tom1_3.flac"
-     ]
-    }
-   ]
-  },
-  {
-   "note": 49,
-   "chokeGroup": 0,
-   "gain": 0.9,
-   "layers": [
-    {
-     "maxVelocity": 40,
-     "files": [
-      "49_crashr_1.flac"
-     ]
-    },
-    {
-     "maxVelocity": 90,
-     "files": [
-      "49_crashr_2.flac"
-     ]
-    },
-    {
-     "maxVelocity": 127,
-     "files": [
-      "49_crashr_3.flac"
-     ]
-    }
-   ]
-  },
-  {
-   "note": 51,
-   "chokeGroup": 0,
-   "gain": 0.9,
-   "layers": [
-    {
-     "maxVelocity": 40,
-     "files": [
-      "51_rider_1.flac"
-     ]
-    },
-    {
-     "maxVelocity": 90,
-     "files": [
-      "51_rider_2.flac"
-     ]
-    },
-    {
-     "maxVelocity": 127,
-     "files": [
-      "51_rider_3.flac"
-     ]
-    }
-   ]
-  },
-  {
-   "note": 37,
-   "chokeGroup": 0,
-   "gain": 0.8,
-   "layers": [
-    {
-     "maxVelocity": 40,
-     "files": [
-      "37_snare_1.flac"
-     ]
-    },
-    {
-     "maxVelocity": 90,
-     "files": [
-      "37_snare_2.flac"
-     ]
-    },
-    {
-     "maxVelocity": 127,
-     "files": [
-      "37_snare_3.flac"
+      "43_4_1.flac",
+      "43_4_2.flac"
      ]
     }
    ]
@@ -259,24 +232,198 @@
   {
    "note": 44,
    "chokeGroup": 1,
-   "gain": 0.8,
+   "gain": 1.0,
    "layers": [
     {
      "maxVelocity": 40,
      "files": [
-      "44_hihatclosed_1.flac"
+      "44_1_1.flac",
+      "44_1_2.flac"
      ]
     },
     {
      "maxVelocity": 90,
      "files": [
-      "44_hihatclosed_2.flac"
+      "44_2_1.flac",
+      "44_2_2.flac"
      ]
     },
     {
      "maxVelocity": 127,
      "files": [
-      "44_hihatclosed_3.flac"
+      "44_3_1.flac",
+      "44_3_2.flac"
+     ]
+    }
+   ],
+   "releaseMs": 18
+  },
+  {
+   "note": 46,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 32,
+     "files": [
+      "46_1_1.flac",
+      "46_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 64,
+     "files": [
+      "46_2_1.flac",
+      "46_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "46_3_1.flac",
+      "46_3_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "46_4_1.flac",
+      "46_4_2.flac"
+     ]
+    }
+   ],
+   "releaseMs": 70
+  },
+  {
+   "note": 47,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 32,
+     "files": [
+      "47_1_1.flac",
+      "47_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 64,
+     "files": [
+      "47_2_1.flac",
+      "47_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "47_3_1.flac",
+      "47_3_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "47_4_1.flac",
+      "47_4_2.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 49,
+   "chokeGroup": 2,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "49_1_1.flac",
+      "49_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "49_2_1.flac",
+      "49_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "49_3_1.flac",
+      "49_3_2.flac"
+     ]
+    }
+   ],
+   "releaseMs": 280
+  },
+  {
+   "note": 50,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 32,
+     "files": [
+      "50_1_1.flac",
+      "50_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 64,
+     "files": [
+      "50_2_1.flac",
+      "50_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "50_3_1.flac",
+      "50_3_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "50_4_1.flac",
+      "50_4_2.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 51,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 32,
+     "files": [
+      "51_1_1.flac",
+      "51_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 64,
+     "files": [
+      "51_2_1.flac",
+      "51_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "51_3_1.flac",
+      "51_3_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "51_4_1.flac",
+      "51_4_2.flac"
      ]
     }
    ]

@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "UI/CreditsView.h"
 
 //==============================================================================
 MainComponent::MainComponent()
@@ -1786,6 +1787,7 @@ void MainComponent::setupSongs()
 
     addAndMakeVisible (sidebar);
     sidebar.onPageSelected = [this] (Page p) { showPage (p); };
+    sidebar.onAboutRequested = [this] { miggy::showCredits (drumController->library().root()); };
 
     // Overlays above the new siblings
     noDeviceLabel.toFront (false);

@@ -15,6 +15,8 @@ struct KitInfo
 {
     juce::String id, name, licence, credit;
     juce::File folder;
+    BusPreset bus;       ///< the drum-bus macros this kit starts from
+    int order = 100;     ///< pill order (the default kit is first)
 };
 
 //==============================================================================
@@ -59,8 +61,8 @@ public:
     using SampleLoader = std::function<bool (const juce::String& fileName, Sample& out)>;
     static std::unique_ptr<Kit> buildKit (const juce::var& kitJson, const SampleLoader& loadSample, double sampleRate, juce::String* error);
 
-    /** Total samples allowed in a kit (guards against absurd files): ~100 MB of float stereo. */
-    static constexpr int64_t kMaxKitFrames = 100LL * 1024 * 1024 / 8;
+    /** Total samples allowed in a kit (guards against absurd files): ~128 MB of float stereo (about 6 minutes at 44.1 kHz). */
+    static constexpr int64_t kMaxKitFrames = 128LL * 1024 * 1024 / 8;
 
 private:
     juce::File rootDir;

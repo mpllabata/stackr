@@ -35,17 +35,31 @@ notes are the drummers' own (no quantisation). Each GMD-derived groove names its
 
 ## Kits (Assets/Drums/Kits)
 
-**Studio kit** - *MuldjordKit* by Lars Muldjord (DrumGizmo), FreePats build 2020-10-18
-(https://github.com/freepats/muldjordkit), licensed under CC BY 4.0
-(`LICENSES/CC-BY-4.0.txt`; the kit's README is `LICENSES/MuldjordKit-README.txt`).
-**Drum samples provided by DrumGizmo.org.** (Attribution text requested by the kit author.)
-Changes made by Stackr: three velocity layers per piece selected, tails trimmed with a fade, converted from 24-bit to
-16-bit FLAC, level-matched per piece; the side stick and pedal hat are derived from the snare and closed-hat samples.
-Script: `tools/drums/build_kits.py`.
+All four acoustic kits are licensed under the Creative Commons Attribution 4.0 International licence (CC BY 4.0,
+`LICENSES/CC-BY-4.0.txt`). The licence of each was read from the kit's own README (copies in `LICENSES/`) and the
+DrumGizmo kit pages (https://drumgizmo.org/wiki/doku.php?id=kits). **Drum samples provided by DrumGizmo.org.** (Attribution text
+requested by the kit authors.)
 
-**Electro kit** - synthesised by `tools/drums/build_kits.py` (no third-party audio). CC0 / public domain.
+| Kit (pill) | Source | Size on disk |
+|---|---|---|
+| **Studio** (`muldjord`) | *MuldjordKit* by Lars Muldjord (DrumGizmo), FreePats stereo build 2020-10-18, https://github.com/freepats/muldjordkit (`LICENSES/MuldjordKit-README.txt`) | 16.6 MB |
+| **Rock** (`crocell`) | *CrocellKit* 1.1: kit by Crocell (crocell.dk), mics by Jacob Olsen / JBOSound, sampled and prepared by Lars Muldjord for DrumGizmo (`LICENSES/CrocellKit-README.txt`) | 24.6 MB |
+| **Vintage** (`drs`) | *DRSKit* 2.1: DRSDrums (Jes Eiler), kit and mic setup and sampling by Deva and Lars Muldjord, prepared for DrumGizmo by Lars Muldjord (`LICENSES/DRSKit-README.txt`) | 22.4 MB |
+| **Jazz** (`jazz`) | the same *DRSKit* 2.1 recordings, using the kit author's "whisker" hits (his `whiskers_only` jazz variant) | 16.8 MB |
+| **Electro** (`electro`) | synthesised by `tools/drums/build_kits.py` (no third-party audio), CC0 / public domain | 4.6 MB |
+
+**Changes made by Stackr** (CC BY 4.0 section 3(a)(1)(B)): for Rock, Vintage and Jazz every hit's 13 / 15 microphone channels are mixed
+to stereo with a fixed channel strip (close mics, overheads, room, panned as seen from the drummer's seat; snare-bottom and kick polarity
+matched), high-passed at 25 Hz, trimmed with a fade and written as 24-bit FLAC; velocity layers (3-6 per piece) and round-robin takes (2-3)
+are picked from the recordings by their own loudness ranking; each kit is scaled so its loudest hit peaks at -1 dBFS and the Jazz kit
+(and the side stick / pedal hat of the others) is levelled per piece. Studio: 3-6 layers x 2-3 takes chosen from the 10-16 levels of the stereo
+build, tails trimmed with a fade, 24-bit FLAC, the side stick and pedal hat derived from the snare and closed hat. At run time the app
+cross-fades velocity layers, normalises every kit to one loudness, and processes the output with a drum bus (EQ, compression, reverb).
+Script: `tools/drums/build_kits.py`.
 
 ## Not bundled
 
-Audiophob (CC0) was considered as the second kit; its licence could not be verified from a first-party source in
-this build, so the synthesised Electro kit is used instead.
+Audiophob (CC0) was considered earlier; its licence could not be verified from a first-party source. FreePats `colomboADK` is
+GPL-2.0 (not compatible), Hydrogen's GMRockKit / Black Pearl / Millo kits are GPL, circAfrique and BJA_Pacific are CC BY-SA
+(see `docs/superpowers/specs/2026-10-24-drums-research.md`). No brush multisample with a verified permissive licence was found; the Jazz kit
+is not claimed to be brushes.

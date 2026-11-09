@@ -31,6 +31,7 @@ struct InstrumentSettings
 
     JSON: { "grooveId": "funk-02", "start": "countin" | "first" | "pedal", "fillEvery": 0 | 4 | 8,
             "level": 0..1, "kit": "muldjord", "countInOnly": false,
+            "room": 0..1, "punch": 0..1, "tone": 0..1 (each omitted = the kit's preset), "humanise": 0..1, "busBypass": false,
             "instrument": { "use": true, "plugin": "<PLUGIN .../>", "state": "<base64>", "map": "gm" | "custom", "notes": [11 ints] } }
 */
 struct DrumSettings
@@ -41,6 +42,11 @@ struct DrumSettings
     float level = 0.7f;
     juce::String kitId;                    ///< empty = the library default
     bool countInOnly = false;              ///< drums play only during the count-in
+    float room = -1.0f;                    ///< drum bus macros 0..1; negative = the kit's own preset
+    float punch = -1.0f;
+    float tone = -1.0f;                    ///< 0 dark .. 1 bright
+    float humanise = 0.3f;                 ///< 0..1 random per-hit velocity / timing variation
+    bool busBypass = false;                ///< skip the drum bus (EQ / compression / room): for plugins with their own mixer
     InstrumentSettings instrument;         ///< drum source: built-in kit or a hosted plugin
 
     bool hasGroove() const noexcept { return grooveId.isNotEmpty(); }
@@ -53,6 +59,9 @@ struct DrumSettings
     {
         return grooveId == o.grooveId && start == o.start && fillEvery == o.fillEvery
             && juce::approximatelyEqual (level, o.level) && kitId == o.kitId && countInOnly == o.countInOnly
+            && juce::approximatelyEqual (room, o.room) && juce::approximatelyEqual (punch, o.punch)
+            && juce::approximatelyEqual (tone, o.tone) && juce::approximatelyEqual (humanise, o.humanise)
+            && busBypass == o.busBypass
             && instrument == o.instrument;
     }
 };

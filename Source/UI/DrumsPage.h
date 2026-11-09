@@ -67,6 +67,12 @@ private:
                                        miggy::PillButton ("Every 8 bars") };
     miggy::PillButton transportButton { "START DRUMS" }, fillNowButton { "FILL NOW" }, clearButton { "NO DRUMS" };
     juce::Slider levelSlider;
+    juce::Slider roomKnob, punchKnob, toneKnob;     ///< drum bus macros
+    juce::Slider humaniseSlider;
+    juce::Label creditLabel;                  ///< the active kit's attribution line
+    juce::TextButton creditsButton { "Credits" };
+    miggy::PillButton busButton { "Bus on" };
+    juce::Label mixLabel, roomLabel, punchLabel, toneLabel, humaniseLabel;
 
     // drum source (M17): built-in kit or a hosted drum plugin
     miggy::PillButton builtInButton { "Built-in kit" }, pluginButton { "Drum plugin" };

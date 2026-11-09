@@ -1,4 +1,5 @@
 #include "DrumsPage.h"
+#include "CreditsView.h"
 #include "Theme.h"
 
 #include <cmath>
@@ -585,6 +586,12 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
                   "Right-click a groove for more.", juce::dontSendNotification);
     styleLabel (startNote, th::labelFont (11.5f), th::stateOverdub);
     styleLabel (kitStatus, th::labelFont (11.5f), th::stateRec);
+    styleLabel (creditLabel, th::labelFont (10.5f), th::fgTertiary);
+    creditLabel.setJustificationType (juce::Justification::centredRight);
+    creditLabel.setMinimumHorizontalScale (0.8f);
+    creditsButton.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+    creditsButton.setColour (juce::TextButton::textColourOffId, th::fgSecondary);
+    creditsButton.onClick = [this] { miggy::showCredits (ctl.library().root()); };
 
     search.setTextToShowWhenEmpty ("Search grooves", th::fgTertiary);
     search.setFont (th::labelFont (14.0f));
@@ -655,13 +662,64 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
             ctl.setLevel ((float) levelSlider.getValue());
     };
 
+    mixLabel.setText ("DRUM MIX", juce::dontSendNotification);
+    roomLabel.setText ("ROOM", juce::dontSendNotification);
+    punchLabel.setText ("PUNCH", juce::dontSendNotification);
+    toneLabel.setText ("TONE", juce::dontSendNotification);
+    humaniseLabel.setText ("HUMANISE", juce::dontSendNotification);
+    for (auto* l : { &mixLabel, &humaniseLabel })
+        styleLabel (*l, th::labelFont (11.0f, true), th::fgSecondary);
+    for (auto* l : { &roomLabel, &punchLabel, &toneLabel })
+    {
+        styleLabel (*l, th::labelFont (10.0f, true), th::fgTertiary);
+        l->setJustificationType (juce::Justification::centred);
+    }
+    auto setupKnob = [this] (juce::Slider& k, const char* tip)
+    {
+        k.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        k.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+        k.setRange (0.0, 1.0, 0.01);
+        k.setTooltip (tip);
+        k.setColour (juce::Slider::rotarySliderFillColourId, th::stateOverdub);
+        k.onValueChange = [this]
+        {
+            if (! buildingUi)
+                ctl.setMix ((float) roomKnob.getValue(), (float) punchKnob.getValue(), (float) toneKnob.getValue());
+        };
+        addAndMakeVisible (k);
+    };
+    setupKnob (roomKnob, "Room: how much ambience the drums get");
+    setupKnob (punchKnob, "Punch: glue compression and parallel punch");
+    setupKnob (toneKnob, "Tone: dark to bright");
+    busButton.setTooltip ("The drum bus (EQ, glue, punch, room) processes the built-in kit and a drum plugin alike. Turn it off for plugins with their own mixer.");
+    busButton.onClick = [this]
+    {
+        if (! buildingUi)
+            ctl.setBusBypass (! ctl.settings().busBypass);
+    };
+    humaniseSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    humaniseSlider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    humaniseSlider.setRange (0.0, 1.0, 0.01);
+    humaniseSlider.setTooltip ("Random per-hit velocity and timing variation");
+    humaniseSlider.setColour (juce::Slider::thumbColourId, th::fgKnobIndicator);
+    humaniseSlider.setColour (juce::Slider::trackColourId, th::stateOverdub);
+    humaniseSlider.setColour (juce::Slider::backgroundColourId, th::lineHairline);
+    humaniseSlider.onValueChange = [this]
+    {
+        if (! buildingUi)
+            ctl.setHumanise ((float) humaniseSlider.getValue());
+    };
+
     for (juce::Component* c : { (juce::Component*) &title, (juce::Component*) &subtitle, (juce::Component*) &kitLabel,
                                 (juce::Component*) &startLabel, (juce::Component*) &fillLabel, (juce::Component*) &levelLabel,
                                 (juce::Component*) &hint, (juce::Component*) &startNote, (juce::Component*) &kitStatus,
                                 (juce::Component*) &search, (juce::Component*) genres.get(), (juce::Component*) &viewport,
                                 (juce::Component*) dropZone.get(), (juce::Component*) &transportButton,
                                 (juce::Component*) &fillNowButton, (juce::Component*) &clearButton,
-                                (juce::Component*) &levelSlider })
+                                (juce::Component*) &levelSlider, (juce::Component*) &mixLabel, (juce::Component*) &roomLabel,
+                                (juce::Component*) &punchLabel, (juce::Component*) &toneLabel, (juce::Component*) &humaniseLabel,
+                                (juce::Component*) &humaniseSlider, (juce::Component*) &busButton,
+                                (juce::Component*) &creditLabel, (juce::Component*) &creditsButton })
         addAndMakeVisible (c);
     for (auto& b : startButtons) addAndMakeVisible (b);
     for (auto& b : fillButtons) addAndMakeVisible (b);
@@ -927,7 +985,23 @@ void DrumsPage::refresh()
     startNote.setText (s.countInOnly && s.start == drums::StartMode::AfterCountIn ? "Count-in only: drums stop when the loop starts" : "",
                        juce::dontSendNotification);
     levelSlider.setValue (s.level, juce::dontSendNotification);
+    {
+        const auto mix = ctl.effectiveMix();
+        roomKnob.setValue (mix.room, juce::dontSendNotification);
+        punchKnob.setValue (mix.punch, juce::dontSendNotification);
+        toneKnob.setValue (mix.tone, juce::dontSendNotification);
+        humaniseSlider.setValue (s.humanise, juce::dontSendNotification);
+        busButton.setToggleState (! s.busBypass, juce::dontSendNotification);
+        busButton.setButtonText (s.busBypass ? "Bus off" : "Bus on");
+        for (auto* k : { &roomKnob, &punchKnob, &toneKnob })
+            k->setEnabled (! s.busBypass);
+    }
     kitStatus.setText (ctl.kitStatus(), juce::dontSendNotification);
+    if (const auto* ki = ctl.library().findKit (activeKit))
+    {
+        creditLabel.setText (ki->credit, juce::dontSendNotification);
+        creditLabel.setTooltip (ki->credit + " (" + ki->licence + ")");
+    }
     refreshSource();
 
     const bool active = ctl.isRunning() || ctl.isArmed();
@@ -1044,6 +1118,11 @@ void DrumsPage::resized()
     title.setVisible (false);
     subtitle.setVisible (false);
 
+    {
+        auto cr = header.removeFromBottom (18).reduced (20, 0);
+        creditsButton.setBounds (cr.removeFromRight (64));
+        creditLabel.setBounds (cr);
+    }
     auto kitArea = hb.removeFromRight (std::max (0, (int) kitButtons.size()) * 98 + 40);
     kitLabel.setBounds (kitArea.removeFromLeft (34));
     for (auto& b : kitButtons)
@@ -1079,14 +1158,14 @@ void DrumsPage::resized()
     // right panel
     auto p = rightPanel.reduced (16, 12);
     p.removeFromTop (28);
-    dropZone->setBounds (p.removeFromTop (150).expanded (6, 0));
-    p.removeFromTop (14);
+    dropZone->setBounds (p.removeFromTop (124).expanded (6, 0));
+    p.removeFromTop (10);
     startLabel.setBounds (p.removeFromTop (16));
     p.removeFromTop (4);
     for (auto& b : startButtons)
     {
-        b.setBounds (p.removeFromTop (32));
-        p.removeFromTop (4);
+        b.setBounds (p.removeFromTop (28));
+        p.removeFromTop (3);
     }
     startNote.setBounds (p.removeFromTop (16));
     p.removeFromTop (8);
@@ -1094,13 +1173,33 @@ void DrumsPage::resized()
     p.removeFromTop (4);
     for (auto& b : fillButtons)
     {
-        b.setBounds (p.removeFromTop (32));
-        p.removeFromTop (4);
+        b.setBounds (p.removeFromTop (28));
+        p.removeFromTop (3);
     }
-    p.removeFromTop (8);
+    p.removeFromTop (6);
     levelLabel.setBounds (p.removeFromTop (16));
-    levelSlider.setBounds (p.removeFromTop (24));
-    p.removeFromTop (12);
+    levelSlider.setBounds (p.removeFromTop (22));
+    p.removeFromTop (6);
+    {
+        auto mixRow = p.removeFromTop (22);
+        busButton.setBounds (mixRow.removeFromRight (74));
+        mixLabel.setBounds (mixRow);
+    }
+    {
+        auto row = p.removeFromTop (62);
+        const int w = row.getWidth() / 3;
+        for (auto pair : { std::make_pair (&roomKnob, &roomLabel), std::make_pair (&punchKnob, &punchLabel),
+                            std::make_pair (&toneKnob, &toneLabel) })
+        {
+            auto cell = row.removeFromLeft (w);
+            pair.second->setBounds (cell.removeFromBottom (14));
+            pair.first->setBounds (cell.withSizeKeepingCentre (46, 46));
+        }
+    }
+    p.removeFromTop (4);
+    humaniseLabel.setBounds (p.removeFromTop (16));
+    humaniseSlider.setBounds (p.removeFromTop (22));
+    p.removeFromTop (8);
     transportButton.setBounds (p.removeFromTop (38));
     p.removeFromTop (6);
     fillNowButton.setBounds (p.removeFromTop (34));

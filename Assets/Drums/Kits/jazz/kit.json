@@ -1,0 +1,377 @@
+{
+ "format": "stackr-kit",
+ "version": 2,
+ "id": "jazz",
+ "name": "Jazz",
+ "order": 3,
+ "licence": "CC BY 4.0",
+ "credit": "Drum samples provided by DrumGizmo.org. DRSKit 2.1 (whisker hits) by DRSDrums (Jes Eiler), Deva and Lars Muldjord, CC BY 4.0, mixed to stereo, trimmed and levelled for Stackr.",
+ "bus": {
+  "room": 0.45,
+  "punch": 0.1,
+  "tone": 0.35
+ },
+ "pieces": [
+  {
+   "note": 36,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 24,
+     "files": [
+      "36_1_1.flac",
+      "36_1_2.flac",
+      "36_1_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 52,
+     "files": [
+      "36_2_1.flac",
+      "36_2_2.flac",
+      "36_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 80,
+     "files": [
+      "36_3_1.flac",
+      "36_3_2.flac",
+      "36_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 104,
+     "files": [
+      "36_4_1.flac",
+      "36_4_2.flac",
+      "36_4_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "36_5_1.flac",
+      "36_5_2.flac",
+      "36_5_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 37,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "37_1_1.flac",
+      "37_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "37_2_1.flac",
+      "37_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "37_3_1.flac",
+      "37_3_2.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 38,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 24,
+     "files": [
+      "38_1_1.flac",
+      "38_1_2.flac",
+      "38_1_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 52,
+     "files": [
+      "38_2_1.flac",
+      "38_2_2.flac",
+      "38_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 80,
+     "files": [
+      "38_3_1.flac",
+      "38_3_2.flac",
+      "38_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 104,
+     "files": [
+      "38_4_1.flac",
+      "38_4_2.flac",
+      "38_4_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "38_5_1.flac",
+      "38_5_2.flac",
+      "38_5_3.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 42,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 32,
+     "files": [
+      "42_1_1.flac",
+      "42_1_2.flac",
+      "42_1_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 64,
+     "files": [
+      "42_2_1.flac",
+      "42_2_2.flac",
+      "42_2_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "42_3_1.flac",
+      "42_3_2.flac",
+      "42_3_3.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "42_4_1.flac",
+      "42_4_2.flac",
+      "42_4_3.flac"
+     ]
+    }
+   ],
+   "releaseMs": 18
+  },
+  {
+   "note": 43,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "43_1_1.flac",
+      "43_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "43_2_1.flac",
+      "43_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "43_3_1.flac",
+      "43_3_2.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 44,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 64,
+     "files": [
+      "44_1_1.flac",
+      "44_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "44_2_1.flac",
+      "44_2_2.flac"
+     ]
+    }
+   ],
+   "releaseMs": 18
+  },
+  {
+   "note": 46,
+   "chokeGroup": 1,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "46_1_1.flac",
+      "46_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "46_2_1.flac",
+      "46_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "46_3_1.flac",
+      "46_3_2.flac"
+     ]
+    }
+   ],
+   "releaseMs": 70
+  },
+  {
+   "note": 47,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "47_1_1.flac",
+      "47_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "47_2_1.flac",
+      "47_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "47_3_1.flac",
+      "47_3_2.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 49,
+   "chokeGroup": 2,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "49_1_1.flac",
+      "49_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "49_2_1.flac",
+      "49_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "49_3_1.flac",
+      "49_3_2.flac"
+     ]
+    }
+   ],
+   "releaseMs": 300
+  },
+  {
+   "note": 50,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 40,
+     "files": [
+      "50_1_1.flac",
+      "50_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 90,
+     "files": [
+      "50_2_1.flac",
+      "50_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "50_3_1.flac",
+      "50_3_2.flac"
+     ]
+    }
+   ]
+  },
+  {
+   "note": 51,
+   "chokeGroup": 0,
+   "gain": 1.0,
+   "layers": [
+    {
+     "maxVelocity": 32,
+     "files": [
+      "51_1_1.flac",
+      "51_1_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 64,
+     "files": [
+      "51_2_1.flac",
+      "51_2_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 96,
+     "files": [
+      "51_3_1.flac",
+      "51_3_2.flac"
+     ]
+    },
+    {
+     "maxVelocity": 127,
+     "files": [
+      "51_4_1.flac",
+      "51_4_2.flac"
+     ]
+    }
+   ]
+  }
+ ]
+}

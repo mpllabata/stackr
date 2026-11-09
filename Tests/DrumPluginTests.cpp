@@ -254,6 +254,8 @@ struct EngineRig
         CHECK (eng.instrument().install (std::move (f), {}).isEmpty());
         eng.publishGroove (testGroove());
         eng.control().level.store (1.0f);
+        eng.control().humanise.store (0.0f);
+        eng.control().busBypass.store (true);     // exact onsets: no bus ringing (the bus has its own tests)
         eng.control().useInstrument.store (true);
         outL.assign (16384, 0.0f); outR.assign (16384, 0.0f);
     }

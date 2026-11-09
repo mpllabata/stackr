@@ -9,15 +9,7 @@ namespace
 {
     constexpr int64_t kFollowTolerance = 4096;   // samples (~85 ms @ 48 kHz)
 
-    /** Transparent below 0.8, then a tanh knee that approaches (never exceeds) 1.0. */
-    inline float softClip (float x) noexcept
-    {
-        const float a = std::fabs (x);
-        if (a <= 0.8f)
-            return x;
-        const float y = 0.8f + 0.2f * std::tanh ((a - 0.8f) / 0.2f);
-        return x < 0.0f ? -y : y;
-    }
+    inline float softClip (float x) noexcept { return DrumBus::softClip (x); }
 
     inline int64_t floorMod (int64_t a, int64_t b) noexcept
     {
@@ -29,6 +21,7 @@ namespace
 void DrumEngine::prepare (double sampleRate, int maxBlock, int deviceBlock)
 {
     sampler_.prepare (sampleRate);
+    bus_.prepare (sampleRate);
     instrument_.prepare (sampleRate, deviceBlock);
     deviceBlock_ = deviceBlock;
     mainAhead = previewAhead = 0;
@@ -269,6 +262,20 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     }
 }
 
+void DrumEngine::applyBusSettings (float level) noexcept
+{
+    const Kit* kit = sampler_.currentKit();
+    const BusPreset preset = kit != nullptr ? kit->bus : BusPreset {};
+    auto pick = [] (float user, float fallback) { return user >= 0.0f ? std::min (1.0f, user) : fallback; };
+    DrumBus::Macros m;
+    m.room = pick (ctl.room.load (std::memory_order_relaxed), preset.room);
+    m.punch = pick (ctl.punch.load (std::memory_order_relaxed), preset.punch);
+    m.tone = pick (ctl.tone.load (std::memory_order_relaxed), preset.tone);
+    m.level = std::clamp (level, 0.0f, 1.0f) * 0.73f;    // headroom: typical grooves peak <= -3 dBFS at LEVEL 0.7 (the soft clip is a safety only)
+    bus_.setMacros (m);
+    sampler_.setHumanise (ctl.humanise.load (std::memory_order_relaxed));
+}
+
 void DrumEngine::render (float* const* out, int nCh, int n) noexcept
 {
     if (out == nullptr || nCh < 1 || n <= 0)
@@ -282,12 +289,15 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
         if (wasPlugin && ! usePlugin)
             instrument_.allNotesOff();   // switched back to the built-in kit: release whatever the plugin was playing
         wasPlugin = usePlugin;
+        applyBusSettings (ctl.level.load (std::memory_order_relaxed));   // humanise etc. must be current before the hits trigger
 
         if (testNote >= 0)
         {
+            sink.humanise = false;
             sink.trigger (0, testNote, 100);
             testNote = -1;
         }
+        sink.humanise = main.isRunning() && mainPos() >= grooveBar;   // the first bar after a start (and the count-in) stays on the grid
         TriggerSink& mainSink = previewActive ? static_cast<TriggerSink&> (nullSink) : static_cast<TriggerSink&> (sink);
         if (main.isRunning() && grooveBar > 0)
         {
@@ -320,6 +330,7 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
                     main.process (begin, n - begin, grooveBar, mainSink);
             }
         }
+        sink.humanise = false;
         if (previewActive)
         {
             if (primePreview > 0)
@@ -342,15 +353,20 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
         }
 
         const float level = ctl.level.load (std::memory_order_relaxed);
-        const float gain = std::clamp (level, 0.0f, 1.0f) * 1.2f;
+        const float gain = std::clamp (level, 0.0f, 1.0f) * 1.2f;     // oversized-block path only
         if (n <= (int) busL.size())
         {
             // Drum bus: rendered on its own, soft-limited (can never exceed +/-1 by itself, whatever the level),
             // then ADDED to the output. A mono output gets L+R summed (-6 dB).
             std::fill (busL.begin(), busL.begin() + n, 0.0f);
             std::fill (busR.begin(), busR.begin() + n, 0.0f);
-            sampler_.render (busL.data(), busR.data(), n, gain);
-            instrument_.render (busL.data(), busR.data(), n, gain);   // idle = no plugin call
+            const bool bypass = ctl.busBypass.load (std::memory_order_relaxed);
+            // Drum SOURCES: the built-in sampler and/or the hosted instrument plugin sum into busL / busR ...
+            sampler_.render (busL.data(), busR.data(), n, bypass ? gain : 1.0f);
+            instrument_.render (busL.data(), busR.data(), n, bypass ? gain : 1.0f);   // idle = no plugin call
+            // ... then the drum BUS (it processes whichever source played): EQ, glue + punch, room, level, soft clip.
+            if (! bypass)
+                bus_.process (busL.data(), busR.data(), n);
             if (nCh > 1 && out[1] != nullptr)
             {
                 for (int i = 0; i < n; ++i)

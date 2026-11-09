@@ -1,5 +1,6 @@
 #pragma once
 
+#include "DrumBus.h"
 #include "DrumPlayer.h"
 #include "DrumSettings.h"
 #include "DrumSampler.h"
@@ -28,6 +29,11 @@ struct DrumControl
 {
     // message -> audio
     std::atomic<float> level { 0.7f };            ///< 0..1 master level
+    std::atomic<float> room { -1.0f };            ///< drum bus macros, 0..1; negative = the kit's own preset
+    std::atomic<float> punch { -1.0f };
+    std::atomic<float> tone { -1.0f };            ///< 0 dark .. 1 bright
+    std::atomic<float> humanise { DEFAULT_HUMANISE };   ///< 0..1 random per-hit velocity / timing
+    std::atomic<bool> busBypass { false };        ///< tests / diagnostics: skip the drum bus (level + soft clip only)
     std::atomic<int> startKind { 0 };
     std::atomic<int> startSerial { 0 };
     std::atomic<int> stopSerial { 0 };
@@ -133,6 +139,7 @@ class DrumEngine
 public:
     DrumControl& control() noexcept { return ctl; }
     DrumSampler& sampler() noexcept { return sampler_; }
+    DrumBus& bus() noexcept { return bus_; }
     InstrumentSource& instrument() noexcept { return instrument_; }
 
     // message thread
@@ -168,6 +175,7 @@ public:
     void prepareBlock (const BlockInfo& info, int numSamples) noexcept;
     /** Adds the drums into out[0..nCh) (L/R; mono output gets L only). */
     void render (float* const* out, int nCh, int numSamples) noexcept;
+    void applyBusSettings (float level) noexcept;
 
     bool isRunning() const noexcept { return main.isRunning(); }
     /** Samples until the next downbeat of the song's drums (0 when not running). */
@@ -195,10 +203,11 @@ private:
         DrumSampler* sampler = nullptr;
         InstrumentSource* instrument = nullptr;
         bool usePlugin = false;
+        bool humanise = true;     ///< off for the first bar after a start / count-in, previews and test hits
         void trigger (int offset, int note, int velocity) noexcept override
         {
             if (usePlugin) instrument->noteOn (note, velocity, offset);
-            else sampler->noteOn (note, velocity, offset);
+            else sampler->noteOn (note, velocity, offset, humanise);
         }
     };
     /** Collapses every hit onto one sample (the first `latency` samples of a start, which can't be sent early). */
@@ -229,6 +238,7 @@ private:
 
     DrumControl ctl;
     DrumSampler sampler_;
+    DrumBus bus_;           ///< the drum mix: processes whatever drum source is summed into busL / busR
     InstrumentSource instrument_;
     RtHandoff<Groove> grooves, previews;
     DrumPatternPlayer main, preview;

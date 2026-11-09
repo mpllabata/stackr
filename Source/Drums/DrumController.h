@@ -66,6 +66,13 @@ public:
     void setFillEvery (int bars);
     void setLevel (float level);
     void setKit (const juce::String& kitId);
+    /** Drum bus macros (0..1; negative = the kit's preset) and the humanise amount. */
+    void setMix (float room, float punch, float tone);
+    void setHumanise (float amount);
+    /** Skip the drum bus (EQ / compression / room) - for drum plugins with their own mixer. Level and the safety clip still apply. */
+    void setBusBypass (bool bypass);
+    /** The macros in effect: the user's, else the kit's preset. */
+    BusPreset effectiveMix() const;
 
     //==========================================================================
     // Transport
@@ -151,6 +158,7 @@ public:
 private:
     void publishGrooveToEngine (const Groove& g);
     void loadKitIfNeeded();
+    void pushMix();
     void syncInstrument();
     void loadInstrumentAsync();
     void unloadInstrument();

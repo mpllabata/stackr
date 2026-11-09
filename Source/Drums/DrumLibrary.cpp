@@ -16,6 +16,23 @@ namespace
     {
         return n.isNotEmpty() && ! n.containsAnyOf ("/\\:") && ! n.startsWith (".");
     }
+
+    float unit (const juce::var& v, float fallback)
+    {
+        return (v.isDouble() || v.isInt()) ? juce::jlimit (0.0f, 1.0f, (float) (double) v) : fallback;
+    }
+
+    BusPreset parseBusPreset (const juce::var& v)
+    {
+        BusPreset b;
+        if (v.isObject())
+        {
+            b.room = unit (v["room"], b.room);
+            b.punch = unit (v["punch"], b.punch);
+            b.tone = unit (v["tone"], b.tone);
+        }
+        return b;
+    }
 }
 
 DrumLibrary::DrumLibrary (juce::File assetsRoot) : rootDir (std::move (assetsRoot)) {}
@@ -59,12 +76,13 @@ bool DrumLibrary::reload (juce::String* error)
         k.licence = j["licence"].toString();
         k.credit = j["credit"].toString();
         k.folder = d;
+        k.bus = parseBusPreset (j["bus"]);
+        k.order = j["order"].isInt() ? (int) j["order"] : 100;
         kitInfos.push_back (std::move (k));
     }
+    // kit.json "order" (the studio kit, the default, is 0), then by id.
     std::sort (kitInfos.begin(), kitInfos.end(), [] (const KitInfo& a, const KitInfo& b)
-               { return a.id.compareNatural (b.id) < 0; });
-    // The studio kit first when present (it is the default).
-    std::stable_partition (kitInfos.begin(), kitInfos.end(), [] (const KitInfo& k) { return k.id == "muldjord"; });
+               { return a.order != b.order ? a.order < b.order : a.id.compareNatural (b.id) < 0; });
     return true;
 }
 
@@ -150,7 +168,10 @@ std::unique_ptr<Kit> DrumLibrary::buildKit (const juce::var& j, const SampleLoad
             continue;
         Piece p;
         p.note = (int) noteV;
-        p.chokeGroup = (int) pj["chokeGroup"] == HAT_GROUP ? HAT_GROUP : NO_GROUP;
+        const int cg = (int) pj["chokeGroup"];
+        p.chokeGroup = (cg == HAT_GROUP || cg == CRASH_GROUP) ? cg : NO_GROUP;
+        const auto rv = pj["releaseMs"];
+        p.releaseMs = (rv.isDouble() || rv.isInt()) ? juce::jlimit (2.0f, 1000.0f, (float) (double) rv) : 8.0f;
         const auto gv = pj["gain"];
         p.gain = (gv.isDouble() || gv.isInt()) ? juce::jlimit (0.05f, 4.0f, (float) (double) gv) : 1.0f;
         if (const auto* layers = pj["layers"].getArray())
@@ -194,6 +215,8 @@ std::unique_ptr<Kit> DrumLibrary::buildKit (const juce::var& j, const SampleLoad
     }
     if (! kit->valid())
         return fail ("kit has no playable pieces");
+    kit->bus = parseBusPreset (j["bus"]);
+    normaliseKit (*kit);
     return kit;
 }
 
@@ -222,17 +245,24 @@ std::unique_ptr<Kit> DrumLibrary::loadKit (const juce::String& kitId, double tar
             || r->sampleRate < 8000.0)
             return false;
         const int len = (int) r->lengthInSamples;
-        juce::AudioBuffer<float> buf ((int) std::min<unsigned> (2u, r->numChannels), len);
-        r->read (&buf, 0, len, 0, true, true);
-        const float* l = buf.getReadPointer (0);
-        const float* rch = buf.getNumChannels() > 1 ? buf.getReadPointer (1) : l;
-
-        if (std::abs (r->sampleRate - targetRate) < 0.5)
+        const bool sameRate = std::abs (r->sampleRate - targetRate) < 0.5;
+        // Decode straight into the final vectors when no resampling is needed (no temporary copy of the kit in RAM).
+        std::vector<float> a ((size_t) len), b;
+        if (r->numChannels > 1)
+            b.resize ((size_t) len);
+        float* dst[2] = { a.data(), r->numChannels > 1 ? b.data() : nullptr };
+        if (! r->read (dst, r->numChannels > 1 ? 2 : 1, 0, len))
+            return false;
+        if (b.empty())
+            b = a;
+        if (sameRate)
         {
-            out.left.assign (l, l + len);
-            out.right.assign (rch, rch + len);
+            out.left = std::move (a);
+            out.right = std::move (b);
             return true;
         }
+        const float* l = a.data();
+        const float* rch = b.data();
         const double ratio = r->sampleRate / targetRate;
         const int outLen = (int) std::ceil ((double) len / ratio);
 
@@ -259,9 +289,9 @@ std::unique_ptr<Kit> DrumLibrary::loadKit (const juce::String& kitId, double tar
         }
         out.left.assign ((size_t) outLen, 0.0f);
         out.right.assign ((size_t) outLen, 0.0f);
-        juce::LagrangeInterpolator a, b;
-        a.process (ratio, inL.data(), out.left.data(), outLen);
-        b.process (ratio, inR.data(), out.right.data(), outLen);
+        juce::LagrangeInterpolator interpL, interpR;
+        interpL.process (ratio, inL.data(), out.left.data(), outLen);
+        interpR.process (ratio, inR.data(), out.right.data(), outLen);
         return true;
     };
     return buildKit (j, loader, targetRate, error);

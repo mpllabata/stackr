@@ -138,6 +138,8 @@ struct Rig
         eng.getDrums().publishKit (impulseKit());
         eng.getDrums().publishGroove (std::move (g));
         eng.getDrums().control().level.store (1.0f);
+        eng.getDrums().control().humanise.store (0.0f);
+        eng.getDrums().control().busBypass.store (true);   // exact onsets (the bus has its own tests)
         eng.getDrums().control().fillEvery.store (0);
     }
 
