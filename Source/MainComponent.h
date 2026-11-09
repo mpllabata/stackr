@@ -97,6 +97,8 @@ private:
     // Loop control helpers (called from MainButton callbacks)
     void handleMainButtonTap();
     void handleMainButtonTap (int trackIndex);
+    void closeRecording (int trackIndex, bool nearest);          ///< Recording -> Playing (first loop defines the master)
+    void handOffRecordingTracks (int targetGroup);              ///< F3: close recordings / overdubs in other set groups
 
     // Multi-track management
     void setActiveTrack (int index);
@@ -113,6 +115,7 @@ private:
     void refreshGroupUi();
     bool trackMayPlayNow (int trackIndex);
     bool otherSetGroupRecording (int targetGroup);
+    void updateExclusiveHint();
     bool groupHasContentNow (int group);
     void switchToGroup (int group, bool immediate);
     void stepGroups (int direction);
@@ -256,6 +259,10 @@ private:
 
     /** Brief status notice for safety resets. */
     juce::Label sampleRateNoticeLabel;
+    juce::Label exclusiveHintLabel;           ///< F3: "X's group is Free, so it keeps playing - make it Exclusive too?"
+    juce::TextButton exclusiveHintButton { "Make Exclusive" };
+    int exclusiveHintGroup = -1;              ///< the Free group the hint is about (-1 = none); message thread
+    double exclusiveHintEndMs = 0.0;
 
     /** Title label: "Stackr". */
     juce::Label titleLabel;

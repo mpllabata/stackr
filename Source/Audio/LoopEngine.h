@@ -88,7 +88,9 @@ public:
     /** ARMED -> EMPTY. Returns false if the audio thread already started recording. */
     bool cancelArm();
     void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
-    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = std::numeric_limits<int>::max()); // RECORDING -> PLAYING, snap to a multiple of masterLength
+    /** RECORDING -> PLAYING, snap to a multiple of masterLength. nearest: round to the NEAREST multiple (record handoff,
+        where the press is the end of the take) instead of the usual "round up unless just past a multiple". */
+    void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = std::numeric_limits<int>::max(), bool nearest = false);
 
     /** Multiple of masterLength a recording of recordedSamples snaps to. A stop
         pressed a little late (overshoot < SNAP_DOWN_FRACTION of masterLength past

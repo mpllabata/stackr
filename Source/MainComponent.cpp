@@ -111,6 +111,24 @@ MainComponent::MainComponent()
     sampleRateNoticeLabel.setVisible (false);
     addAndMakeVisible (sampleRateNoticeLabel);
 
+    exclusiveHintLabel.setColour (juce::Label::backgroundColourId, miggy::theme::bgLaneElevated);
+    exclusiveHintLabel.setColour (juce::Label::textColourId, miggy::theme::stateOverdub);
+    exclusiveHintLabel.setFont (miggy::theme::labelFont (13.0f, true));
+    exclusiveHintLabel.setJustificationType (juce::Justification::centredLeft);
+    exclusiveHintLabel.setVisible (false);
+    addAndMakeVisible (exclusiveHintLabel);
+    exclusiveHintButton.setVisible (false);
+    exclusiveHintButton.onClick = [this]
+    {
+        if (exclusiveHintGroup < 0) return;
+        auto c = groupsConfig;
+        c.g[(size_t) exclusiveHintGroup].mode = groups::Mode::Exclusive;
+        exclusiveHintGroup = -1;
+        applyGroupsConfig (c, true);
+        updateExclusiveHint();
+    };
+    addAndMakeVisible (exclusiveHintButton);
+
     // ------------------------------------------------------------------
     // Phase 3 Plan 02: 4-track row components
     for (int t = 0; t < NUM_TRACKS; ++t)
@@ -308,6 +326,11 @@ void MainComponent::handleMainButtonTap (int trackIndex)
         {
             case groups::PressPlan::Proceed:
                 break;
+            case groups::PressPlan::HandoffThenProceed:
+                // F3: another set group is RECORDING (first loop or later loop) and this record press switches NOW:
+                // close that recording at this very press, end any overdub there, then record here like F2.
+                handOffRecordingTracks (grp);
+                [[fallthrough]];
             case groups::PressPlan::QueueThenProceed:
                 queueGroupAfter = grp;     // queued AFTER the track is armed/recording (the audio thread drops a change to an empty group)
                 if (masterLoopLength > 0 && groupsConfig.g[(size_t) grp].instantRecord)
@@ -405,29 +428,7 @@ void MainComponent::handleMainButtonTap (int trackIndex)
     }
     else if (state == LoopState::Recording)
     {
-        if (masterLoopLength == 0)
-        {
-            // First track defines master loop length. Set-tempo mode: whole bars, rounded like later
-            // loops; Free mode: exactly as long as the press-to-press time.
-            const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
-            if (onGrid)
-                le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
-            else
-                le.stopRecordingAndPlay();
-            masterLoopLength = le.getLoopLengthSamples();
-            masterTrackIndex = trackIndex;
-            audioEngine.setMasterLength (masterLoopLength, trackIndex);   // before the (allocating) snapshot
-            onMasterChanged();
-            if (onGrid)
-                le.captureSnapshotAfterGridStop();
-        }
-        else
-        {
-            // Subsequent tracks snap to a whole number of master loops (any N >= 1 that fits the buffer)
-            le.stopRecordingQuantized (masterLoopLength);
-        }
-        rebuildLayerThumbnails (trackIndex);
-        updateTrackVisibility();
+        closeRecording (trackIndex, false);
     }
     else if (state == LoopState::Playing)
     {
@@ -453,6 +454,52 @@ void MainComponent::handleMainButtonTap (int trackIndex)
                                                    instantRecordSwitch   ? groups::TIMING_RECORD_NOW
                                                    : masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
                                                                           : (int) groups::Timing::Immediate);
+    }
+}
+
+void MainComponent::closeRecording (int trackIndex, bool nearest)
+{
+    auto& le = audioEngine.getLoopEngine (trackIndex);
+    if (masterLoopLength == 0)
+    {
+        // First track defines master loop length. Set-tempo mode: whole bars, rounded like later
+        // loops; Free mode: exactly as long as the press-to-press time.
+        const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
+        if (onGrid)
+            le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
+        else
+            le.stopRecordingAndPlay();
+        masterLoopLength = le.getLoopLengthSamples();
+        masterTrackIndex = trackIndex;
+        audioEngine.setMasterLength (masterLoopLength, trackIndex);   // before the (allocating) snapshot
+        onMasterChanged();
+        if (onGrid)
+            le.captureSnapshotAfterGridStop();
+    }
+    else
+    {
+        // Subsequent tracks snap to a whole number of master loops (any N >= 1 that fits the buffer)
+        le.stopRecordingQuantized (masterLoopLength, std::numeric_limits<int>::max(), nearest);
+    }
+    rebuildLayerThumbnails (trackIndex);
+    updateTrackVisibility();
+}
+
+void MainComponent::handOffRecordingTracks (int targetGroup)
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const int g = groupsConfig.groupForTrack (t);
+        if (g == targetGroup || ! groupsConfig.inSet (g))
+            continue;
+        auto& other = audioEngine.getLoopEngine (t);
+        if (other.getState() == LoopState::Recording)
+            closeRecording (t, true);
+        else if (other.getState() == LoopState::Overdubbing)
+        {
+            other.stopOverdub();
+            rebuildLayerThumbnails (t);
+        }
     }
 }
 
@@ -988,7 +1035,37 @@ void MainComponent::applyGroupsConfig (const groups::GroupsConfig& in, bool pers
 
     if (groupsPage != nullptr)
         groupsPage->setConfig (l);
+
+    // F3 hint: a lone Exclusive group next to a Free one: the Free group keeps playing when we switch.
+    const int hint = groups::freeSiblingHint (l);
+    if (hint < 0)
+        exclusiveHintGroup = -1;
+    else if (persist && hint != groups::freeSiblingHint (old))
+    {
+        exclusiveHintGroup = hint;
+        exclusiveHintEndMs = juce::Time::getMillisecondCounterHiRes() + 15000.0;
+        const int n = l.trackCount (hint);
+        exclusiveHintLabel.setText ((n == 1 ? "Track " + juce::String (l.firstTrack (hint) + 1) + "'s group" : juce::String (l.displayName (hint)))
+                                        + " is Free, so it keeps playing - make it Exclusive too?",
+                                    juce::dontSendNotification);
+    }
+    updateExclusiveHint();
     refreshGroupUi();
+}
+
+void MainComponent::updateExclusiveHint()
+{
+    const bool show = exclusiveHintGroup >= 0 && currentPage == Page::Play
+                      && juce::Time::getMillisecondCounterHiRes() < exclusiveHintEndMs;
+    if (! show && exclusiveHintGroup >= 0 && juce::Time::getMillisecondCounterHiRes() >= exclusiveHintEndMs)
+        exclusiveHintGroup = -1;
+    exclusiveHintLabel.setVisible (show);
+    exclusiveHintButton.setVisible (show);
+    if (show)
+    {
+        exclusiveHintLabel.toFront (false);
+        exclusiveHintButton.toFront (false);
+    }
 }
 
 void MainComponent::refreshGroupUi()
@@ -1334,6 +1411,7 @@ void MainComponent::timerCallback()
     }
 
     sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
+    updateExclusiveHint();
 
     if (! initialFocusDone && isShowing() && currentPage == Page::Play)
     {

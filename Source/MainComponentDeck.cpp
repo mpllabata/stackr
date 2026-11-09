@@ -313,6 +313,12 @@ void MainComponent::layoutPlayOverlays()
                                            : playContainer.getBounds()).reduced (32, 12);
     sampleRateNoticeLabel.setBounds (area.removeFromBottom (30).withSizeKeepingCentre (juce::jmin (area.getWidth(), 520), 30));
     area.removeFromBottom (6);
+    {
+        auto row = area.removeFromBottom (30).withSizeKeepingCentre (juce::jmin (area.getWidth(), 760), 30);
+        exclusiveHintButton.setBounds (row.removeFromRight (130));
+        exclusiveHintLabel.setBounds (row);
+        area.removeFromBottom (6);
+    }
     noDeviceLabel.setBounds (area.removeFromBottom (32));
 }
 

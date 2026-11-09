@@ -71,6 +71,7 @@ public:
     tempo::GridShape publishedShape;
     groups::GroupsConfig groupsConfig;
     bool lastPressWasQueueOnly = false;
+    int exclusiveHintGroup = -1;           ///< mirror of MainComponent::exclusiveHintGroup (the Free group the "make it Exclusive too?" hint is about)
     std::array<bool, 4> lastTapQueuedGroup {};
     PedalLayout defaultLayout;
     std::vector<std::string> notices;
@@ -95,6 +96,9 @@ public:
             switch (plan)
             {
                 case groups::PressPlan::Proceed: break;
+                case groups::PressPlan::HandoffThenProceed:
+                    handOffRecordingTracks (grp);
+                    [[fallthrough]];
                 case groups::PressPlan::QueueThenProceed:
                     queueGroupAfter = grp;
                     if (masterLoopLength > 0 && groupsConfig.g[(size_t) grp].instantRecord)
@@ -172,24 +176,7 @@ public:
         }
         else if (state == LoopState::Recording)
         {
-            if (masterLoopLength == 0)
-            {
-                const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
-                if (onGrid)
-                    le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
-                else
-                    le.stopRecordingAndPlay();
-                masterLoopLength = le.getLoopLengthSamples();
-                masterTrackIndex = trackIndex;
-                eng.setMasterLength (masterLoopLength, trackIndex);
-                onMasterChanged();
-                if (onGrid)
-                    le.captureSnapshotAfterGridStop();
-            }
-            else
-            {
-                le.stopRecordingQuantized (masterLoopLength);
-            }
+            closeRecording (trackIndex, false);
         }
         else if (state == LoopState::Playing)
         {
@@ -211,6 +198,45 @@ public:
                 eng.getGroups().requestSwitch (queueGroupAfter, instantRecordSwitch    ? groups::TIMING_RECORD_NOW
                                                                 : masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
                                                                                        : (int) groups::Timing::Immediate);
+        }
+    }
+
+    void closeRecording (int trackIndex, bool nearest)
+    {
+        auto& le = eng.getLoopEngine (trackIndex);
+        if (masterLoopLength == 0)
+        {
+            const bool onGrid = tempoState.mode == tempo::Mode::SetTempo && publishedShape.valid();
+            if (onGrid)
+                le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
+            else
+                le.stopRecordingAndPlay();
+            masterLoopLength = le.getLoopLengthSamples();
+            masterTrackIndex = trackIndex;
+            eng.setMasterLength (masterLoopLength, trackIndex);
+            onMasterChanged();
+            if (onGrid)
+                le.captureSnapshotAfterGridStop();
+        }
+        else
+        {
+            le.stopRecordingQuantized (masterLoopLength, std::numeric_limits<int>::max(), nearest);
+        }
+    }
+
+    /** F3 (mirror of MainComponent::handOffRecordingTracks) */
+    void handOffRecordingTracks (int targetGroup)
+    {
+        for (int t = 0; t < N; ++t)
+        {
+            const int g = groupsConfig.groupForTrack (t);
+            if (g == targetGroup || ! groupsConfig.inSet (g))
+                continue;
+            auto& other = eng.getLoopEngine (t);
+            if (other.getState() == LoopState::Recording)
+                closeRecording (t, true);
+            else if (other.getState() == LoopState::Overdubbing)
+                other.stopOverdub();
         }
     }
 
@@ -497,6 +523,11 @@ public:
         const auto old = groupsConfig;
         auto& ctl = eng.getGroups();
         groupsConfig = l;
+        {
+            const int hint = groups::freeSiblingHint (l);
+            if (hint < 0) exclusiveHintGroup = -1;
+            else if (hint != groups::freeSiblingHint (old)) exclusiveHintGroup = hint;
+        }
 
         bool reset = old.groupOf != l.groupOf;
         for (int g = 0; g < groups::MAX_GROUPS; ++g)
