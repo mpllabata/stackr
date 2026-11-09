@@ -202,6 +202,17 @@ private:
         }
     };
     /** Collapses every hit onto one sample (the first `latency` samples of a start, which can't be sent early). */
+    /** Drops the hits of the first `cutoff` samples of a block (a latency decrease replays a window already sent). */
+    struct MuteSink final : TriggerSink
+    {
+        TriggerSink* inner = nullptr;
+        int cutoff = 0;
+        void trigger (int offset, int note, int velocity) noexcept override
+        {
+            if (offset >= cutoff)
+                inner->trigger (offset, note, velocity);
+        }
+    };
     struct ClampSink final : TriggerSink
     {
         TriggerSink* inner = nullptr;
@@ -223,6 +234,7 @@ private:
     DrumPatternPlayer main, preview;
     SourceSink sink;
     ClampSink clampSink;
+    MuteSink muteSink;
     NullSink nullSink;
 
     // audio-thread state
@@ -235,7 +247,8 @@ private:
     std::vector<float> busL, busR;  ///< drum bus scratch (limited before it is added to the output)
     bool waiting = false;
     StartKind waitKind = StartKind::Immediate;
-    int startOffset = -1;           ///< >= 0: the song's drums start at this sample of the block being rendered
+    int startOffset = -1;           ///< >= 0: the song's drums start at this sample of the block being rendered (musical start)
+    int renderBegin = 0;            ///< where the player really begins in this block (earlier than startOffset by the plugin latency)
     int64_t grooveBar = 0;          ///< bar length of the song groove (samples)
     int64_t previewBar = 0;
     bool silent = false;
@@ -246,7 +259,9 @@ private:
     bool wasPlugin = false;
     int effLatency = 0;
     int mainAhead = 0, previewAhead = 0;
-    bool primeMain = false, primePreview = false;   ///< a fresh start: the first `latency` samples of the groove go out at once
+    int primeMain = 0, primePreview = 0;            ///< samples the player must still run ahead (start / latency increase): their hits go out at once
+    int muteMain = 0, mutePreview = 0;              ///< samples of replayed (already sent) hits to drop after a latency decrease
+    int fillReplay = 0;                             ///< a fill promoted onto the bar being played: replay its first `n` samples
     int seenTest = 0;
     int testNote = -1;
     int deviceBlock_ = 512;

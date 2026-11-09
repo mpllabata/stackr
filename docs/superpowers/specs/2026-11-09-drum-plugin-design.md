@@ -78,37 +78,59 @@ table covers everything else. No vendor-specific preset was invented.
 - Source switch while running: the plugin gets all-notes-off; the sampler's voices ring out as before.
 - Note-off: each hit sends note-on and a note-off 200 ms later (`kNoteLengthMs`), a retrigger of the same note replaces the pending
   off. One-shot drum plugins ignore it; gated ones get a sensible length.
-- **CPU:** the plugin is run only while it has events to deliver or a tail to ring out: tail = max(3 s, plugin tail, capped 10 s)
-  after the last hit. Idle (drums stopped, tail over) = zero plugin calls. After switching to the built-in kit the plugin idles after
-  0.5 s. A loaded-but-unused plugin costs memory only.
+- **CPU / idle:** the plugin is run only while it has events to deliver, during a 0.5 s warm-up after a hit, and while it is
+  still ringing: it goes idle when its output has been silent for 0.2 s (or after its reported tail, 3..10 s). Before idling it is sent
+  all-notes-off + all-sound-off and one more block is processed, so nothing stale bursts out on the next hit. After switching to the
+  built-in kit the plugin is flushed and idles as soon as it is silent. A loaded-but-unused plugin costs memory only.
 - **Latency compensation:** `InstrumentSource::latencySamples()` (plugin-reported, re-read at load/device start; message thread writes,
   atomic) -> `effLatency` (clamped 0..8192). The pattern players run `latency` samples **ahead** of real time (`mainAhead`,
   `previewAhead`), so hits reach the plugin `latency` earlier and its sound lands on the grid. Position outputs (`ctl.pos`,
   `previewPos`, `samplesToNextBar`, lattice follow, `positionNow`) subtract the look-ahead, so the loops/count-in logic is unchanged.
-  Limit: the first `latency` samples of a fresh start cannot be sent early; their hits are sent together at the start (first downbeat
-  up to `latency` late; typically 0 to 10 ms, MODO DRUM reports 7 samples). A changed latency or source on a running player shifts the
-  player position (no skipped bar).
+  Start: the player is **pre-armed** `min(latency, distance to the boundary)` samples before the bar line, so the first downbeat lands
+  on time whenever the boundary is at least `latency` into the block; only the part that does not fit is sent at once (late by at most
+  that remainder, typically 0-10 ms; MODO DRUM reports 7 samples). `refreshLatency()` runs after load, every second, on editor close
+  and on state flush. A changed latency re-aligns the running player without skipping or doubling a hit: a longer lead runs the extra
+  window at once, a shorter lead steps the player back and mutes the replayed window. A fill requested while the player is already
+  inside the next bar (within the look-ahead) promotes that bar to the fill and replays its elapsed part, so it lands on the right bar
+  instead of one bar late (the bar's first hit(s) were already sent as the normal pattern: a few ms of both).
 - Silent mode (latency measurement) sends nothing and flushes the plugin once.
 
-### Crash / hang safety
+### Crash / hang safety and load
 
 Probing stays out-of-process (M10). Loading the chosen plugin is in-process, but only after it passed the scan; blacklisted or missing
-plugins are refused with a fall back to the built-in kit. A "loading" marker (`drumPluginLoading`) is written before every load and
-removed after it: if the app dies during a load, the next launch blacklists that plugin, falls back to the built-in kit and says why.
-A plugin that hangs in `createPluginInstanceAsync` on the message thread would still freeze the UI (inherent to in-process hosting;
-the same exposure as the Tone chain). A plugin that crashes in `processBlock` later takes the app with it (also as for tones).
+plugins are refused with a fall back to the built-in kit. The saved "use plugin" selection loads on the first ticks after launch (and
+whenever a plugin is selected but nothing is loaded).
+- A **per-plugin marker** (`drumLoading_<hash>`) is written before the load and removed only after the plugin is installed (state
+  restore and prepare included). If it is found at the next launch the app ended during the load: the plugin is skipped with a message
+  ("Stackr closed while loading X: skipped, pick it again to retry") and gets a strike (`drumStrikes_<hash>`); the second consecutive
+  strike blacklists it. A clean load clears the strikes. A user force-quit therefore costs one skip, not a blacklisting.
+- `setStateInformation` + `prepareToPlay` (seconds for a big kit) run on a worker thread for AudioUnit plugins; VST3 plugins keep them
+  on the message thread because many require it (the UI shows "Loading..."; audio is never blocked, the built-in kit keeps playing).
+  Plugin creation itself stays on JUCE's async path. A plugin that hangs in creation/state on the message thread still freezes the UI.
+- A plugin that crashes in `processBlock` later takes the app with it (as for tones).
+
+### Plugin state is saved
+
+The state blob (kit / preset) is captured on editor close, every 5 s while the editor is open, on leaving the Drums page, before a
+session save and on quit (`DrumController::shutdown`). Not captured at a song switch (the order of events makes that unsafe: the
+new song is already active): the 5 s timer bounds what a switch can lose.
 
 ## Tests
 
 `DrumPluginTests` (fake instrument `AudioProcessor`, `Tests/FakeDrumInstrument.h`: logs MIDI with absolute times, answers note-ons with an
 impulse `latency` samples later): note-map translation (presets, custom, drops, pass-through); settings round trip + lenient loading;
 MIDI offsets across odd block sizes and 64-sample chunks; note-off timing and retrigger; unmapped pieces; idle skip (zero plugin
-calls after the tail); non-instrument refused; state round trip; engine with latency 0/240/1000 at block sizes 64..1024: the plugin
+calls after the ring-out, tails not cut, release before idle); non-instrument refused; state round trip; engine with latency 0/240/1000 at block sizes 64..1024: the plugin
 receives every hit `latency` early AND the audible impulses land exactly on the grid, reported position unaffected; source switch,
 test hits, silent mode, preview + idle. `DrumEngineTests::afterCountInPlugin` and gig scenarios `drums_plugin_count_in(_odd_block)`:
 count-in through the real AudioEngine, recording equals raw input (no drums), loop starts on the drums' downbeat.
 Manual: `STACKR_REAL_DRUM_PLUGIN="/Library/Audio/Plug-Ins/Components/MODO DRUM.component" build/Debug/DrumPluginTests` loads a real
 plugin, plays three hits and prints latency and peak (MODO DRUM here: loaded, 7 samples, sound).
+
+`DrumControllerTests` (fake plugin factory, temp settings): relaunch loads the saved plugin (message-thread and worker-thread
+formats), marker present during load and removed after, failed load falls back and is not retried, blacklisted plugin refused,
+crash marker strikes (skip, then blacklist; clean load forgets), state flush / no needless reload / quit flush, back to built-in.
+`DrumPluginTests` also covers latency increase/decrease mid-groove, fill near the bar line and pre-armed start.
 
 ## Risks / not done
 

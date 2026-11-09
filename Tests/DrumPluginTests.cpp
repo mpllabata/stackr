@@ -121,6 +121,7 @@ struct Host
         src.prepare (SR, block);
         auto f = std::make_unique<FakeDrumInstrument> (latency);
         fake = f.get();
+        fake->hostClock = &pos;
         CHECK (src.install (std::move (f), {}).isEmpty());
         l.assign (16384, 0.0f); r.assign (16384, 0.0f);
         src.poll();
@@ -249,18 +250,23 @@ struct EngineRig
         eng.prepare (SR, 16384, deviceBlock);
         auto f = std::make_unique<FakeDrumInstrument> (latency);
         fake = f.get();
+        fake->hostClock = &pos;
         CHECK (eng.instrument().install (std::move (f), {}).isEmpty());
         eng.publishGroove (testGroove());
         eng.control().level.store (1.0f);
         eng.control().useInstrument.store (true);
         outL.assign (16384, 0.0f); outR.assign (16384, 0.0f);
     }
+    bool lattice = false;           ///< publish a loop lattice (the position of sample 0 of the block)
+    int64_t latticeBase = 0;
     void block (int n, bool silent = false)
     {
         std::fill (outL.begin(), outL.begin() + n, 0.0f);
         std::fill (outR.begin(), outR.begin() + n, 0.0f);
         BlockInfo bi;
         bi.barSamples = BAR; bi.beatsPerBar = 4; bi.silent = silent;
+        bi.latticeValid = lattice; bi.latticeBase = latticeBase;
+        if (lattice) latticeBase += n;
         eng.prepareBlock (bi, n);
         float* outs[2] = { outL.data(), outR.data() };
         eng.render (outs, 2, n);
@@ -311,6 +317,15 @@ void engineLatencyTests (int latency, int blockSize)
     std::multiset<int64_t> want;
     for (auto h : grooveHits (*g, end + latency))
         want.insert (h >= latency ? h - latency : 0);
+    if (got != want)
+    {
+        std::printf ("ready %d lat %d pos %lld running %d blocks %d use %d\n", (int) r.eng.instrument().ready(), r.eng.instrument().latencySamples(), (long long) r.eng.control().pos.load(), (int) r.eng.control().running.load(), r.fake->blocks.load(), (int) r.eng.control().useInstrument.load());
+        std::printf ("latency %d block %d: got %zu want %zu\n", latency, blockSize, got.size(), want.size());
+        int k = 0;
+        for (auto a : got) if (want.count (a) == 0 && k++ < 5) std::printf ("  extra %lld\n", (long long) a);
+        k = 0;
+        for (auto a : want) if (got.count (a) == 0 && k++ < 5) std::printf ("  missing %lld\n", (long long) a);
+    }
     CHECK (got == want);
 
     // what you HEAR: the plugin's impulses land on the grid (the first downbeat is `latency` late: it can't be sent early)
@@ -384,6 +399,96 @@ void enginePreviewAndStop()
     CHECK (r.fake->blocks.load() == frozen);
 }
 
+// Ring-out: a long tail is never cut by the idle skip; the plugin is told to release before it goes idle, then it idles.
+void tailAndIdleTests()
+{
+    Host h (0, 512);
+    h.fake->sustain = (int) (2.0 * SR);                       // 2 s of audible tail after the hit
+    h.src.noteOn (36, 100, 0);
+    float peakLate = 0.0f;
+    for (int i = 0; i < (int) (1.9 * SR / 512); ++i)
+    {
+        h.block (512);
+        peakLate = std::max (peakLate, std::fabs (h.l[10]));
+    }
+    CHECK (peakLate > 0.05f);                                  // still ringing after 1.9 s
+    const int stillRunning = h.fake->blocks.load();
+    for (int i = 0; i < (int) (0.3 * SR / 512); ++i) h.block (512);
+    CHECK (h.fake->blocks.load() > stillRunning);
+    for (int i = 0; i < (int) (1.5 * SR / 512); ++i) h.block (512);
+    CHECK (h.fake->allOffs >= 1);                              // released before going idle
+    const int frozen = h.fake->blocks.load();
+    for (int i = 0; i < 100; ++i) h.block (512);
+    CHECK (h.fake->blocks.load() == frozen);                   // idle: zero plugin calls
+    h.src.noteOn (38, 100, 0);                                 // and it wakes cleanly on the next hit
+    h.block (512);
+    CHECK (h.fake->blocks.load() > frozen);
+}
+
+// A plugin that changes its latency mid-groove: no hit skipped, none doubled.
+void latencyChangeTests (bool increase)
+{
+    const int l0 = increase ? 240 : 900, l1 = increase ? 900 : 240;
+    EngineRig r (l0, 256);
+    r.eng.control().requestStart (StartKind::Immediate);
+    r.run (BAR / 2 + 1000, 256);
+    r.fake->setLatencySamples (l1);
+    r.eng.instrument().refreshLatency();
+    const int64_t end = 3 * BAR;
+    r.run (end - r.pos, 256);
+    CHECK (r.eng.control().pos.load() == end);
+    const auto g = testGroove();
+    std::multiset<int> notes, want;
+    for (const auto& n : r.fake->noteOns) notes.insert (n.note);
+    for (int64_t k = 0; k * BAR < end + l1; ++k)
+        for (const auto& e : g->beat.bars[(size_t) (k % g->beat.numBars())])
+            if (k * BAR + tickToSample (e.tick, BAR, g->barTicks()) < end + l1) want.insert (e.note);
+    CHECK (notes == want);
+}
+
+// The player runs `latency` ahead: a fill requested inside that window still lands on the bar about to begin.
+void fillNearBarLineTests()
+{
+    const int L = 1000;
+    EngineRig r (L, 256);
+    auto g = testGroove();
+    g->hasFill = true;
+    g->fill.bars = { { ev (0, 43), ev (240, 43), ev (1700, 43) } };
+    r.eng.publishGroove (std::move (g));
+    r.eng.control().requestStart (StartKind::Immediate);
+    r.run (BAR - 300, 256);                                  // 300 samples before the bar line: the player is 700 into bar 2
+    r.eng.control().requestFill();
+    r.run (BAR + 4000, 256);
+    const int64_t fillHit = BAR + 12000;                     // fill tick 240 (the beat's bar 2 has nothing there)
+    bool found = false;
+    for (auto& n : r.fake->noteOns)
+        if (n.note == 43 && n.at == fillHit - L) found = true;
+    CHECK (found);
+}
+
+void preArmTests()
+{
+    {   // boundary far enough into the block: sent early, heard exactly on the boundary
+        EngineRig r (240, 512);
+        r.lattice = true;
+        r.latticeBase = -3000;
+        r.eng.control().requestStart (StartKind::AtBoundary);
+        r.run (4096, 512);
+        CHECK (! r.fake->noteOns.empty() && r.fake->noteOns[0].note == 36);
+        CHECK (r.fake->noteOns[0].at == 3000 - 240);
+        CHECK (r.nonZero.count (3000) == 1);
+    }
+    {   // boundary closer than the latency: only the part that doesn't fit is late
+        EngineRig r (240, 512);
+        r.lattice = true;
+        r.latticeBase = -2660;
+        r.eng.control().requestStart (StartKind::AtBoundary);
+        r.run (3584, 512);
+        CHECK (r.fake->noteOns[0].at == 2660 - 100);
+        CHECK (r.nonZero.count (2660 + 140) == 1);
+    }
+}
+
 /** Optional manual smoke test with a REAL plugin: STACKR_REAL_DRUM_PLUGIN=/Library/Audio/Plug-Ins/Components/MODO\ DRUM.component
     (informational: loads it, plays a kick + snare + hat, prints latency and the peak it produced; only a crash or a
     load failure is an error). Not part of ctest. */
@@ -446,6 +551,11 @@ int main()
     }
     engineSourceSwitchAndTestHit();
     enginePreviewAndStop();
+    tailAndIdleTests();
+    latencyChangeTests (true);
+    latencyChangeTests (false);
+    fillNearBarLineTests();
+    preArmTests();
     if (auto p = juce::SystemStats::getEnvironmentVariable ("STACKR_REAL_DRUM_PLUGIN", {}); p.isNotEmpty())
         realPluginSmoke (p);
     std::puts ("DrumPluginTests passed");

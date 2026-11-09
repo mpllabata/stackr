@@ -46,7 +46,8 @@ void InstrumentSource::prepare (double sampleRate, int maxBlock)
     block = std::max (16, maxBlock);
     eventCount = offCount = 0;
     clock = 0;
-    tailLeft = 0;
+    awake = false;
+    sinceHit = silentRun = 0;
     flushPending = false;
     if (current != nullptr && current->plugin != nullptr)
     {
@@ -56,22 +57,44 @@ void InstrumentSource::prepare (double sampleRate, int maxBlock)
     }
 }
 
-juce::String InstrumentSource::install (std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::MemoryBlock& state)
+std::unique_ptr<InstrumentSource::Slot> InstrumentSource::buildSlot (std::unique_ptr<juce::AudioPluginInstance> plugin,
+                                                                     const juce::MemoryBlock& state, double rate, int block,
+                                                                     juce::String& error)
 {
     if (plugin == nullptr)
-        return "No plugin";
+    {
+        error = "No plugin";
+        return {};
+    }
     if (! plugin->acceptsMidi())
-        return "This plugin does not take MIDI (not an instrument)";
+    {
+        error = "This plugin does not take MIDI (not an instrument)";
+        return {};
+    }
     auto s = std::make_unique<Slot>();
     s->plugin = std::move (plugin);
     if (state.getSize() > 0)
         s->plugin->setStateInformation (state.getData(), (int) state.getSize());
-    const auto err = configure (*s, rate, block);
-    if (err.isNotEmpty())
-        return err;
+    error = configure (*s, rate, block);
+    if (error.isNotEmpty())
+        return {};
+    return s;
+}
+
+void InstrumentSource::publishSlot (std::unique_ptr<Slot> s)
+{
     latency.store (s->plugin->getLatencySamples(), std::memory_order_relaxed);
     current = s.get();
     slots.publish (std::move (s));
+}
+
+juce::String InstrumentSource::install (std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::MemoryBlock& state)
+{
+    juce::String err;
+    auto s = buildSlot (std::move (plugin), state, rate, block, err);
+    if (s == nullptr)
+        return err.isEmpty() ? juce::String ("Plugin could not be prepared") : err;
+    publishSlot (std::move (s));
     return {};
 }
 
@@ -105,7 +128,7 @@ void InstrumentSource::poll() noexcept
         // New plugin (or none): nothing of the old one's notes applies any more.
         eventCount = offCount = 0;
         flushPending = false;
-        tailLeft = 0;
+        awake = false;
     }
 }
 
@@ -137,7 +160,9 @@ void InstrumentSource::noteOn (int note, int velocity, int offset) noexcept
     queue (offset, 0x90, (uint8_t) n, v);
     if (offCount < kMaxOffs)
         offs[(size_t) offCount++] = { at + (int64_t) (kNoteLengthMs * 0.001 * rate), (uint8_t) n };
-    tailLeft = std::max (tailLeft, s->tailSamples);
+    awake = true;
+    sinceHit = 0;
+    silentRun = 0;
 }
 
 void InstrumentSource::allNotesOff() noexcept
@@ -146,7 +171,11 @@ void InstrumentSource::allNotesOff() noexcept
     flushPending = true;
     auto* s = slots.get();
     if (s != nullptr && s->plugin != nullptr)
-        tailLeft = std::max<int64_t> (tailLeft, (int64_t) (0.5 * rate));   // let the release ring
+    {
+        awake = true;                       // run on until the release is silent
+        sinceHit = 0;
+        silentRun = 0;
+    }
 }
 
 void InstrumentSource::render (float* outL, float* outR, int n, float gain) noexcept
@@ -172,7 +201,7 @@ void InstrumentSource::render (float* outL, float* outR, int n, float gain) noex
             ++i;
     }
 
-    if (eventCount == 0 && tailLeft <= 0 && ! flushPending)
+    if (eventCount == 0 && ! awake && ! flushPending)
     {
         clock += n;
         return;   // idle: the plugin is not run at all
@@ -208,6 +237,13 @@ void InstrumentSource::render (float* outL, float* outR, int n, float gain) noex
 
         const float* l = buf.getReadPointer (0);
         const float* r = s->outChannels > 1 ? buf.getReadPointer (1) : l;
+        float peak = 0.0f;
+        for (int i = 0; i < len; ++i)
+            peak = std::max ({ peak, std::fabs (l[i]), std::fabs (r[i]) });
+        if (peak < kSilenceLevel)
+            silentRun += len;
+        else
+            silentRun = 0;
         if (outL != nullptr)
             for (int i = 0; i < len; ++i)
                 outL[done + i] += l[i] * gain;
@@ -218,7 +254,18 @@ void InstrumentSource::render (float* outL, float* outR, int n, float gain) noex
     }
 
     eventCount = 0;
-    tailLeft = std::max<int64_t> (0, tailLeft - n);
+    sinceHit += n;
     clock += n;
+    if (awake && offCount == 0)
+    {
+        // Done ringing: output silent for a while after the warm-up, or the (plugin-reported, 3..10 s) tail is over.
+        const bool silentDone = sinceHit > (int64_t) (kWarmupSeconds * rate) && silentRun >= (int64_t) (kSilenceSeconds * rate);
+        if (silentDone || sinceHit > s->tailSamples)
+        {
+            // Silence the voices before going idle, so nothing stale bursts out on the next hit.
+            awake = false;
+            flushPending = true;
+        }
+    }
 }
 } // namespace drums

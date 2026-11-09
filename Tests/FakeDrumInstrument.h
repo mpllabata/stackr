@@ -32,6 +32,11 @@ public:
     void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer& midi) override
     {
         ++blocks;
+        if (hostClock != nullptr)
+        {
+            // The plugin is skipped while idle: follow the host's timeline (chunks of one host block continue each other).
+            if (*hostClock != lastHost) { lastHost = *hostClock; clock = lastHost; }
+        }
         for (const auto m : midi)
         {
             const auto msg = m.getMessage();
@@ -39,7 +44,9 @@ public:
             {
                 if (noteOns.size() < noteOns.capacity())
                     noteOns.push_back ({ clock + m.samplePosition, msg.getNoteNumber(), msg.getVelocity() });
-                ring[(size_t) ((clock + m.samplePosition + latency) & kMask)] += (float) msg.getVelocity() / 127.0f;
+                ring[(size_t) ((clock + m.samplePosition + getLatencySamples()) & kMask)] += (float) msg.getVelocity() / 127.0f;
+                if (sustain > 0)
+                    sustainLeft = sustain;
             }
             else if (msg.isNoteOff())
             {
@@ -56,6 +63,14 @@ public:
             for (int c = 0; c < std::min (2, b.getNumChannels()); ++c)
                 b.setSample (c, i, r);
             r = 0.0f;
+        }
+        if (sustainLeft > 0)       // a ringing tail: a constant level for `sustain` samples after the last hit
+        {
+            const int n = std::min (sustainLeft, b.getNumSamples());
+            for (int c = 0; c < std::min (2, b.getNumChannels()); ++c)
+                for (int i = 0; i < n; ++i)
+                    b.addSample (c, i, 0.1f);
+            sustainLeft -= n;
         }
         clock += b.getNumSamples();
     }
@@ -75,8 +90,12 @@ public:
     static constexpr int64_t kMask = (1 << 16) - 1;
     int latency;
     int64_t clock = 0;
+    int64_t lastHost = -1;
+    const int64_t* hostClock = nullptr;   ///< start of the block being rendered, on the test's timeline (optional)
     std::atomic<int> blocks { 0 };
     int allOffs = 0;
+    int sustain = 0;          ///< samples of audible tail after each note-on (0 = just the impulse)
+    int sustainLeft = 0;
     std::vector<Hit> noteOns, noteOffs;
     juce::MemoryBlock state;
 

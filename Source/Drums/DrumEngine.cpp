@@ -32,7 +32,9 @@ void DrumEngine::prepare (double sampleRate, int maxBlock, int deviceBlock)
     instrument_.prepare (sampleRate, deviceBlock);
     deviceBlock_ = deviceBlock;
     mainAhead = previewAhead = 0;
-    primeMain = primePreview = false;
+    primeMain = primePreview = 0;
+    muteMain = mutePreview = 0;
+    fillReplay = 0;
     effLatency = 0;
     wasPlugin = false;
     seenTest = ctl.testHit.load();
@@ -62,6 +64,7 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
 {
     silent = info.silent;
     startOffset = -1;
+    renderBegin = 0;
     latticeSeen = info.latticeValid;
     latticeBaseSeen = info.latticeBase;
 
@@ -70,15 +73,30 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     usePlugin = ctl.useInstrument.load (std::memory_order_relaxed) && instrument_.ready();
     effLatency = usePlugin ? std::clamp (instrument_.latencySamples(), 0, 8192) : 0;
     // The running players follow a changed latency / source: shift them instead of re-timing (no skipped bar).
-    if (main.isRunning() && ! primeMain && mainAhead != effLatency)
+    // A changed latency / source re-aligns the running players WITHOUT skipping or doubling a hit:
+    //  longer lead  -> the extra window is run at once (primeX: its hits go out together, a few ms late at worst)
+    //  shorter lead -> the player steps back and the replayed window is muted (muteX).
+    if (main.isRunning() && primeMain == 0 && mainAhead != effLatency)
     {
-        main.setPosition (main.position() + (effLatency - mainAhead));
-        mainAhead = effLatency;
+        if (effLatency > mainAhead)
+            primeMain = effLatency - mainAhead;
+        else
+        {
+            main.setPosition (main.position() - (mainAhead - effLatency));
+            muteMain += mainAhead - effLatency;
+            mainAhead = effLatency;
+        }
     }
-    if (preview.isRunning() && ! primePreview && previewAhead != effLatency)
+    if (preview.isRunning() && primePreview == 0 && previewAhead != effLatency)
     {
-        preview.setPosition (preview.position() + (effLatency - previewAhead));
-        previewAhead = effLatency;
+        if (effLatency > previewAhead)
+            primePreview = effLatency - previewAhead;
+        else
+        {
+            preview.setPosition (preview.position() - (previewAhead - effLatency));
+            mutePreview += previewAhead - effLatency;
+            previewAhead = effLatency;
+        }
     }
     const int testS = ctl.testHit.load (std::memory_order_acquire);
     if (testS != seenTest)
@@ -125,7 +143,18 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     {
         seenFill = fillS;
         if (main.isRunning())
-            main.requestFill();
+        {
+            // The player runs `mainAhead` samples ahead of the musician: a press just before a bar line finds the next bar
+            // already begun. Turn that bar into the fill and replay its elapsed part so the fill still lands on that bar.
+            const int64_t inBar = grooveBar > 0 ? floorMod (main.position(), grooveBar) : 0;
+            if (mainAhead > 0 && grooveBar > 0 && inBar < mainAhead && primeMain == 0 && main.promoteCurrentBarToFill())
+            {
+                main.setPosition (main.position() - inBar);
+                fillReplay = (int) inBar;
+            }
+            else
+                main.requestFill();
+        }
     }
     main.setFillEvery (ctl.fillEvery.load (std::memory_order_relaxed));
 
@@ -153,7 +182,8 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
             preview.setGroove (previews.get());
             preview.start (0);
             previewAhead = 0;
-            primePreview = true;
+            mutePreview = 0;
+            primePreview = effLatency;
         }
     }
     previewActive = preview.isRunning();
@@ -211,11 +241,16 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
         }
         if (off >= 0 && off < numSamples)
         {
+            // Pre-arm: with a plugin latency L the player starts min(L, off) samples BEFORE the boundary, so the first
+            // downbeat is sent early and lands on time (only the part of L that doesn't fit in this block is sent at once).
+            const int lead = (int) std::min<int64_t> (effLatency, off);
             startOffset = (int) off;
+            renderBegin = (int) off - lead;
             waiting = false;
             main.start (startPos);
-            mainAhead = 0;
-            primeMain = true;
+            mainAhead = lead;
+            muteMain = 0;
+            primeMain = effLatency - lead;
             startedNow = true;
         }
     }
@@ -256,37 +291,54 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
         TriggerSink& mainSink = previewActive ? static_cast<TriggerSink&> (nullSink) : static_cast<TriggerSink&> (sink);
         if (main.isRunning() && grooveBar > 0)
         {
-            const int begin = std::max (0, startOffset);
+            const int begin = renderBegin;
             if (begin < n)
             {
-                if (primeMain)
+                if (fillReplay > 0)
                 {
-                    primeMain = false;
-                    if (effLatency > 0)
-                    {
-                        clampSink.inner = &mainSink;
-                        clampSink.at = begin;
-                        main.process (begin, effLatency, grooveBar, clampSink);
-                        mainAhead = effLatency;
-                    }
+                    clampSink.inner = &mainSink;      // the fill's first part, already elapsed: send it now
+                    clampSink.at = begin;
+                    main.process (begin, fillReplay, grooveBar, clampSink);
+                    fillReplay = 0;
                 }
-                main.process (begin, n - begin, grooveBar, mainSink);
+                if (primeMain > 0)
+                {
+                    clampSink.inner = &mainSink;
+                    clampSink.at = begin;
+                    main.process (begin, primeMain, grooveBar, clampSink);
+                    mainAhead += primeMain;
+                    primeMain = 0;
+                }
+                if (muteMain > 0)
+                {
+                    muteSink.inner = &mainSink;
+                    muteSink.cutoff = begin + muteMain;
+                    main.process (begin, n - begin, grooveBar, muteSink);
+                    muteMain = std::max (0, muteMain - (n - begin));
+                }
+                else
+                    main.process (begin, n - begin, grooveBar, mainSink);
             }
         }
         if (previewActive)
         {
-            if (primePreview)
+            if (primePreview > 0)
             {
-                primePreview = false;
-                if (effLatency > 0)
-                {
-                    clampSink.inner = &sink;
-                    clampSink.at = 0;
-                    preview.process (0, effLatency, previewBar, clampSink);
-                    previewAhead = effLatency;
-                }
+                clampSink.inner = &sink;
+                clampSink.at = 0;
+                preview.process (0, primePreview, previewBar, clampSink);
+                previewAhead += primePreview;
+                primePreview = 0;
             }
-            preview.process (0, n, previewBar, sink);
+            if (mutePreview > 0)
+            {
+                muteSink.inner = &sink;
+                muteSink.cutoff = mutePreview;
+                preview.process (0, n, previewBar, muteSink);
+                mutePreview = std::max (0, mutePreview - n);
+            }
+            else
+                preview.process (0, n, previewBar, sink);
         }
 
         const float level = ctl.level.load (std::memory_order_relaxed);
@@ -326,9 +378,10 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
             instrument_.allNotesOff();
             wasPlugin = false;
         }
-        primeMain = primePreview = false;
+        primeMain = primePreview = 0;
+        fillReplay = 0;
         if (main.isRunning() && grooveBar > 0)
-            main.process (std::max (0, startOffset), n - std::max (0, startOffset), grooveBar, nullSink);
+            main.process (renderBegin, n - renderBegin, grooveBar, nullSink);
     }
 
     prevLatticeValid = latticeSeen;

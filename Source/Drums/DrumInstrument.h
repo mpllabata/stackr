@@ -31,8 +31,11 @@ public:
     static constexpr int kMaxEvents = 256;       ///< note messages deliverable per block (extra hits are dropped)
     static constexpr int kMaxOffs = 128;
     static constexpr double kNoteLengthMs = 200.0;
-    static constexpr double kMinTailSeconds = 3.0;   ///< keep processing this long after the last hit (cymbal decay)
+    static constexpr double kMinTailSeconds = 3.0;   ///< lower bound of the longest tail waited for (cymbal decay)
     static constexpr double kMaxTailSeconds = 10.0;
+    static constexpr double kWarmupSeconds = 0.5;    ///< after a hit, silence is not "done" yet (sample streaming starts late)
+    static constexpr double kSilenceSeconds = 0.2;   ///< output this long below kSilenceLevel after the warm-up = ring-out finished
+    static constexpr float kSilenceLevel = 1.0e-5f;
 
     InstrumentSource();
     ~InstrumentSource() = default;
@@ -44,8 +47,21 @@ public:
     /** Device start (audio stopped). Re-prepares an installed plugin for the new rate / block size. */
     void prepare (double sampleRate, int maxBlock);
 
-    /** Adopts `plugin` (state applied, buses configured to a stereo main out, prepared) and publishes it. Returns an
-        error text, empty on success (then the plugin is owned by the source). */
+    /** A plugin made ready for the audio thread (state applied, buses = stereo main out, prepared). */
+    struct Slot
+    {
+        std::unique_ptr<juce::AudioPluginInstance> plugin;
+        juce::AudioBuffer<float> buffer;
+        int outChannels = 2;
+        int64_t tailSamples = 0;
+    };
+    /** The slow part of loading (setStateInformation + prepareToPlay: seconds for a big kit). Touches no source state,
+        so it may run on a worker thread where the plugin format allows (see DrumController). Null + `error` on failure. */
+    static std::unique_ptr<Slot> buildSlot (std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::MemoryBlock& state,
+                                            double rate, int block, juce::String& error);
+    /** Message thread: publishes a built slot to the audio thread. */
+    void publishSlot (std::unique_ptr<Slot> slot);
+    /** buildSlot + publishSlot on the calling (message) thread. Returns an error text, empty on success. */
     juce::String install (std::unique_ptr<juce::AudioPluginInstance> plugin, const juce::MemoryBlock& state);
     /** Publishes "no instrument". The old plugin is destroyed by collectGarbage(), never on the audio thread. */
     void uninstall();
@@ -75,20 +91,13 @@ public:
     void render (float* outL, float* outR, int n, float gain) noexcept;
 
     /** True while the plugin is being run (events or tail). */
-    bool isProcessing() const noexcept { return tailLeft > 0 || eventCount > 0 || offCount > 0; }
+    bool isProcessing() const noexcept { return awake || eventCount > 0 || offCount > 0; }
 
 private:
-    struct Slot
-    {
-        std::unique_ptr<juce::AudioPluginInstance> plugin;
-        juce::AudioBuffer<float> buffer;
-        int outChannels = 2;
-        int64_t tailSamples = 0;
-    };
     struct Event { int offset; uint8_t status, d1, d2; };
     struct Off { int64_t at; uint8_t note; };
 
-    static juce::String configure (Slot& s, double rate, int block);
+    static juce::String configure (Slot& s, double rate, int block);   // used by buildSlot / prepare
     void queue (int offset, uint8_t status, uint8_t d1, uint8_t d2) noexcept;
 
     RtHandoff<Slot> slots;
@@ -104,7 +113,9 @@ private:
     std::array<Off, kMaxOffs> offs {};
     int offCount = 0;
     int64_t clock = 0;                 ///< samples rendered (note-off times are absolute on this clock)
-    int64_t tailLeft = 0;
+    bool awake = false;                ///< the plugin is being run (hit warm-up / ring-out)
+    int64_t sinceHit = 0;              ///< samples since the last hit
+    int64_t silentRun = 0;             ///< consecutive samples of (near) silent plugin output
     bool flushPending = false;
     juce::MidiBuffer midi;
 };

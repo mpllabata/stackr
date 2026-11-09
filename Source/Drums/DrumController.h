@@ -126,6 +126,15 @@ public:
     juce::AudioProcessor* instrumentProcessor() { return instrument().plugin(); }   ///< for the editor window (null = none loaded)
     /** Called (message thread) right before the loaded plugin is replaced/destroyed: close its editor window. */
     std::function<void()> onBeforeInstrumentUnload;
+    /** The page tells whether the plugin's editor window is open: its state is then captured every 5 s (a crash or a song
+        switch loses at most that much of what the user changed in the plugin). */
+    void setEditorOpen (bool open) { editorOpen = open; lastStateFlushMs = juce::Time::getMillisecondCounter(); }
+    /** Flushes the plugin state and the settings for app quit (message thread). */
+    void shutdown();
+
+    using InstanceCallback = std::function<void (std::unique_ptr<juce::AudioPluginInstance>, const juce::String&)>;
+    /** Creates the plugin instance (default: AudioPluginFormatManager::createPluginInstanceAsync). Tests inject fakes. */
+    std::function<void (const juce::PluginDescription&, double, int, InstanceCallback)> instanceFactory;
     void setNoteMapPreset (const juce::String& id);                           ///< "gm", ..., "custom"
     void setCustomNote (Role r, int note);                                    ///< switches to "custom"; note -1 = silent
     const NoteMapSetting& noteMapSetting() const noexcept { return current.instrument.map; }
@@ -169,6 +178,9 @@ private:
     bool lastPreviewing = false;
 
     juce::AudioPluginFormatManager formats;
+    juce::ThreadPool loadPool { 1 };                  ///< setState + prepareToPlay of big plugins (AudioUnit only, see loadInstrumentAsync)
+    bool editorOpen = false;
+    juce::uint32 lastStateFlushMs = 0, lastLatencyPollMs = 0;
     juce::String instrumentMessage, scanText;
     juce::String loadedPluginXml, loadedStateB64;     ///< what is installed in the instrument source
     bool instrumentLoadingNow = false;

@@ -738,6 +738,7 @@ void DrumsPage::openPluginEditor()
         return;
     }
     juce::Component::SafePointer<DrumsPage> self (this);
+    ctl.setEditorOpen (true);
     editorWindow = std::make_unique<EditorWindow> (editor, p->getName(), [self]
     {
         juce::MessageManager::callAsync ([self]
@@ -754,6 +755,7 @@ void DrumsPage::openPluginEditor()
 void DrumsPage::closePluginEditor()
 {
     editorWindow.reset();
+    ctl.setEditorOpen (false);
 }
 
 void DrumsPage::showMapPanel()

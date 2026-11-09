@@ -38,6 +38,7 @@ DrumController::~DrumController()
 {
     alive->store (false);
     pool.removeAllJobs (true, 5000);
+    loadPool.removeAllJobs (true, 20000);
 }
 
 //==============================================================================
@@ -298,6 +299,22 @@ void DrumController::tick()
         startupSafetyCheck();
     }
     engine.getDrums().collectGarbage();
+    {
+        const auto now = juce::Time::getMillisecondCounter();
+        // The chosen plugin is not loaded (first tick after launch, or a song switch that hasn't loaded it yet): load it.
+        if (current.instrument.use && current.instrument.hasPlugin() && ! instrumentLoadingNow && instrument().plugin() == nullptr)
+            syncInstrument();
+        if (now - lastLatencyPollMs > 1000)
+        {
+            lastLatencyPollMs = now;
+            instrument().refreshLatency();       // plugins may change their latency after a preset / mode change
+        }
+        if (editorOpen && now - lastStateFlushMs > 5000)
+        {
+            lastStateFlushMs = now;
+            flushInstrumentState();
+        }
+    }
     if (testStep >= 0 && (juce::int32) (juce::Time::getMillisecondCounter() - testNextMs) >= 0)
     {
         static const Role seq[] = { Role::Kick, Role::Snare, Role::HatClosed, Role::HatClosed, Role::HatPedal, Role::HatOpen,
@@ -460,40 +477,56 @@ void DrumController::syncInstrument()
     loadInstrumentAsync();
 }
 
+namespace
+{
+    juce::String markerKey (const juce::String& id)  { return "drumLoading_" + juce::String (id.hashCode64()); }
+    juce::String strikeKey (const juce::String& id)  { return "drumStrikes_" + juce::String (id.hashCode64()); }
+}
+
 void DrumController::loadInstrumentAsync()
 {
     juce::PluginDescription desc;
+    auto fail = [this] (const juce::String& msg)
+    {
+        instrumentMessage = msg;
+        current.instrument.use = false;
+        engine.getDrums().control().useInstrument.store (false);
+        changed();
+    };
     if (! parseDescription (current.instrument.pluginXml, desc))
     {
-        instrumentMessage = "Drum plugin description is unreadable";
-        current.instrument.use = false;
+        fail ("Drum plugin description is unreadable");
         return;
     }
-    auto& chain = engine.getInputPluginChain();
-    if (chain.getBlacklist().contains (desc.fileOrIdentifier))
+    if (engine.getInputPluginChain().getBlacklist().contains (desc.fileOrIdentifier))
     {
-        instrumentMessage = desc.name + " is blacklisted (it crashed the scanner): using the built-in kit";
-        current.instrument.use = false;
-        engine.getDrums().control().useInstrument.store (false);
+        fail (desc.name + " is blacklisted (it crashed the scanner): using the built-in kit");
         return;
     }
-    if (! formats.doesPluginStillExist (desc))
+    if (! instanceFactory && ! formats.doesPluginStillExist (desc))
     {
-        instrumentMessage = desc.name + " is not installed: using the built-in kit";
-        current.instrument.use = false;
-        engine.getDrums().control().useInstrument.store (false);
+        fail (desc.name + " is not installed: using the built-in kit");
         return;
     }
 
     const unsigned gen = ++loadGeneration;
     instrumentLoadingNow = true;
     instrumentMessage = "Loading " + desc.name + "...";
-    // Crash guard: a plugin that takes the app down while loading is blacklisted at the next launch.
+    // Crash guard: a per-plugin marker lives from here until the plugin is installed (state restore and prepare included).
+    // If the app dies in between, the next launch skips that plugin (and blacklists it on a second strike).
     if (props != nullptr)
     {
-        props->setValue ("drumPluginLoading", desc.fileOrIdentifier);
+        props->setValue (markerKey (desc.fileOrIdentifier), desc.fileOrIdentifier);
         props->saveIfNeeded();
     }
+    auto clearMarker = [this, id = desc.fileOrIdentifier]
+    {
+        if (props != nullptr)
+        {
+            props->removeValue (markerKey (id));
+            props->saveIfNeeded();
+        }
+    };
     juce::MemoryBlock state;
     state.fromBase64Encoding (current.instrument.stateBase64);
     const auto xml = current.instrument.pluginXml;
@@ -503,45 +536,70 @@ void DrumController::loadInstrumentAsync()
     const double rate = src.sampleRate() > 0.0 ? src.sampleRate() : host.sampleRate();
     const int block = src.blockSize();
 
-    formats.createPluginInstanceAsync (desc, rate, block,
-        [this, token, gen, desc, state, xml, stateText] (std::unique_ptr<juce::AudioPluginInstance> inst, const juce::String& error)
+    // Final step (message thread): publish the prepared plugin to the audio thread.
+    auto finish = [this, token, gen, desc, xml, stateText, clearMarker, fail] (std::unique_ptr<InstrumentSource::Slot> slot, const juce::String& error)
+    {
+        if (! token->load())
+            return;
+        clearMarker();
+        if (gen != loadGeneration)
+            return;                                     // superseded: the newer request owns the status
+        instrumentLoadingNow = false;
+        if (slot == nullptr)
         {
+            fail ((error.isEmpty() ? "Could not load " + desc.name : error) + " - using the built-in kit");
+            return;
+        }
+        if (onBeforeInstrumentUnload)
+            onBeforeInstrumentUnload();
+        engine.getDrums().collectGarbage();
+        engine.getDrums().instrument().publishSlot (std::move (slot));
+        loadedPluginXml = xml;
+        loadedStateB64 = stateText;
+        instrumentMessage = {};
+        if (props != nullptr)
+            props->removeValue (strikeKey (desc.fileOrIdentifier));   // it loads fine: forget earlier strikes
+        engine.getDrums().control().useInstrument.store (current.instrument.use);
+        changed();
+    };
+
+    // setStateInformation + prepareToPlay can take seconds for a big kit. AudioUnits are created and driven off the
+    // message thread safely (JUCE's AU hosting doesn't need it), so that part runs on a worker; VST3 plugins commonly
+    // require the message thread for state/prepare, so those stay on it (the UI shows "Loading..." meanwhile).
+    const bool background = desc.pluginFormatName == "AudioUnit";
+    auto created = [this, token, gen, state, rate, block, background, finish, clearMarker]
+        (std::unique_ptr<juce::AudioPluginInstance> inst, const juce::String& error) mutable
+    {
+        if (! token->load())
+            return;
+        if (inst == nullptr || gen != loadGeneration)
+        {
+            finish (nullptr, error);     // clears the marker; reports a failure only if this load is still the current one
+            return;
+        }
+        if (! background)
+        {
+            juce::String err;
+            auto slot = InstrumentSource::buildSlot (std::move (inst), state, rate, block, err);
+            finish (std::move (slot), err);
+            return;
+        }
+        auto holder = std::make_shared<std::unique_ptr<juce::AudioPluginInstance>> (std::move (inst));
+        loadPool.addJob ([this, token, holder, state, rate, block, finish]() mutable
+        {
+            juce::String err;
+            auto slot = InstrumentSource::buildSlot (std::move (*holder), state, rate, block, err);
             if (! token->load())
-                return;
-            if (props != nullptr)
-            {
-                props->removeValue ("drumPluginLoading");
-                props->saveIfNeeded();
-            }
-            if (gen != loadGeneration)
-                return;                                     // superseded: the newer request owns the status
-            instrumentLoadingNow = false;
-            if (inst == nullptr)
-            {
-                instrumentMessage = (error.isEmpty() ? "Could not load " + desc.name : error) + " - using the built-in kit";
-                current.instrument.use = false;
-                engine.getDrums().control().useInstrument.store (false);
-                changed();
-                return;
-            }
-            if (onBeforeInstrumentUnload)
-                onBeforeInstrumentUnload();
-            engine.getDrums().collectGarbage();
-            const auto err = engine.getDrums().instrument().install (std::move (inst), state);
-            if (err.isNotEmpty())
-            {
-                instrumentMessage = err + " - using the built-in kit";
-                current.instrument.use = false;
-                engine.getDrums().control().useInstrument.store (false);
-                changed();
-                return;
-            }
-            loadedPluginXml = xml;
-            loadedStateB64 = stateText;
-            instrumentMessage = {};
-            engine.getDrums().control().useInstrument.store (current.instrument.use);
-            changed();
+                return;                                  // shutting down: the plugin is dropped with the pool
+            auto shared = std::make_shared<std::unique_ptr<InstrumentSource::Slot>> (std::move (slot));
+            juce::MessageManager::callAsync ([finish, shared, err]() mutable { finish (std::move (*shared), err); });
         });
+    };
+
+    if (instanceFactory)
+        instanceFactory (desc, rate, block, std::move (created));
+    else
+        formats.createPluginInstanceAsync (desc, rate, block, std::move (created));
     changed();
 }
 
@@ -549,18 +607,47 @@ void DrumController::startupSafetyCheck()
 {
     if (props == nullptr)
         return;
-    const auto crashed = props->getValue ("drumPluginLoading");
-    if (crashed.isEmpty())
+    // A marker that is still there means the app ended while that plugin was loading: a crash in the plugin, or the user
+    // quit/force-quit mid-load. First time: skip it (built-in kit) and say so; the second strike blacklists it.
+    juce::StringArray stale;
+    const auto keys = props->getAllProperties().getAllKeys();
+    for (const auto& k : keys)
+        if (k.startsWith ("drumLoading_"))
+            stale.add (props->getValue (k));
+    for (const auto& k : keys)
+        if (k.startsWith ("drumLoading_"))
+            props->removeValue (k);
+    if (stale.isEmpty())
         return;
-    props->removeValue ("drumPluginLoading");
+    juce::String msg;
+    for (const auto& id : stale)
+    {
+        const int strikes = props->getIntValue (strikeKey (id), 0) + 1;
+        props->setValue (strikeKey (id), strikes);
+        juce::PluginDescription d;
+        const bool isCurrent = parseDescription (current.instrument.pluginXml, d) && d.fileOrIdentifier == id;
+        const auto name = isCurrent ? d.name : juce::File (id).getFileNameWithoutExtension();
+        if (strikes >= 2)
+        {
+            engine.getInputPluginChain().getBlacklist().add (id, "the app ended while loading it as a drum instrument (twice)");
+            msg = name + " ended the app while loading twice: it is blacklisted, using the built-in kit";
+        }
+        else
+            msg = "Stackr closed while loading " + name + ": skipped, using the built-in kit (pick it again to retry)";
+        if (isCurrent)
+            current.instrument.use = false;
+    }
     props->saveIfNeeded();
-    engine.getInputPluginChain().getBlacklist().add (crashed, "crashed the app while loading as a drum instrument");
-    juce::PluginDescription d;
-    if (parseDescription (current.instrument.pluginXml, d) && d.fileOrIdentifier == crashed)
-        current.instrument.use = false;
     syncInstrument();
-    instrumentMessage = "A drum plugin crashed the app last time: it is blacklisted, using the built-in kit";
+    instrumentMessage = msg;
     changed();
+}
+
+void DrumController::shutdown()
+{
+    flushInstrumentState();
+    if (props != nullptr)
+        props->saveIfNeeded();
 }
 
 void DrumController::setNoteMapPreset (const juce::String& id)
@@ -589,6 +676,7 @@ void DrumController::flushInstrumentState()
 {
     if (instrument().plugin() == nullptr || loadedPluginXml.isEmpty() || loadedPluginXml != current.instrument.pluginXml)
         return;
+    instrument().refreshLatency();
     const auto b64 = stateToBase64 (instrument().getState());
     if (b64 == loadedStateB64)
         return;

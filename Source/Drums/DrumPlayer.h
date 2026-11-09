@@ -52,6 +52,17 @@ public:
     void setFillEvery (int bars) noexcept { fillEvery = bars < 0 ? 0 : bars; }
     void requestFill() noexcept { fillPending = true; }
     bool isFillPending() const noexcept { return fillPending; }
+    /** Turns the bar being played into the fill (a request that arrived after the bar had already begun, e.g. inside the
+        plugin-latency look-ahead). The caller replays the bar's elapsed part. False if there is no fill to use. */
+    bool promoteCurrentBarToFill() noexcept
+    {
+        if (! running || groove == nullptr || ! groove->hasFill || curIsFill || curBar < 0)
+            return false;
+        curIsFill = true;
+        fillIndex = fillCounter++ % groove->numFills();
+        fillPending = false;
+        return true;
+    }
 
     /** Advance by `count` samples that start at `blockOffset` inside the block and schedule the hits.
         `barSamples` is the length of ONE bar of the groove in samples (0 = no grid: just stops advancing). */
