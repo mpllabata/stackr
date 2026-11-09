@@ -710,7 +710,7 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     scratchPtrs[0] = scratchOutput.getWritePointer (0);
     scratchPtrs[1] = scratchOutput.getWritePointer (1);
 
-    drumEngine.prepare (sampleRate);
+    drumEngine.prepare (sampleRate, 16384, bufferSize);
 
     // Prepare all 4 LoopEngine instances
     for (int t = 0; t < NUM_TRACKS; ++t)

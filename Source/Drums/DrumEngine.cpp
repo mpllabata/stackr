@@ -26,9 +26,17 @@ namespace
     }
 }
 
-void DrumEngine::prepare (double sampleRate, int maxBlock)
+void DrumEngine::prepare (double sampleRate, int maxBlock, int deviceBlock)
 {
     sampler_.prepare (sampleRate);
+    instrument_.prepare (sampleRate, deviceBlock);
+    deviceBlock_ = deviceBlock;
+    mainAhead = previewAhead = 0;
+    primeMain = primePreview = false;
+    effLatency = 0;
+    wasPlugin = false;
+    seenTest = ctl.testHit.load();
+    testNote = -1;
     busL.assign ((size_t) std::max (64, maxBlock), 0.0f);
     busR.assign ((size_t) std::max (64, maxBlock), 0.0f);
     previewWanted = false;
@@ -58,6 +66,26 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     latticeBaseSeen = info.latticeBase;
 
     sampler_.pollKit();
+    instrument_.poll();
+    usePlugin = ctl.useInstrument.load (std::memory_order_relaxed) && instrument_.ready();
+    effLatency = usePlugin ? std::clamp (instrument_.latencySamples(), 0, 8192) : 0;
+    // The running players follow a changed latency / source: shift them instead of re-timing (no skipped bar).
+    if (main.isRunning() && ! primeMain && mainAhead != effLatency)
+    {
+        main.setPosition (main.position() + (effLatency - mainAhead));
+        mainAhead = effLatency;
+    }
+    if (preview.isRunning() && ! primePreview && previewAhead != effLatency)
+    {
+        preview.setPosition (preview.position() + (effLatency - previewAhead));
+        previewAhead = effLatency;
+    }
+    const int testS = ctl.testHit.load (std::memory_order_acquire);
+    if (testS != seenTest)
+    {
+        seenTest = testS;
+        testNote = testS & 127;
+    }
     if (grooves.poll())
         main.setGroove (grooves.get());
     if (previews.poll())
@@ -124,6 +152,8 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
         {
             preview.setGroove (previews.get());
             preview.start (0);
+            previewAhead = 0;
+            primePreview = true;
         }
     }
     previewActive = preview.isRunning();
@@ -184,6 +214,8 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
             startOffset = (int) off;
             waiting = false;
             main.start (startPos);
+            mainAhead = 0;
+            primeMain = true;
             startedNow = true;
         }
     }
@@ -196,9 +228,9 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
         // The loop just started (end of a count-in, first block of a recording, resume after a stop): drum bar 0
         // is the loop's bar 0, unconditionally, so fills and bar parity count from the loop.
         const int64_t bar = grooveBar;
-        const int64_t d = floorMod (info.latticeBase - main.position(), bar);
+        const int64_t d = floorMod (info.latticeBase - mainPos(), bar);
         if (loopStarted || std::min (d, bar - d) > kFollowTolerance)
-            main.setPosition (info.latticeBase);
+            main.setPosition (info.latticeBase + mainAhead);
     }
 }
 
@@ -209,15 +241,53 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
 
     if (! silent)
     {
-        sink.s = &sampler_;
+        sink.sampler = &sampler_;
+        sink.instrument = &instrument_;
+        sink.usePlugin = usePlugin;
+        if (wasPlugin && ! usePlugin)
+            instrument_.allNotesOff();   // switched back to the built-in kit: release whatever the plugin was playing
+        wasPlugin = usePlugin;
+
+        if (testNote >= 0)
+        {
+            sink.trigger (0, testNote, 100);
+            testNote = -1;
+        }
+        TriggerSink& mainSink = previewActive ? static_cast<TriggerSink&> (nullSink) : static_cast<TriggerSink&> (sink);
         if (main.isRunning() && grooveBar > 0)
         {
             const int begin = std::max (0, startOffset);
             if (begin < n)
-                main.process (begin, n - begin, grooveBar, previewActive ? static_cast<TriggerSink&> (nullSink) : sink);
+            {
+                if (primeMain)
+                {
+                    primeMain = false;
+                    if (effLatency > 0)
+                    {
+                        clampSink.inner = &mainSink;
+                        clampSink.at = begin;
+                        main.process (begin, effLatency, grooveBar, clampSink);
+                        mainAhead = effLatency;
+                    }
+                }
+                main.process (begin, n - begin, grooveBar, mainSink);
+            }
         }
         if (previewActive)
+        {
+            if (primePreview)
+            {
+                primePreview = false;
+                if (effLatency > 0)
+                {
+                    clampSink.inner = &sink;
+                    clampSink.at = 0;
+                    preview.process (0, effLatency, previewBar, clampSink);
+                    previewAhead = effLatency;
+                }
+            }
             preview.process (0, n, previewBar, sink);
+        }
 
         const float level = ctl.level.load (std::memory_order_relaxed);
         const float gain = std::clamp (level, 0.0f, 1.0f) * 1.2f;
@@ -228,6 +298,7 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
             std::fill (busL.begin(), busL.begin() + n, 0.0f);
             std::fill (busR.begin(), busR.begin() + n, 0.0f);
             sampler_.render (busL.data(), busR.data(), n, gain);
+            instrument_.render (busL.data(), busR.data(), n, gain);   // idle = no plugin call
             if (nCh > 1 && out[1] != nullptr)
             {
                 for (int i = 0; i < n; ++i)
@@ -244,12 +315,18 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
         }
         else
         {
-            sampler_.render (out[0], nCh > 1 ? out[1] : nullptr, n, gain);   // oversized block (device misbehaving)
+            sampler_.render (out[0], nCh > 1 ? out[1] : nullptr, n, gain);   // oversized block (device misbehaving): sampler only
         }
     }
     else
     {
         sampler_.allNotesOff();
+        if (wasPlugin)
+        {
+            instrument_.allNotesOff();
+            wasPlugin = false;
+        }
+        primeMain = primePreview = false;
         if (main.isRunning() && grooveBar > 0)
             main.process (std::max (0, startOffset), n - std::max (0, startOffset), grooveBar, nullSink);
     }
@@ -259,10 +336,10 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
     ctl.running.store (main.isRunning(), std::memory_order_relaxed);
     ctl.armed.store (waiting, std::memory_order_relaxed);
     ctl.fillPlaying.store (main.isRunning() && main.fillPlayingNow(), std::memory_order_relaxed);
-    ctl.pos.store (main.isRunning() ? main.position() : -1, std::memory_order_relaxed);
+    ctl.pos.store (main.isRunning() ? mainPos() : -1, std::memory_order_relaxed);
     ctl.barSamples.store (grooveBar, std::memory_order_relaxed);
     ctl.previewRunning.store (preview.isRunning(), std::memory_order_relaxed);
-    ctl.previewPos.store (preview.isRunning() ? preview.position() : -1, std::memory_order_relaxed);
+    ctl.previewPos.store (preview.isRunning() ? preview.position() - previewAhead : -1, std::memory_order_relaxed);
     ctl.previewBar.store (previewBar, std::memory_order_relaxed);
     ctl.voices.store (sampler_.activeVoices(), std::memory_order_relaxed);
 }

@@ -37,6 +37,8 @@ public:
 
 private:
     class GenreList;
+    class EditorWindow;
+    class MapPanel;
     class GrooveGrid;
     class DropZone;
     struct Card;
@@ -45,6 +47,10 @@ private:
     void frame();
     void updateButtons();
     void useGroove (const juce::String& id, bool countInOnly);
+    void refreshSource();
+    void openPluginEditor();
+    void closePluginEditor();
+    void showMapPanel();
 
     drums::DrumController& ctl;
 
@@ -61,6 +67,14 @@ private:
                                        miggy::PillButton ("Every 8 bars") };
     miggy::PillButton transportButton { "START DRUMS" }, fillNowButton { "FILL NOW" }, clearButton { "NO DRUMS" };
     juce::Slider levelSlider;
+
+    // drum source (M17): built-in kit or a hosted drum plugin
+    miggy::PillButton builtInButton { "Built-in kit" }, pluginButton { "Drum plugin" };
+    miggy::PillButton openEditorButton { "Open plugin" }, mapButton { "Note map" }, testButton { "Test hits" }, scanButton { "Scan" };
+    juce::ComboBox pluginBox;
+    juce::Label sourceStatus;
+    std::vector<juce::PluginDescription> instruments;
+    std::unique_ptr<EditorWindow> editorWindow;
 
     std::unique_ptr<miggy::PillButton> feelButtons[5];   ///< All / Straight / Shuffle / Swing / Half-time
     unsigned feelFilter = 0;                              ///< Feel bit mask, 0 = all
