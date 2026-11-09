@@ -189,7 +189,7 @@ void testConfigAndPacking()
     // queue codec
     assert (GroupControl::encode (-1, TIMING_OWN) == 0 && GroupControl::encode (5, 0) == 0);
     for (int tg = 0; tg <= STOP_TARGET; ++tg)
-        for (int tm = TIMING_OWN; tm <= TIMING_MASTER_BOUNDARY; ++tm)
+        for (int tm = TIMING_OWN; tm <= TIMING_RECORD_NOW; ++tm)
         {
             const auto w = GroupControl::encode (tg, tm);
             assert (w != 0 && GroupControl::decodeTarget (w) == tg && GroupControl::decodeTiming (w) == tm);
@@ -418,6 +418,123 @@ void testExclusiveTiming()
         s.ctl.requestSwitch (1);
         s.runTo (2000, 33);
         assert (s.changes() == 1 && s.change (0)->at == 1250);
+    }
+}
+
+// F2: record press in an inactive exclusive group switches instantly
+void testInstantRecord()
+{
+    // TIMING_RECORD_NOW: change at the very block start, whatever the group's own timing, old group = quick 10 ms cut
+    for (auto out : { Outgoing::Cut, Outgoing::FadeOut, Outgoing::LetFinish })
+    {
+        auto c = exclusiveAB();
+        c.g[0].outgoing = out;
+        c.g[1].timing = Timing::LoopEnd;
+        Sim s (c);
+        s.setTrack (0, LoopState::Playing, 1000);
+        s.setTrack (1, LoopState::Playing, 1000);
+        s.setTrack (2, LoopState::Armed, 0);                       // the new recording (counts as content)
+        s.ctl.setCurrent (0);
+        s.runTo (1370, 100);
+        s.ctl.requestSwitch (1, TIMING_RECORD_NOW);
+        s.block (64);
+        assert (s.changes() == 1 && s.change (0)->at == 1370 && ! s.change (0)->fromTop);
+        const auto& cmd = s.change (0)->cmd;
+        assert (cmd[0].action == TrackAction::FadeOut && cmd[1].action == TrackAction::FadeOut);   // never LetFinish / long fade
+        assert (cmd[0].fade == msToSamples (SR, RECORD_CUT_MS) && cmd[0].fade < msToSamples (SR, DECLICK_MS));
+        assert (cmd[2].action == TrackAction::None);                // the Armed recording is left alone
+        assert (s.ctl.current() == 1 && s.ctl.queued() < 0);
+        assert (s.st[0] == LoopState::Stopped && s.st[1] == LoopState::Stopped);
+    }
+
+    // an overdub in progress is ended at the change (not promoted to the loop end)
+    {
+        auto c = exclusiveAB();
+        Sim s (c);
+        s.setTrack (0, LoopState::Overdubbing, 1000);
+        s.setTrack (2, LoopState::Armed, 0);
+        s.ctl.setCurrent (0);
+        s.runTo (300, 100);
+        s.ctl.requestSwitch (1, TIMING_RECORD_NOW);
+        s.block (50);
+        assert (s.changes() == 1 && s.change (0)->at == 300);
+        assert (s.st[0] == LoopState::Stopped);
+    }
+
+    // a Free group is never touched
+    {
+        auto c = exclusiveAB();
+        c.groupOf = { 0, 1, 2, 2 };
+        c.g[2].mode = Mode::Free;
+        Sim s (c);
+        s.setTrack (0, LoopState::Playing, 1000);
+        s.setTrack (1, LoopState::Armed, 0);
+        s.setTrack (2, LoopState::Playing, 1000);
+        s.ctl.setCurrent (0);
+        s.runTo (123, 100);
+        s.ctl.requestSwitch (1, TIMING_RECORD_NOW);
+        s.block (64);
+        assert (s.change (0)->cmd[2].action == TrackAction::None && s.st[2] == LoopState::Playing);
+    }
+
+    // recordMayReanchor: only when nothing outside the exclusive set sounds / arms and the target has no other content
+    {
+        auto c = exclusiveAB();
+        c.groupOf = { 0, 1, 2, 2 };
+        c.g[2].mode = Mode::Free;
+        TrackStates st { LoopState::Playing, LoopState::Empty, LoopState::Empty, LoopState::Empty };
+        assert (recordMayReanchor (c, 1, st));
+        st[2] = LoopState::Stopped;                                // a stopped Free track does not play
+        assert (recordMayReanchor (c, 1, st));
+        for (auto s : { LoopState::Playing, LoopState::Overdubbing, LoopState::Recording, LoopState::Armed })
+        {
+            st[2] = s;
+            assert (! recordMayReanchor (c, 1, st));
+        }
+        st[2] = LoopState::Empty;
+        auto c2 = exclusiveAB();                                   // tracks 3-4 = group B
+        TrackStates st2 { LoopState::Playing, LoopState::Empty, LoopState::Empty, LoopState::Empty };
+        assert (recordMayReanchor (c2, 2, st2));
+        st2[3] = LoopState::Stopped;                               // another loop in the target group starts on the old grid at the change
+        assert (! recordMayReanchor (c2, 2, st2));
+    }
+
+    // setting: default on, survives JSON, ignored by the audio-thread word, old files load as on
+    {
+        GroupsConfig c;
+        assert (c.g[0].instantRecord && GroupsConfig::makeDefault().g[3].instantRecord);
+        c.groupOf = { 0, 1, 0, 0 };
+        c.g[1].mode = Mode::Exclusive;
+        c.g[1].instantRecord = false;
+        GroupsConfig back;
+        assert (GroupsConfig::fromJson (c.toJson(), back) && back == c && ! back.g[1].instantRecord && back.g[0].instantRecord);
+        assert (GroupsConfig::unpack (c.pack()).g[1].instantRecord);           // not packed: the engine never reads it
+        auto old = c.toJson();
+        for (size_t at; (at = old.find ("\"instantRecord\"")) != std::string::npos;)
+            old.replace (at, 15, "\"legacyUnknown\"");
+        GroupsConfig loaded;
+        assert (GroupsConfig::fromJson (old, loaded) && loaded.g[1].instantRecord);
+        assert (describeGroup (loaded, 1).find ("switches at once") != std::string::npos);
+        assert (describeGroup (back, 1).find ("follows the same timing") != std::string::npos);
+    }
+
+    // Play-screen separation: drag a track into a new group
+    {
+        GroupsConfig f;                                                        // all Free in A
+        assert (f.moveTrackSmart (1, 1));
+        assert (f.g[0].mode == Mode::Exclusive && f.g[1].mode == Mode::Exclusive && f.g[1].instantRecord);
+        assert (f.groupOf[1] == 1 && f.trackCount (0) == 3);
+
+        GroupsConfig e = exclusiveAB();                                        // source Exclusive: the new group is too, and keeps its settings
+        e.g[0].timing = Timing::Immediate;
+        e.g[0].instantRecord = false;
+        assert (e.moveTrackSmart (1, 2));
+        assert (e.g[2].mode == Mode::Exclusive && e.g[2].timing == Timing::Immediate && ! e.g[2].instantRecord);
+
+        GroupsConfig half = exclusiveAB();                                     // one Exclusive, the other Free: only the Exclusive one is switched
+        half.g[1].mode = Mode::Free;
+        assert (half.inSet (0) && ! half.inSet (1) && half.anyInSet());
+        assert (planPress (half, 2, LoopState::Empty, 0, -1, false) == PressPlan::Proceed);   // a Free group's track is just a looper
     }
 }
 
@@ -1251,6 +1368,7 @@ int main()
     testJsonAndMigration();
     testChangeOffsets();
     testExclusiveTiming();
+    testInstantRecord();
     testFades();
     testLetFinish();
     testQueueEdgeCases();

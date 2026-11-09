@@ -137,6 +137,7 @@ std::string GroupsConfig::toJson() const
         o->setProperty ("incoming", incomingName (s.incoming));
         o->setProperty ("repeats", REPEAT_VALUES[std::clamp (s.repeats, 0, NUM_REPEATS - 1)]);
         o->setProperty ("afterRepeats", afterName (s.after));
+        o->setProperty ("instantRecord", s.instantRecord);
         list.add (juce::var (o));
     }
     auto* seq = new juce::DynamicObject();
@@ -197,6 +198,13 @@ bool GroupsConfig::fromJson (const std::string& text, GroupsConfig& out)
             || ! parseEnum (item["incoming"], kIncoming, 2, s.incoming, Incoming::StartNow)
             || ! parseEnum (item["afterRepeats"], kAfter, 3, s.after, AfterRepeats::KeepLooping))
             return false;
+
+        if (item.hasProperty ("instantRecord"))
+        {
+            if (! item["instantRecord"].isBool())
+                return false;
+            s.instantRecord = (bool) item["instantRecord"];
+        }
 
         if (item.hasProperty ("repeats"))
         {
@@ -308,6 +316,9 @@ std::string describeGroup (const GroupsConfig& c, int group)
         case Timing::LoopEnd:   out += "at the end of the playing group's loop"; break;
         case Timing::NextBar:   out += "on the next bar (at the end of the loop if there is no tempo grid)"; break;
     }
+    out += ". ";
+    out += s.instantRecord ? "Record on one of its empty tracks switches at once (the old group stops with a 10 ms fade)"
+                           : "Record on one of its empty tracks follows the same timing";
     out += ". When it is left, it ";
     switch (s.outgoing)
     {
