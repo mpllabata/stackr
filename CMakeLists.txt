@@ -434,7 +434,8 @@ set(VIRTUAL_GIG_SCENARIOS
     groups_exclusive_next_bar_cut groups_exclusive_next_bar_finish
     groups_exclusive_immediate_cut groups_exclusive_immediate_fade groups_exclusive_immediate_finish
     groups_let_finish_unequal groups_step_sequence groups_double_tap_immediate
-    groups_record_inactive groups_overdub_while_queued
+    groups_record_inactive groups_instant_record_alone groups_instant_record_free_track
+    groups_instant_record_drums groups_instant_record_play_press_unchanged groups_instant_record_off groups_overdub_while_queued
     tone_switch_playback_overdub tone_switch_quantized
     session_save_while_playing_then_load song_switch_arm_confirm device_restart_mid_gig
     sweep_block_64 sweep_block_128 sweep_block_256 sweep_block_512 sweep_block_1024

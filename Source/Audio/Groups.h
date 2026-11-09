@@ -49,6 +49,7 @@ enum class EndOfList    : int { StartOver = 0, Stop = 1, KeepLast = 2 };
 /** Request-only timing override values (GroupControl::requestSwitch). -1 = the target group's own setting. */
 constexpr int TIMING_OWN = -1;
 constexpr int TIMING_MASTER_BOUNDARY = 3;   ///< internal: the next master boundary (a queued record start lands there)
+constexpr int TIMING_RECORD_NOW = 4;        ///< internal: a record press switches NOW: outgoing groups get a short fixed cut (RECORD_CUT_MS)
 
 constexpr int NUM_REPEATS = 5;
 constexpr int REPEAT_VALUES[NUM_REPEATS] = { 1, 2, 4, 8, 0 };   ///< 0 = infinite
@@ -57,6 +58,7 @@ constexpr int FADE_MS[NUM_FADES] = { 0, 100, 250, 500, 1000 }; ///< 0 = auto (on
 constexpr int AUTO_FADE_FALLBACK_MS = 250;
 constexpr int DECLICK_MS = 30;     ///< "Cut" outgoing transition: a short de-click fade, never a hard cut
 constexpr int START_MS   = 10;     ///< "Start now" incoming: a short de-click fade-in
+constexpr int RECORD_CUT_MS = 10;  ///< old group when a record press switches instantly: quick de-click fade
 constexpr int FINISH_MS  = 3;      ///< micro fade when a Let-it-finish track stops at its own loop end
 constexpr int MAX_REPEAT_COUNT = 9999;
 
@@ -69,11 +71,15 @@ struct GroupSettings
     Incoming     incoming = Incoming::StartNow;     ///< how THIS group starts when it becomes live
     int          repeats  = NUM_REPEATS - 1;        ///< index into REPEAT_VALUES (default: infinite)
     AfterRepeats after    = AfterRepeats::KeepLooping;
+    /** Message-thread-only (NOT in pack()): pressing record on an EMPTY track of this group while another exclusive
+        group plays switches right away (the old group stops with a 10 ms fade, the recording starts at the press).
+        false = the switch follows `timing` like any other press (the recording waits for the master boundary). */
+    bool         instantRecord = true;
 
     bool operator== (const GroupSettings& o) const noexcept
     {
         return mode == o.mode && timing == o.timing && outgoing == o.outgoing && incoming == o.incoming
-            && repeats == o.repeats && after == o.after;
+            && repeats == o.repeats && after == o.after && instantRecord == o.instantRecord;
     }
 };
 
@@ -444,7 +450,7 @@ inline FadeTimes makeFadeTimes (const GroupsConfig& c, int64_t beatSamples, doub
     `fromTop`: the incoming group starts from the top of its loops (change at a loop boundary) instead of
     rejoining the master timeline (Immediate). Free groups are never touched. */
 inline ChangePlan planChange (const GroupsConfig& c, int target, bool fromTop, const TrackViews& tv, const FadeTimes& ft,
-                              const std::array<bool, MAX_TRACKS>& atWrap = {}) noexcept
+                              const std::array<bool, MAX_TRACKS>& atWrap = {}, bool quickCut = false) noexcept
 {
     ChangePlan p {};
     for (int t = 0; t < MAX_TRACKS; ++t)
@@ -465,7 +471,7 @@ inline ChangePlan planChange (const GroupsConfig& c, int target, bool fromTop, c
         }
 
         // outgoing (every other set group; normally only the live one has anything sounding)
-        const auto out = c.g[(size_t) grp].outgoing;
+        const auto out = quickCut ? Outgoing::Cut : c.g[(size_t) grp].outgoing;   // record press: always a short cut
         if (isSounding (st))
         {
             switch (out)
@@ -515,7 +521,7 @@ inline int64_t masterBoundaryOffset (const MasterTimeline& tl, int64_t grace) no
     falls back to Loop end. */
 inline int64_t changeOffset (int timing, const BlockCtx& ctx, int cycle) noexcept
 {
-    if (timing == (int) Timing::Immediate)
+    if (timing == (int) Timing::Immediate || timing == TIMING_RECORD_NOW)
         return 0;
     if (timing == (int) Timing::NextBar && ctx.barSamples > 0 && ctx.tl.isActive() && ctx.tl.running)
     {
@@ -579,6 +585,29 @@ inline PressPlan planPress (const GroupsConfig& c, int track, LoopState state,
     return PressPlan::Proceed;
 }
 
+/** Record press on an EMPTY track of an inactive set group with `instantRecord`: may the master clock restart at the
+    recording's start? Only when nothing outside the exclusive set is sounding or armed (a Free track must not jump)
+    and the target group has no other content (it would start on the old grid at the same moment). The audio thread
+    additionally refuses while drums run. Otherwise the new recording is anchored to the CURRENT grid (origin = press clock). */
+inline bool recordMayReanchor (const GroupsConfig& c, int track, const TrackStates& st) noexcept
+{
+    const int grp = c.groupForTrack (track);
+    for (int t = 0; t < MAX_TRACKS; ++t)
+    {
+        if (t == track) continue;
+        const int g = c.groupOf[(size_t) t];
+        const auto s = st[(size_t) t];
+        if (! c.inSet (g))
+        {
+            if (isSounding (s) || s == LoopState::Recording || s == LoopState::Armed)
+                return false;
+        }
+        else if (g == grp && s != LoopState::Empty)
+            return false;
+    }
+    return true;
+}
+
 //==============================================================================
 /** Shared (message <-> audio) group state. */
 class GroupControl
@@ -597,7 +626,7 @@ public:
     int changeSerial() const noexcept { return serial.load (std::memory_order_acquire); }
     int lastFrom() const noexcept { return fromGroup.load (std::memory_order_acquire); }
 
-    /** MESSAGE THREAD. timingOverride: TIMING_OWN, a Timing value, or TIMING_MASTER_BOUNDARY. */
+    /** MESSAGE THREAD. timingOverride: TIMING_OWN, a Timing value, TIMING_MASTER_BOUNDARY or TIMING_RECORD_NOW. */
     void requestSwitch (int group, int timingOverride = TIMING_OWN) noexcept
     {
         queueWord.store (encode (group, timingOverride), std::memory_order_release);
@@ -695,7 +724,7 @@ public:
     static uint32_t encode (int target, int timingOverride) noexcept
     {
         if (target < 0 || target > STOP_TARGET) return 0;
-        return 1u + (uint32_t) target + 8u * (uint32_t) (std::clamp (timingOverride, TIMING_OWN, TIMING_MASTER_BOUNDARY) + 1);
+        return 1u + (uint32_t) target + 8u * (uint32_t) (std::clamp (timingOverride, TIMING_OWN, TIMING_RECORD_NOW) + 1);
     }
     static int decodeTarget (uint32_t w) noexcept { return w == 0 ? -1 : (int) ((w - 1u) & 7u); }
     static int decodeTiming (uint32_t w) noexcept { return w == 0 ? TIMING_OWN : (int) ((w - 1u) >> 3) - 1; }
@@ -817,6 +846,7 @@ public:
         int64_t qOff = 0;
         int qTarget = -1;
         Event chg;
+        bool quickCut = false;          // the change is a record press: outgoing = short cut, whatever the group says
         if (word != 0)
         {
             const int target = GroupControl::decodeTarget (word);
@@ -833,9 +863,11 @@ public:
                 if (timing == TIMING_OWN)
                     timing = isStop ? (int) Timing::LoopEnd : (int) cfg.g[(size_t) target].timing;
                 // An overdub in progress is allowed; the change waits for the end of the cycle so the layer commits.
-                if (timing != (int) Timing::LoopEnd && timing != TIMING_MASTER_BOUNDARY && anyOutgoingOverdub (cfg, target, tv))
+                if (timing != (int) Timing::LoopEnd && timing != TIMING_MASTER_BOUNDARY && timing != TIMING_RECORD_NOW
+                    && anyOutgoingOverdub (cfg, target, tv))
                     timing = (int) Timing::LoopEnd;
                 const int64_t off = changeOffset (timing, ctx, cycle);
+                quickCut = timing == TIMING_RECORD_NOW;
                 qValid = true;
                 qOff = off;
                 qTarget = isStop ? -1 : target;
@@ -880,6 +912,7 @@ public:
                         chg.to = r.kind == StepKind::Go ? r.target : -1;
                         chg.fromTop = true;
                         chg.automatic = true;
+                        quickCut = false;
                         haveChange = true;
                         break;
                     }
@@ -924,7 +957,10 @@ public:
             for (int t = 0; t < MAX_TRACKS; ++t)
                 atWrap[(size_t) t] = tv[(size_t) t].length > 0 && isSounding (tv[(size_t) t].state)
                                   && samplesSinceWrap (tv[(size_t) t].length, tv[(size_t) t].pos + chg.offset) == 0;
-            chg.cmd = planChange (cfg, chg.to, chg.fromTop, views, ft, atWrap);
+            auto ftc = ft;
+            if (quickCut)
+                ftc.declick = msToSamples (ctx.sampleRate, RECORD_CUT_MS);
+            chg.cmd = planChange (cfg, chg.to, chg.fromTop, views, ftc, atWrap, quickCut);
 
             for (int t = 0; t < MAX_TRACKS; ++t)
             {

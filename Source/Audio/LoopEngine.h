@@ -71,6 +71,10 @@ public:
         The audio thread flips to Recording at the exact boundary sample (see RcSync.h).
         Use only when a master loop exists; otherwise call startRecording(). */
     void armRecordingAtBoundary (int64_t masterLength = 0);   // masterLength: the auto-close at the buffer limit lands on a whole multiple
+    /** Instant variant (exclusive-group record press): EMPTY -> ARMED, but the audio thread starts at the press itself
+        (plus the usual latency compensation) instead of waiting for a boundary; the loop's phase origin is the press clock.
+        reanchor: the master clock may restart at this recording's start (the engine still refuses while drums run). */
+    void armRecordingInstant (int64_t masterLength, bool reanchor);
     /** Count-in variant (M8, first loop in Set-tempo mode): EMPTY -> ARMED, but the track WAITS (holdArm)
         until AudioEngine starts the count-in and supplies the exact start sample via
         MasterTimeline::forcedStartIn. Call TempoControl::requestCountIn right after. */
@@ -140,6 +144,8 @@ public:
         the master timeline). `undo` may be null. Returns false (track untouched) if the track is not
         Empty, the length is 0 or exceeds the buffer. */
     bool installLoop (const float* loop, int64_t length, const float* undo, int64_t phaseOriginIn);
+    /** Master-clock origin of this loop: index i plays at clock == origin + i (mod length). Read-only (tests, display). */
+    int64_t getPhaseOrigin() const noexcept { return phaseOrigin.load (std::memory_order_relaxed); }
     /** Bumped on every message-thread change of the recorded content (record/overdub close,
         undo, redo, clear, install). Used for the "unsaved changes" signature. */
     uint32_t getContentRevision() const noexcept { return contentRevision; }
@@ -167,6 +173,7 @@ public:
     const std::vector<juce::AudioBuffer<float>>& getLayerSnapshots() const { return layerSnapshots; }
 
 private:
+    void armRecordingWithMode (int64_t masterLength, int mode);   ///< TrackState::armMode
     //==========================================================================
     // RT-safe: mixes one playback pass over the current block, handling loop
     // wrap-around. Playing and Overdubbing share this exact chunking logic;
