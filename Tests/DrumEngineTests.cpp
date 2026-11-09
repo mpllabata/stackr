@@ -7,6 +7,7 @@
 //  - "count-in only" stops the drums when the loop starts
 #include "../Source/Audio/AudioEngine.h"
 #include "../Source/Drums/DrumPattern.h"
+#include "FakeDrumInstrument.h"
 
 #include <cmath>
 #include <cstdio>
@@ -213,6 +214,44 @@ void afterCountIn (int blockSize)
     const auto& buf = r.eng.getLoopEngine (0).getLoopBuffer();
     for (int64_t i = 0; i < recorded; ++i)
         CHECK (buf.getSample (0, (int) i) == inputAt (press + BAR + i));
+}
+
+// 1b. Same count-in, but the drums are played by a hosted instrument plugin with `latency` samples of look-ahead:
+// the loop still starts on the drums' downbeat, the recording is still the raw input (no drums), and what you
+// HEAR from the plugin lands on the groove grid (the very first downbeat can't be sent early: `latency` late).
+void afterCountInPlugin (int blockSize, int latency)
+{
+    Rig r;
+    auto fake = std::make_unique<FakeDrumInstrument> (latency);
+    auto* f = fake.get();
+    CHECK (r.eng.getDrums().instrument().install (std::move (fake), {}).isEmpty());
+    r.ctl().useInstrument.store (true);
+
+    r.run (3 * 777, blockSize);
+    const int64_t press = r.pos;
+    r.pressRecordWithCountIn (1);
+    r.ctl().requestStart (StartKind::AtBoundary);
+    r.run (BAR + blockSize * 4, blockSize);
+    CHECK (r.state (0) == LoopState::Recording);
+    r.run (BAR, blockSize);
+    const int64_t recorded = r.eng.getTrackState (0).recordPos.load();
+    CHECK (recorded == r.pos - (press + BAR));                  // started on the exact downbeat of the drums
+
+    const auto hits = expectedWithPreroll (*r.groove, press, press + BAR, r.pos);
+    std::set<int64_t> heard;
+    for (auto h : hits) heard.insert (h == press ? h + latency : h);
+    CHECK (f->blocks.load() > 0 && ! f->noteOns.empty());
+    for (auto h : heard)
+        if (h < r.pos - 1) CHECK (r.nonZero.count (h) == 1);     // every hit heard exactly on the grid
+    for (auto s : r.nonZero) CHECK (heard.count (s) == 1);       // nothing else is audible (no click, no kit)
+    const auto& buf = r.eng.getLoopEngine (0).getLoopBuffer();
+    for (int64_t i = 0; i < recorded; ++i)
+        CHECK (buf.getSample (0, (int) i) == inputAt (press + BAR + i));   // the plugin never reaches the loop
+
+    r.ctl().useInstrument.store (false);
+    r.eng.getDrums().instrument().uninstall();
+    r.run (blockSize * 2, blockSize);
+    r.eng.getDrums().collectGarbage();
 }
 
 // 2. Two bars recorded to the grid, then the loop plays: drums stay locked to the loop bars all the way.
@@ -448,6 +487,9 @@ int main()
     afterCountIn (480);
     afterCountIn (512);
     afterCountIn (97);
+    afterCountInPlugin (480, 0);
+    afterCountInPlugin (512, 240);
+    afterCountInPlugin (97, 1000);
     lockedOverLoopWraps();
     withFirstLoop();
     loopWaitsForRunningDrums();

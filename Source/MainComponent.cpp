@@ -269,6 +269,8 @@ MainComponent::~MainComponent()
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
+    if (drumController != nullptr)
+        drumController->shutdown();   // the drum plugin's state (kit / preset) is saved on quit
     sessionController.reset();   // waits for any in-flight save/load worker
     songController.reset();
     pedalSetupPage.reset();     // also ends any learn session
@@ -1549,6 +1551,8 @@ void MainComponent::setupSessions()
         t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
         t->setProperty ("masterBars", masterBars);
         ui.tempo = juce::var (t);
+        if (drumController != nullptr)
+            drumController->flushInstrumentState();   // the drum plugin's kit / preset belongs to the song
         if (drumController != nullptr && drumController->hasGroove())
             ui.drums = drumController->settings().toVar();
         return ui;

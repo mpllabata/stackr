@@ -2,6 +2,7 @@
 //   VirtualGigTests --list           names of all scenarios
 //   VirtualGigTests <name>           run one scenario (this is what ctest does)
 //   VirtualGigTests                  run every enabled scenario
+#include "../FakeDrumInstrument.h"
 #include "GigRig.h"
 
 #include <algorithm>
@@ -1407,10 +1408,18 @@ bool groupsInstantRecordOff()
 }
 
 // A: drums are the count-in; the loop starts on their downbeat; the guitar loop never contains drums
-bool drumsCountInFirstLoop (int blockSize, const char* name)
+bool drumsCountInFirstLoop (int blockSize, const char* name, int pluginLatency = -1)
 {
     GigConfig c; c.blockSize = blockSize; c.discontinuity = false; c.drums = true;
     GigRig r (name, c);
+    FakeDrumInstrument* fakePlugin = nullptr;
+    if (pluginLatency >= 0)      // M17: the drums are played by a hosted instrument (fake) instead of the built-in kit
+    {
+        auto fake = std::make_unique<FakeDrumInstrument> (pluginLatency);
+        fakePlugin = fake.get();
+        r.expectTrue (r.eng.getDrums().instrument().install (std::move (fake), {}).isEmpty(), "fake drum plugin installed");
+        r.eng.getDrums().control().useInstrument.store (true);
+    }
     drumSetup (r, 1);
     r.guitar.setPhrase (0);
     r.run (777);
@@ -1442,6 +1451,11 @@ bool drumsCountInFirstLoop (int blockSize, const char* name)
     r.run (2500);
     r.expectTrue (r.drumPeak > 0.1f, "the drums were audible on the output");
     r.expectTrue (r.eng.getDrums().control().running.load(), "drums keep playing with the loops");
+    if (fakePlugin != nullptr)
+    {
+        r.expectTrue (! fakePlugin->noteOns.empty() && fakePlugin->noteOns.front().note == 36, "the groove's hits reached the plugin");
+        r.expectTrue (fakePlugin->blocks.load() > 0, "the plugin ran");
+    }
     r.expectSettled ("end of drums count-in");   // includes click-in-recording: no 1200/1800 Hz drum energy in any loop
     return r.finish();
 }
@@ -1679,6 +1693,8 @@ const Scenario kScenarios[] = {
     S ("count_in_first_loop_odd_block",       countIn (97, "count_in_first_loop_odd_block")),
     S ("drums_count_in_first_loop",           drumsCountInFirstLoop (256, "drums_count_in_first_loop")),
     S ("drums_count_in_first_loop_odd_block", drumsCountInFirstLoop (97, "drums_count_in_first_loop_odd_block")),
+    S ("drums_plugin_count_in",               drumsCountInFirstLoop (256, "drums_plugin_count_in", 240)),
+    S ("drums_plugin_count_in_odd_block",     drumsCountInFirstLoop (97, "drums_plugin_count_in_odd_block", 0)),
     S ("drums_locked_fills",                  drumsLockedFills()),
     S ("drums_tempo_lock",                    drumsTempoLock()),
     S ("drums_join_and_fill",                 drumsJoinAndFill()),

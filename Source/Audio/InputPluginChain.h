@@ -85,6 +85,9 @@ public:
     pluginscan::Blacklist& getBlacklist() noexcept { return blacklist; }
     pluginscan::Scanner&   getScanner() noexcept   { return scanner; }
     const juce::KnownPluginList& getKnownPlugins() const noexcept { return knownPluginList; }
+    /** Persist / restore the scanned list so a relaunch doesn't re-probe every plugin (message thread). */
+    std::unique_ptr<juce::XmlElement> knownPluginsToXml() const { return knownPluginList.createXml(); }
+    void restoreKnownPlugins (const juce::XmlElement& xml) { knownPluginList.recreateFromXml (xml); }
 
     //==========================================================================
     // Chain editing -- message thread only. Never call from processBlock.

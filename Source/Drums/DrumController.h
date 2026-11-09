@@ -6,6 +6,10 @@
 
 #include <juce_events/juce_events.h>
 
+#include "DrumNoteMap.h"
+
+#include <juce_audio_processors/juce_audio_processors.h>
+
 #include <functional>
 #include <memory>
 
@@ -101,6 +105,44 @@ public:
     /** ~60 Hz from the owner's timer: frees retired objects, reloads the kit after a rate change, notices preview end. */
     void tick();
 
+    //==========================================================================
+    // Drum source: built-in kit or a hosted drum plugin (M17). Message thread. The plugin is chosen from the
+    // instruments the out-of-process scanner found; it loads asynchronously (the built-in kit keeps playing until
+    // the plugin is ready) and is only ever loaded after the scan passed (blacklisted plugins are never offered).
+    InstrumentSource& instrument() noexcept { return engine.getDrums().instrument(); }
+    bool instrumentSelected() const noexcept { return current.instrument.use; }
+    bool instrumentActive() const noexcept { return engine.getDrums().control().useInstrument.load (std::memory_order_relaxed); }
+    std::vector<juce::PluginDescription> availableInstruments() const;       ///< scanned, instrument-type, not blacklisted
+    void scanInstruments();                                                   ///< async, out-of-process; rescans new plugins
+    bool isScanningPlugins() const { return engine.getInputPluginChain().getScanner().isScanning(); }
+    const juce::String& scanProgress() const noexcept { return scanText; }
+    void useBuiltInKit();
+    void usePluginAgain();                                                    ///< re-select the chosen plugin (after the built-in kit)
+    void chooseInstrument (const juce::PluginDescription& d);
+    juce::String instrumentName() const;                                      ///< "" when none chosen
+    const juce::String& instrumentStatus() const noexcept { return instrumentMessage; }   ///< "" ok / loading / error text
+    bool instrumentLoading() const noexcept { return instrumentLoadingNow; }
+    double instrumentLatencyMs() const;
+    juce::AudioProcessor* instrumentProcessor() { return instrument().plugin(); }   ///< for the editor window (null = none loaded)
+    /** Called (message thread) right before the loaded plugin is replaced/destroyed: close its editor window. */
+    std::function<void()> onBeforeInstrumentUnload;
+    /** The page tells whether the plugin's editor window is open: its state is then captured every 5 s (a crash or a song
+        switch loses at most that much of what the user changed in the plugin). */
+    void setEditorOpen (bool open) { editorOpen = open; lastStateFlushMs = juce::Time::getMillisecondCounter(); }
+    /** Flushes the plugin state and the settings for app quit (message thread). */
+    void shutdown();
+
+    using InstanceCallback = std::function<void (std::unique_ptr<juce::AudioPluginInstance>, const juce::String&)>;
+    /** Creates the plugin instance (default: AudioPluginFormatManager::createPluginInstanceAsync). Tests inject fakes. */
+    std::function<void (const juce::PluginDescription&, double, int, InstanceCallback)> instanceFactory;
+    void setNoteMapPreset (const juce::String& id);                           ///< "gm", ..., "custom"
+    void setCustomNote (Role r, int note);                                    ///< switches to "custom"; note -1 = silent
+    const NoteMapSetting& noteMapSetting() const noexcept { return current.instrument.map; }
+    /** Captures the plugin's current state (its kit / preset) into the settings; persists via onEdited when it changed. */
+    void flushInstrumentState();
+    void testHit (Role r);                                                    ///< one hit through the active source
+    void testHits();                                                          ///< a short run through every piece
+
     /** Kit status for the UI: "" ok, else a short message. */
     const juce::String& kitStatus() const noexcept { return kitMessage; }
     juce::String effectiveKitId() const { return lib.resolveKitId (current.kitId); }
@@ -109,6 +151,11 @@ public:
 private:
     void publishGrooveToEngine (const Groove& g);
     void loadKitIfNeeded();
+    void syncInstrument();
+    void loadInstrumentAsync();
+    void unloadInstrument();
+    void saveKnownPlugins();
+    void startupSafetyCheck();
     void changed() { if (onChanged) onChanged(); }
     void edited() { if (onEdited) onEdited (current); changed(); }
     int64_t previewBarFor (const Groove& g);
@@ -129,6 +176,18 @@ private:
     juce::String loadedKitId;
     double loadedKitRate = 0.0;
     bool lastPreviewing = false;
+
+    juce::AudioPluginFormatManager formats;
+    juce::ThreadPool loadPool { 1 };                  ///< setState + prepareToPlay of big plugins (AudioUnit only, see loadInstrumentAsync)
+    bool editorOpen = false;
+    juce::uint32 lastStateFlushMs = 0, lastLatencyPollMs = 0;
+    juce::String instrumentMessage, scanText;
+    juce::String loadedPluginXml, loadedStateB64;     ///< what is installed in the instrument source
+    bool instrumentLoadingNow = false;
+    unsigned loadGeneration = 0;
+    bool startupChecked = false;
+    int testStep = -1;                                ///< testHits() sequence position (-1 = idle)
+    juce::uint32 testNextMs = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (DrumController)
 };
