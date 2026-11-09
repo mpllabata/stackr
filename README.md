@@ -74,7 +74,7 @@ your own and are not distributed with Stackr.
 
 ## Third-party content (drums)
 
-The drum patterns are derived from the **Groove MIDI Dataset** (Google LLC, CC BY 4.0) and the *Studio kit* samples
-are **MuldjordKit** by Lars Muldjord / DrumGizmo.org (FreePats build, CC BY 4.0). Drum samples provided by
+The drum patterns are derived from the **Groove MIDI Dataset** (Google LLC, CC BY 4.0) and the Studio, Rock, Vintage and Jazz kits
+are **MuldjordKit**, **CrocellKit** and **DRSKit** from DrumGizmo.org (CC BY 4.0). Drum samples provided by
 DrumGizmo.org. Full credits, the changes made and licence texts: `Assets/Drums/CREDITS.md` and `Assets/Drums/LICENSES/`.
 

@@ -23,7 +23,7 @@ DrumController::DrumController (AudioEngine& e, DrumHost& h, juce::PropertiesFil
             current.grooveId = {};     // the app default keeps preferences (kit, level, fills), never a groove
         }
     }
-    engine.getDrums().control().level.store (current.level);
+    pushMix();
     engine.getDrums().control().fillEvery.store (current.fillEvery);
 }
 
@@ -47,7 +47,8 @@ void DrumController::applySettings (const DrumSettings& sIn, bool fromUser, bool
     current.fillEvery = sanitiseFillEvery (s.fillEvery);
     current.level = juce::jlimit (0.0f, 1.0f, s.level);
     current.kitId = s.kitId;
-    engine.getDrums().control().level.store (current.level);
+    current.room = s.room; current.punch = s.punch; current.tone = s.tone; current.humanise = s.humanise;
+    pushMix();
     engine.getDrums().control().fillEvery.store (current.fillEvery);
 
     if (grooveChanged)
@@ -134,6 +135,43 @@ void DrumController::setLevel (float level)
     current.level = juce::jlimit (0.0f, 1.0f, level);
     engine.getDrums().control().level.store (current.level);
     edited();
+}
+
+void DrumController::pushMix()
+{
+    auto& c = engine.getDrums().control();
+    c.level.store (current.level);
+    c.room.store (current.room);
+    c.punch.store (current.punch);
+    c.tone.store (current.tone);
+    c.humanise.store (current.humanise);
+}
+
+void DrumController::setMix (float room, float punch, float tone)
+{
+    current.room = room < 0.0f ? -1.0f : juce::jlimit (0.0f, 1.0f, room);
+    current.punch = punch < 0.0f ? -1.0f : juce::jlimit (0.0f, 1.0f, punch);
+    current.tone = tone < 0.0f ? -1.0f : juce::jlimit (0.0f, 1.0f, tone);
+    pushMix();
+    edited();
+}
+
+void DrumController::setHumanise (float amount)
+{
+    current.humanise = juce::jlimit (0.0f, 1.0f, amount);
+    pushMix();
+    edited();
+}
+
+BusPreset DrumController::effectiveMix() const
+{
+    BusPreset b;
+    if (const auto* k = lib.findKit (lib.resolveKitId (current.kitId)))
+        b = k->bus;
+    if (current.room >= 0.0f)  b.room = current.room;
+    if (current.punch >= 0.0f) b.punch = current.punch;
+    if (current.tone >= 0.0f)  b.tone = current.tone;
+    return b;
 }
 
 void DrumController::setKit (const juce::String& kitId)

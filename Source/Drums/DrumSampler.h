@@ -1,7 +1,9 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -26,7 +28,11 @@ constexpr int NUM_VOICES = 24;        ///< audible (non-fading) voices
 constexpr int NUM_FADING_VOICES = 8;  ///< extra slots so a stolen voice can fade out instead of being cut
 constexpr double CHOKE_MS = 8.0;
 constexpr int NO_GROUP = 0;
-constexpr int HAT_GROUP = 1;
+constexpr int HAT_GROUP = 1;     ///< closed / pedal / open hat: a new hat hit chokes the sounding ones
+constexpr int CRASH_GROUP = 2;   ///< a new crash chokes the previous crash (the drummer grabs it)
+constexpr float DEFAULT_HUMANISE = 0.3f;
+/** Kit loudness reference: the mean RMS (dBFS, first 200 ms of the velocity-100 hit of kick, snare, hat, tom). */
+constexpr float KIT_TARGET_RMS_DB = -22.0f;
 
 struct Sample
 {
@@ -46,7 +52,16 @@ struct Piece
     int note = 36;
     int chokeGroup = NO_GROUP;
     float gain = 1.0f;                     ///< per-piece trim
+    float releaseMs = 8.0f;                ///< fade-out when a voice of this piece is choked (open hat: a natural, longer release)
     std::vector<Layer> layers;
+};
+
+/** The drum-bus macros a kit asks for by default (0..1). */
+struct BusPreset
+{
+    float room = 0.25f;
+    float punch = 0.30f;
+    float tone = 0.50f;      ///< 0 = dark, 0.5 = neutral, 1 = bright
 };
 
 struct Kit
@@ -57,6 +72,8 @@ struct Kit
     std::vector<Sample> samples;
     std::vector<Piece> pieces;
     std::array<int16_t, 128> pieceForNote {};   ///< -1 = no piece
+    float normGain = 1.0f;                      ///< per-kit loudness normalisation (set by normaliseKit)
+    BusPreset bus;
 
     Kit() { pieceForNote.fill (-1); }
 
@@ -73,6 +90,10 @@ struct Kit
     }
     bool valid() const noexcept { return ! pieces.empty() && ! samples.empty(); }
 };
+
+/** Measures the kit's loudness (see KIT_TARGET_RMS_DB) and sets kit.normGain so every kit plays at the same level.
+    Message / background thread. Returns the measured mean RMS in dBFS (or KIT_TARGET_RMS_DB when nothing is measurable). */
+float normaliseKit (Kit& kit);
 
 class DrumSampler
 {
@@ -102,6 +123,13 @@ public:
 
     void allNotesOff() noexcept;
 
+    /** Message thread: 0..1 amount of random per-hit velocity (+/-10 at 1) and late-timing (0..5 ms at 1) variation. */
+    void setHumanise (float amount) noexcept { humanise.store (amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount, std::memory_order_relaxed); }
+    /** Audio thread: fade out every voice of `group` (a hat pedal / cymbal grab), `offset` samples into the block. */
+    void chokeGroup (int group, int offset) noexcept;
+    /** Test hook: reseed the humanise / round-robin generator. */
+    void seed (uint32_t s) noexcept { rng = s != 0 ? s : 1u; }
+
     /** Sounding voices, not counting ones already fading out. */
     int activeVoices() const noexcept;
     const Kit* currentKit() const noexcept { return kits.get(); }
@@ -119,13 +147,20 @@ private:
         uint32_t age = 0;
         int chokeDelay = -1;       ///< >= 0: start fading after this many samples of the next block
         int fadeLeft = 0;          ///< > 0 while fading out
+        int fadeTotal = 1;         ///< length of that fade (the piece's release)
+        int releaseSamples = 1;    ///< fade length used when this voice is choked
+        bool fastFade = false;     ///< stolen voice: fade over CHOKE_MS, not the piece's release
         bool active = false;
     };
 
+    void startVoice (const Sample* s, float gain, int group, int note, int offset, int releaseSamples) noexcept;
+    float nextRandom01() noexcept;
+
     RtHandoff<Kit> kits;
     std::array<Voice, NUM_VOICES + NUM_FADING_VOICES> voices {};
-    std::array<float, 128> velocityGain {};
-    std::array<uint8_t, 128> roundRobin {};
+    std::array<std::array<int16_t, 8>, 128> lastPick {};   ///< last sample used per note and layer (round-robin never repeats it)
+    std::atomic<float> humanise { DEFAULT_HUMANISE };
+    uint32_t rng = 0x9E3779B9u;
     uint32_t ageCounter = 0;
     int chokeSamples = 400;
     double preparedRate = 0.0;

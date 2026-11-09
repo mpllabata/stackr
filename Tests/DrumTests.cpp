@@ -95,7 +95,10 @@ std::unique_ptr<Kit> impulseKit()
     return k;
 }
 
-float vg (int v) { return std::pow ((float) v / 127.0f, 0.75f); }
+/** In-layer gain (the sampler's documented curve): sqrt(velocity / layer centre), capped at 1.6. */
+float lg (int v, float centre) { return std::min (1.6f, std::sqrt ((float) v / centre)); }
+/** Pieces with one layer up to 127 have their centre at 64. */
+float vg (int v) { return lg (v, 64.0f); }
 
 struct Out
 {
@@ -196,6 +199,7 @@ std::vector<Hit> runPlayer (DrumPatternPlayer& p, int64_t total, int blockSize, 
 void testSamplerStartOffsetAndLayers()
 {
     DrumSampler s;
+    s.setHumanise (0.0f);
     s.prepare (SR);
     s.publishKit (constantKit());
     s.pollKit();
@@ -204,27 +208,22 @@ void testSamplerStartOffsetAndLayers()
     s.noteOn (36, 127, 37);
     s.render (o.l.data(), o.r.data(), 256, 1.0f);
     for (int i = 0; i < 37; ++i) CHECK (o.l[(size_t) i] == 0.0f);
-    CHECK (std::fabs (o.l[37] - 0.5f * vg (127)) < 1e-6f);   // loud layer
+    CHECK (std::fabs (o.l[37] - 0.5f * lg (127, 94.0f)) < 1e-6f);   // loud layer only (above its centre)
     CHECK (std::fabs (o.r[37] - o.l[37]) < 1e-9f);
 
-    // low velocity -> the soft layer (0.25 sample)
+    // at a layer centre the layer plays alone: velocity 94 is the loud layer's centre (61..127)
     Out o2 (64);
     s.allNotesOff();
-    s.noteOn (36, 40, 0);
+    s.noteOn (36, 94, 0);
     s.render (o2.l.data(), o2.r.data(), 64, 1.0f);
-    CHECK (std::fabs (o2.l[0] - 0.25f * vg (40)) < 1e-6f);
+    CHECK (std::fabs (o2.l[0] - 0.5f) < 1e-6f);
 
-    // velocity 60 is still the soft layer (<= maxVelocity), 61 the loud one
+    // below the softest layer's centre: that layer alone
     s.allNotesOff();
     Out o3 (4);
-    s.noteOn (36, 60, 0);
+    s.noteOn (36, 10, 0);
     s.render (o3.l.data(), nullptr, 4, 1.0f);
-    CHECK (std::fabs (o3.l[0] - 0.25f * vg (60)) < 1e-6f);
-    s.allNotesOff();
-    Out o4 (4);
-    s.noteOn (36, 61, 0);
-    s.render (o4.l.data(), nullptr, 4, 1.0f);
-    CHECK (std::fabs (o4.l[0] - 0.5f * vg (61)) < 1e-6f);
+    CHECK (std::fabs (o3.l[0] - 0.25f * lg (10, 30.5f)) < 1e-6f);
 
     // unmapped notes / out of range are ignored, master gain applies
     s.allNotesOff();
@@ -235,7 +234,7 @@ void testSamplerStartOffsetAndLayers()
     Out o5 (4);
     s.noteOn (36, 127, 0);
     s.render (o5.l.data(), nullptr, 4, 0.5f);
-    CHECK (std::fabs (o5.l[0] - 0.25f * vg (127)) < 1e-6f);
+    CHECK (std::fabs (o5.l[0] - 0.25f * lg (127, 94.0f)) < 1e-6f);
 
     // render ADDS to what is already in the buffer
     Out o6 (4);
@@ -243,12 +242,50 @@ void testSamplerStartOffsetAndLayers()
     s.allNotesOff();
     s.noteOn (36, 127, 0);
     s.render (o6.l.data(), nullptr, 4, 1.0f);
-    CHECK (std::fabs (o6.l[0] - (1.0f + 0.5f * vg (127))) < 1e-6f);
+    CHECK (std::fabs (o6.l[0] - (1.0f + 0.5f * lg (127, 94.0f))) < 1e-6f);
+}
+
+/** The cross-fade between velocity layers: a velocity sweep has no steps, is monotone, and both layers sound between centres. */
+void testSamplerVelocityCrossfade()
+{
+    DrumSampler s;
+    s.setHumanise (0.0f);
+    s.prepare (SR);
+    s.publishKit (constantKit());
+    s.pollKit();
+    std::vector<float> level (128, 0.0f);
+    for (int v = 1; v <= 127; ++v)
+    {
+        s.allNotesOff();
+        Out o (2);
+        s.noteOn (36, v, 0);
+        CHECK (s.activeVoices() >= 1 && s.activeVoices() <= 2);
+        s.render (o.l.data(), nullptr, 2, 1.0f);
+        level[(size_t) v] = o.l[0];
+        CHECK (std::isfinite (o.l[0]) && o.l[0] > 0.0f);
+    }
+    float maxStep = 0.0f;
+    for (int v = 2; v <= 127; ++v)
+    {
+        if (v >= 20)
+            maxStep = std::max (maxStep, std::max (level[(size_t) v] / level[(size_t) v - 1], level[(size_t) v - 1] / level[(size_t) v]));
+    }
+    // (the test kit's layers are DC, i.e. fully correlated: equal-power blending overshoots there, so only continuity is checked)
+    CHECK (maxStep < 1.12f);                                            // no layer-switch jump (was a 2x step at 60 -> 61)
+    CHECK (level[127] > level[20] && level[20] > level[1]);
+    // between the two centres both layers are heard (2 voices)
+    s.allNotesOff();
+    s.noteOn (36, 62, 0);
+    CHECK (s.activeVoices() == 2);
+    s.allNotesOff();
+    s.noteOn (36, 94, 0);
+    CHECK (s.activeVoices() == 1);
 }
 
 void testSamplerRoundRobinAndEnd()
 {
     DrumSampler s;
+    s.setHumanise (0.0f);
     s.prepare (SR);
     s.publishKit (constantKit());
     s.pollKit();
@@ -259,10 +296,12 @@ void testSamplerRoundRobinAndEnd()
     s.render (b.l.data(), nullptr, 4, 1.0f);
     s.noteOn (38, 127, 0);
     s.render (c.l.data(), nullptr, 4, 1.0f);
-    // voices from earlier hits still ring (DC) -> compare the increment of the newest hit
-    CHECK (std::fabs (a.l[0] - 0.3f * vg (127)) < 1e-6f);
-    CHECK (std::fabs (b.l[0] - (0.3f * vg (127) + 0.6f * vg (127))) < 1e-5f);
-    CHECK (std::fabs (c.l[0] - (0.3f + 0.6f + 0.3f) * vg (127)) < 1e-5f);
+    // two takes, never the same one twice in a row (voices of earlier hits still ring: compare the new increments)
+    const float g = vg (127);
+    const float i1 = a.l[0], i2 = b.l[0] - a.l[0], i3 = c.l[0] - b.l[0];
+    CHECK (std::fabs (i1 - 0.3f * g) < 1e-5f || std::fabs (i1 - 0.6f * g) < 1e-5f);
+    CHECK (std::fabs (i1 - i2) > 0.1f * g);
+    CHECK (std::fabs (i1 - i3) < 1e-5f);
 
     // a voice frees itself when its sample ends
     s.allNotesOff();
@@ -277,6 +316,7 @@ void testSamplerStealsOldest()
 {
     const int fade = (int) std::lround (CHOKE_MS * 0.001 * SR);
     DrumSampler s;
+    s.setHumanise (0.0f);
     s.prepare (SR);
     s.publishKit (constantKit());
     s.pollKit();
@@ -294,6 +334,7 @@ void testSamplerStealsOldest()
 
     // the newest note is always audible: after the pool is full, the oldest faded, not the new one
     DrumSampler s2;
+    s2.setHumanise (0.0f);
     s2.prepare (SR);
     auto k = std::make_unique<Kit>();
     k->sampleRate = SR;
@@ -309,7 +350,7 @@ void testSamplerStealsOldest()
     CHECK (s2.activeVoices() == NUM_VOICES);
     Out o2 (fade + 64);
     s2.render (o2.l.data(), nullptr, fade + 64, 1.0f);
-    CHECK (std::fabs (o2.l[(size_t) fade + 63] - ((NUM_VOICES - 1) * 0.1f + 0.9f)) < 1e-4f);
+    CHECK (std::fabs (o2.l[(size_t) fade + 63] - ((NUM_VOICES - 1) * 0.1f + 0.9f) * vg (127)) < 1e-4f);
 }
 
 void testKitRateMismatchIsSilent()
@@ -335,6 +376,7 @@ void testHatChoke()
 {
     // open hat rings 20000 samples; a closed hat at offset 500 chokes it within CHOKE_MS
     DrumSampler s;
+    s.setHumanise (0.0f);
     s.prepare (SR);
     s.publishKit (constantKit());
     s.pollKit();
@@ -353,6 +395,7 @@ void testHatChoke()
 
     // control: without the closed hat the open hat keeps ringing
     DrumSampler s2;
+    s2.setHumanise (0.0f);
     s2.prepare (SR);
     s2.publishKit (constantKit());
     s2.pollKit();
@@ -363,6 +406,7 @@ void testHatChoke()
 
     // choke in a LATER block than the open hat started
     DrumSampler s3;
+    s3.setHumanise (0.0f);
     s3.prepare (SR);
     s3.publishKit (constantKit());
     s3.pollKit();
@@ -376,6 +420,7 @@ void testHatChoke()
 
     // an open hat retriggers itself (previous open hat chokes, new one rings)
     DrumSampler s4;
+    s4.setHumanise (0.0f);
     s4.prepare (SR);
     s4.publishKit (constantKit());
     s4.pollKit();
@@ -388,6 +433,7 @@ void testHatChoke()
 
     // non-hat notes never choke the hat
     DrumSampler s5;
+    s5.setHumanise (0.0f);
     s5.prepare (SR);
     s5.publishKit (constantKit());
     s5.pollKit();
@@ -438,6 +484,7 @@ void testHandoff()
 void testKitSwap()
 {
     DrumSampler s;
+    s.setHumanise (0.0f);
     s.prepare (SR);
     s.publishKit (constantKit());
     s.pollKit();
@@ -612,6 +659,8 @@ struct EngineRig
         info.barSamples = BAR;
         info.beatsPerBar = 4;
         eng.control().level.store (1.0f);
+        eng.control().humanise.store (0.0f);
+        eng.control().busBypass.store (true);     // timing tests read exact onsets: no filter / reverb ringing
     }
 
     void block (int n)
@@ -856,24 +905,26 @@ void testBusLimiterAndMono()
         CHECK (std::fabs (l[(size_t) i]) <= 1.0f && std::fabs (r[(size_t) i]) <= 1.0f);
     CHECK (l[10] > 0.95f);                                   // clipped softly near full scale, not silent
 
-    // quiet material is untouched; a mono output gets L+R summed (-6 dB, i.e. the average of identical channels)
-    DrumEngine e2;
-    e2.prepare (SR);
-    e2.publishKit (loud());
-    e2.publishGroove (testGroove (false));
-    e2.control().level.store (0.5f);
-    e2.prepareBlock (info, 8);
-    e2.sampler().noteOn (38, 127, 0);
-    std::vector<float> m (8, 0.0f);
-    float* mono[1] = { m.data() };
-    e2.render (mono, 1, 8);
-    CHECK (std::fabs (m[0] - 0.2f * vg (127) * 0.5f * 1.2f) < 1e-6f);
-    std::vector<float> a (8, 0.0f), b (8, 0.0f);
-    e2.sampler().allNotesOff();
-    e2.sampler().noteOn (38, 127, 0);
-    float* st[2] = { a.data(), b.data() };
-    e2.prepareBlock (info, 8);
-    e2.render (st, 2, 8);
+    // quiet material passes the bus at about its level; a mono output gets L+R summed (-6 dB, i.e. the average of identical channels)
+    auto quiet = [&] (int nCh, std::vector<float>& l2, std::vector<float>& r2)
+    {
+        DrumEngine e2;
+        e2.prepare (SR);
+        e2.publishKit (loud());
+        e2.publishGroove (testGroove (false));
+        e2.control().level.store (0.5f);
+        e2.control().humanise.store (0.0f);
+        e2.sampler().setHumanise (0.0f);
+        e2.prepareBlock (info, 8);
+        e2.sampler().noteOn (38, 127, 0);
+        float* outs2[2] = { l2.data(), r2.data() };
+        e2.render (outs2, nCh, 8);
+    };
+    std::vector<float> m (8, 0.0f), mr (8, 0.0f), a (8, 0.0f), b (8, 0.0f);
+    quiet (1, m, mr);
+    quiet (2, a, b);
+    const float nominal = 0.2f * vg (127) * 0.5f * 1.2f;
+    CHECK (m[0] > 0.5f * nominal && m[0] < 3.0f * nominal);   // through the bus (EQ, level ramp, punch): same order of magnitude, not clipped
     CHECK (std::fabs (a[0] - m[0]) < 1e-6f && std::fabs (b[0] - m[0]) < 1e-6f);
 }
 
@@ -1437,7 +1488,7 @@ void testShippedAssets()
                 for (float f : s.left) { CHECK (std::isfinite (f)); peak = std::max (peak, std::fabs (f)); }
                 CHECK (peak > 0.01f && peak < 1.5f);
             }
-            CHECK (frames * 8 < 64LL * 1024 * 1024);              // well inside the memory budget
+            CHECK (frames * 8 <= DrumLibrary::kMaxKitFrames * 8);   // inside the memory budget (kits are loaded whole)
             CHECK (kit->pieces[(size_t) kit->pieceForNote[42]].chokeGroup == HAT_GROUP);
             CHECK (kit->pieces[(size_t) kit->pieceForNote[46]].chokeGroup == HAT_GROUP);
             CHECK (kit->pieces[(size_t) kit->pieceForNote[36]].layers.size() >= 2);
@@ -1579,6 +1630,7 @@ void testSessionRoundTrip()
 int main()
 {
     testSamplerStartOffsetAndLayers();
+    testSamplerVelocityCrossfade();
     testSamplerRoundRobinAndEnd();
     testSamplerStealsOldest();
     testKitRateMismatchIsSilent();

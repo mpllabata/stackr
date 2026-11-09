@@ -61,6 +61,9 @@ private:
                                        miggy::PillButton ("Every 8 bars") };
     miggy::PillButton transportButton { "START DRUMS" }, fillNowButton { "FILL NOW" }, clearButton { "NO DRUMS" };
     juce::Slider levelSlider;
+    juce::Slider roomKnob, punchKnob, toneKnob;     ///< drum bus macros
+    juce::Slider humaniseSlider;
+    juce::Label mixLabel, roomLabel, punchLabel, toneLabel, humaniseLabel;
 
     std::unique_ptr<miggy::PillButton> feelButtons[5];   ///< All / Straight / Shuffle / Swing / Half-time
     unsigned feelFilter = 0;                              ///< Feel bit mask, 0 = all

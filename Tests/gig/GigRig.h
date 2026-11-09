@@ -172,6 +172,8 @@ public:
             eng.getDrums().collectGarbage();
             eng.getDrums().publishKit (makeGigKit (SR));
             eng.getDrums().control().level.store (0.8f);
+            eng.getDrums().control().humanise.store (0.0f);
+            eng.getDrums().control().busBypass.store (true);   // the gig checks exact onsets; the bus has its own tests
             eng.getDrums().control().fillEvery.store (0);
         }
 

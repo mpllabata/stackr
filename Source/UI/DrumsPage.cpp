@@ -518,13 +518,57 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
             ctl.setLevel ((float) levelSlider.getValue());
     };
 
+    mixLabel.setText ("DRUM MIX", juce::dontSendNotification);
+    roomLabel.setText ("ROOM", juce::dontSendNotification);
+    punchLabel.setText ("PUNCH", juce::dontSendNotification);
+    toneLabel.setText ("TONE", juce::dontSendNotification);
+    humaniseLabel.setText ("HUMANISE", juce::dontSendNotification);
+    for (auto* l : { &mixLabel, &humaniseLabel })
+        styleLabel (*l, th::labelFont (11.0f, true), th::fgSecondary);
+    for (auto* l : { &roomLabel, &punchLabel, &toneLabel })
+    {
+        styleLabel (*l, th::labelFont (10.0f, true), th::fgTertiary);
+        l->setJustificationType (juce::Justification::centred);
+    }
+    auto setupKnob = [this] (juce::Slider& k, const char* tip)
+    {
+        k.setSliderStyle (juce::Slider::RotaryVerticalDrag);
+        k.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+        k.setRange (0.0, 1.0, 0.01);
+        k.setTooltip (tip);
+        k.setColour (juce::Slider::rotarySliderFillColourId, th::stateOverdub);
+        k.onValueChange = [this]
+        {
+            if (! buildingUi)
+                ctl.setMix ((float) roomKnob.getValue(), (float) punchKnob.getValue(), (float) toneKnob.getValue());
+        };
+        addAndMakeVisible (k);
+    };
+    setupKnob (roomKnob, "Room: how much ambience the drums get");
+    setupKnob (punchKnob, "Punch: glue compression and parallel punch");
+    setupKnob (toneKnob, "Tone: dark to bright");
+    humaniseSlider.setSliderStyle (juce::Slider::LinearHorizontal);
+    humaniseSlider.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
+    humaniseSlider.setRange (0.0, 1.0, 0.01);
+    humaniseSlider.setTooltip ("Random per-hit velocity and timing variation");
+    humaniseSlider.setColour (juce::Slider::thumbColourId, th::fgKnobIndicator);
+    humaniseSlider.setColour (juce::Slider::trackColourId, th::stateOverdub);
+    humaniseSlider.setColour (juce::Slider::backgroundColourId, th::lineHairline);
+    humaniseSlider.onValueChange = [this]
+    {
+        if (! buildingUi)
+            ctl.setHumanise ((float) humaniseSlider.getValue());
+    };
+
     for (juce::Component* c : { (juce::Component*) &title, (juce::Component*) &subtitle, (juce::Component*) &kitLabel,
                                 (juce::Component*) &startLabel, (juce::Component*) &fillLabel, (juce::Component*) &levelLabel,
                                 (juce::Component*) &hint, (juce::Component*) &startNote, (juce::Component*) &kitStatus,
                                 (juce::Component*) &search, (juce::Component*) genres.get(), (juce::Component*) &viewport,
                                 (juce::Component*) dropZone.get(), (juce::Component*) &transportButton,
                                 (juce::Component*) &fillNowButton, (juce::Component*) &clearButton,
-                                (juce::Component*) &levelSlider })
+                                (juce::Component*) &levelSlider, (juce::Component*) &mixLabel, (juce::Component*) &roomLabel,
+                                (juce::Component*) &punchLabel, (juce::Component*) &toneLabel, (juce::Component*) &humaniseLabel,
+                                (juce::Component*) &humaniseSlider })
         addAndMakeVisible (c);
     for (auto& b : startButtons) addAndMakeVisible (b);
     for (auto& b : fillButtons) addAndMakeVisible (b);
@@ -659,6 +703,13 @@ void DrumsPage::refresh()
     startNote.setText (s.countInOnly && s.start == drums::StartMode::AfterCountIn ? "Count-in only: drums stop when the loop starts" : "",
                        juce::dontSendNotification);
     levelSlider.setValue (s.level, juce::dontSendNotification);
+    {
+        const auto mix = ctl.effectiveMix();
+        roomKnob.setValue (mix.room, juce::dontSendNotification);
+        punchKnob.setValue (mix.punch, juce::dontSendNotification);
+        toneKnob.setValue (mix.tone, juce::dontSendNotification);
+        humaniseSlider.setValue (s.humanise, juce::dontSendNotification);
+    }
     kitStatus.setText (ctl.kitStatus(), juce::dontSendNotification);
 
     const bool active = ctl.isRunning() || ctl.isArmed();
@@ -799,14 +850,14 @@ void DrumsPage::resized()
     // right panel
     auto p = rightPanel.reduced (16, 12);
     p.removeFromTop (28);
-    dropZone->setBounds (p.removeFromTop (150).expanded (6, 0));
-    p.removeFromTop (14);
+    dropZone->setBounds (p.removeFromTop (124).expanded (6, 0));
+    p.removeFromTop (10);
     startLabel.setBounds (p.removeFromTop (16));
     p.removeFromTop (4);
     for (auto& b : startButtons)
     {
-        b.setBounds (p.removeFromTop (32));
-        p.removeFromTop (4);
+        b.setBounds (p.removeFromTop (28));
+        p.removeFromTop (3);
     }
     startNote.setBounds (p.removeFromTop (16));
     p.removeFromTop (8);
@@ -814,13 +865,29 @@ void DrumsPage::resized()
     p.removeFromTop (4);
     for (auto& b : fillButtons)
     {
-        b.setBounds (p.removeFromTop (32));
-        p.removeFromTop (4);
+        b.setBounds (p.removeFromTop (28));
+        p.removeFromTop (3);
     }
-    p.removeFromTop (8);
+    p.removeFromTop (6);
     levelLabel.setBounds (p.removeFromTop (16));
-    levelSlider.setBounds (p.removeFromTop (24));
-    p.removeFromTop (12);
+    levelSlider.setBounds (p.removeFromTop (22));
+    p.removeFromTop (6);
+    mixLabel.setBounds (p.removeFromTop (16));
+    {
+        auto row = p.removeFromTop (62);
+        const int w = row.getWidth() / 3;
+        for (auto pair : { std::make_pair (&roomKnob, &roomLabel), std::make_pair (&punchKnob, &punchLabel),
+                            std::make_pair (&toneKnob, &toneLabel) })
+        {
+            auto cell = row.removeFromLeft (w);
+            pair.second->setBounds (cell.removeFromBottom (14));
+            pair.first->setBounds (cell.withSizeKeepingCentre (46, 46));
+        }
+    }
+    p.removeFromTop (4);
+    humaniseLabel.setBounds (p.removeFromTop (16));
+    humaniseSlider.setBounds (p.removeFromTop (22));
+    p.removeFromTop (8);
     transportButton.setBounds (p.removeFromTop (38));
     p.removeFromTop (6);
     fillNowButton.setBounds (p.removeFromTop (34));

@@ -16,6 +16,23 @@ namespace
     {
         return n.isNotEmpty() && ! n.containsAnyOf ("/\\:") && ! n.startsWith (".");
     }
+
+    float unit (const juce::var& v, float fallback)
+    {
+        return (v.isDouble() || v.isInt()) ? juce::jlimit (0.0f, 1.0f, (float) (double) v) : fallback;
+    }
+
+    BusPreset parseBusPreset (const juce::var& v)
+    {
+        BusPreset b;
+        if (v.isObject())
+        {
+            b.room = unit (v["room"], b.room);
+            b.punch = unit (v["punch"], b.punch);
+            b.tone = unit (v["tone"], b.tone);
+        }
+        return b;
+    }
 }
 
 DrumLibrary::DrumLibrary (juce::File assetsRoot) : rootDir (std::move (assetsRoot)) {}
@@ -59,12 +76,13 @@ bool DrumLibrary::reload (juce::String* error)
         k.licence = j["licence"].toString();
         k.credit = j["credit"].toString();
         k.folder = d;
+        k.bus = parseBusPreset (j["bus"]);
+        k.order = j["order"].isInt() ? (int) j["order"] : 100;
         kitInfos.push_back (std::move (k));
     }
+    // kit.json "order" (the studio kit, the default, is 0), then by id.
     std::sort (kitInfos.begin(), kitInfos.end(), [] (const KitInfo& a, const KitInfo& b)
-               { return a.id.compareNatural (b.id) < 0; });
-    // The studio kit first when present (it is the default).
-    std::stable_partition (kitInfos.begin(), kitInfos.end(), [] (const KitInfo& k) { return k.id == "muldjord"; });
+               { return a.order != b.order ? a.order < b.order : a.id.compareNatural (b.id) < 0; });
     return true;
 }
 
@@ -150,7 +168,10 @@ std::unique_ptr<Kit> DrumLibrary::buildKit (const juce::var& j, const SampleLoad
             continue;
         Piece p;
         p.note = (int) noteV;
-        p.chokeGroup = (int) pj["chokeGroup"] == HAT_GROUP ? HAT_GROUP : NO_GROUP;
+        const int cg = (int) pj["chokeGroup"];
+        p.chokeGroup = (cg == HAT_GROUP || cg == CRASH_GROUP) ? cg : NO_GROUP;
+        const auto rv = pj["releaseMs"];
+        p.releaseMs = (rv.isDouble() || rv.isInt()) ? juce::jlimit (2.0f, 1000.0f, (float) (double) rv) : 8.0f;
         const auto gv = pj["gain"];
         p.gain = (gv.isDouble() || gv.isInt()) ? juce::jlimit (0.05f, 4.0f, (float) (double) gv) : 1.0f;
         if (const auto* layers = pj["layers"].getArray())
@@ -194,6 +215,8 @@ std::unique_ptr<Kit> DrumLibrary::buildKit (const juce::var& j, const SampleLoad
     }
     if (! kit->valid())
         return fail ("kit has no playable pieces");
+    kit->bus = parseBusPreset (j["bus"]);
+    normaliseKit (*kit);
     return kit;
 }
 

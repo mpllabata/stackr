@@ -62,6 +62,11 @@ public:
     void setFillEvery (int bars);
     void setLevel (float level);
     void setKit (const juce::String& kitId);
+    /** Drum bus macros (0..1; negative = the kit's preset) and the humanise amount. */
+    void setMix (float room, float punch, float tone);
+    void setHumanise (float amount);
+    /** The macros in effect: the user's, else the kit's preset. */
+    BusPreset effectiveMix() const;
 
     //==========================================================================
     // Transport
@@ -109,6 +114,7 @@ public:
 private:
     void publishGrooveToEngine (const Groove& g);
     void loadKitIfNeeded();
+    void pushMix();
     void changed() { if (onChanged) onChanged(); }
     void edited() { if (onEdited) onEdited (current); changed(); }
     int64_t previewBarFor (const Groove& g);

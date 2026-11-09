@@ -9,15 +9,7 @@ namespace
 {
     constexpr int64_t kFollowTolerance = 4096;   // samples (~85 ms @ 48 kHz)
 
-    /** Transparent below 0.8, then a tanh knee that approaches (never exceeds) 1.0. */
-    inline float softClip (float x) noexcept
-    {
-        const float a = std::fabs (x);
-        if (a <= 0.8f)
-            return x;
-        const float y = 0.8f + 0.2f * std::tanh ((a - 0.8f) / 0.2f);
-        return x < 0.0f ? -y : y;
-    }
+    inline float softClip (float x) noexcept { return DrumBus::softClip (x); }
 
     inline int64_t floorMod (int64_t a, int64_t b) noexcept
     {
@@ -29,6 +21,7 @@ namespace
 void DrumEngine::prepare (double sampleRate, int maxBlock)
 {
     sampler_.prepare (sampleRate);
+    bus_.prepare (sampleRate);
     busL.assign ((size_t) std::max (64, maxBlock), 0.0f);
     busR.assign ((size_t) std::max (64, maxBlock), 0.0f);
     previewWanted = false;
@@ -202,6 +195,20 @@ void DrumEngine::prepareBlock (const BlockInfo& info, int numSamples) noexcept
     }
 }
 
+void DrumEngine::applyBusSettings (float level) noexcept
+{
+    const Kit* kit = sampler_.currentKit();
+    const BusPreset preset = kit != nullptr ? kit->bus : BusPreset {};
+    auto pick = [] (float user, float fallback) { return user >= 0.0f ? std::min (1.0f, user) : fallback; };
+    DrumBus::Macros m;
+    m.room = pick (ctl.room.load (std::memory_order_relaxed), preset.room);
+    m.punch = pick (ctl.punch.load (std::memory_order_relaxed), preset.punch);
+    m.tone = pick (ctl.tone.load (std::memory_order_relaxed), preset.tone);
+    m.level = std::clamp (level, 0.0f, 1.0f) * 1.2f;
+    bus_.setMacros (m);
+    sampler_.setHumanise (ctl.humanise.load (std::memory_order_relaxed));
+}
+
 void DrumEngine::render (float* const* out, int nCh, int n) noexcept
 {
     if (out == nullptr || nCh < 1 || n <= 0)
@@ -210,6 +217,7 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
     if (! silent)
     {
         sink.s = &sampler_;
+        applyBusSettings (ctl.level.load (std::memory_order_relaxed));   // humanise etc. must be current before the hits trigger
         if (main.isRunning() && grooveBar > 0)
         {
             const int begin = std::max (0, startOffset);
@@ -220,14 +228,19 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
             preview.process (0, n, previewBar, sink);
 
         const float level = ctl.level.load (std::memory_order_relaxed);
-        const float gain = std::clamp (level, 0.0f, 1.0f) * 1.2f;
+        const float gain = std::clamp (level, 0.0f, 1.0f) * 1.2f;     // oversized-block path only
         if (n <= (int) busL.size())
         {
             // Drum bus: rendered on its own, soft-limited (can never exceed +/-1 by itself, whatever the level),
             // then ADDED to the output. A mono output gets L+R summed (-6 dB).
             std::fill (busL.begin(), busL.begin() + n, 0.0f);
             std::fill (busR.begin(), busR.begin() + n, 0.0f);
-            sampler_.render (busL.data(), busR.data(), n, gain);
+            // Drum SOURCE(S): the built-in sampler (a hosted drum plugin sums into busL / busR here too) ...
+            const bool bypass = ctl.busBypass.load (std::memory_order_relaxed);
+            sampler_.render (busL.data(), busR.data(), n, bypass ? gain : 1.0f);
+            // ... then the drum BUS: EQ, glue + parallel punch, room, master level, soft clip.
+            if (! bypass)
+                bus_.process (busL.data(), busR.data(), n);
             if (nCh > 1 && out[1] != nullptr)
             {
                 for (int i = 0; i < n; ++i)
