@@ -142,3 +142,9 @@ void Sidebar::paint (juce::Graphics& g)
     dk::drawLogo (g, juce::Rectangle<float> ((float) kMonogramH, (float) kMonogramH)
                          .withCentre ({ (float) (getWidth() - 1) * 0.5f, (float) (kTop0 + kMonogramH / 2) }));
 }
+
+void Sidebar::mouseUp (const juce::MouseEvent& e)
+{
+    if (onAboutRequested && e.mouseWasClicked() && e.y < kTop0 + kMonogramH + kMonogramGap)
+        onAboutRequested();
+}

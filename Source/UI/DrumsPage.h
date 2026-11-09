@@ -69,6 +69,8 @@ private:
     juce::Slider levelSlider;
     juce::Slider roomKnob, punchKnob, toneKnob;     ///< drum bus macros
     juce::Slider humaniseSlider;
+    juce::Label creditLabel;                  ///< the active kit's attribution line
+    juce::TextButton creditsButton { "Credits" };
     miggy::PillButton busButton { "Bus on" };
     juce::Label mixLabel, roomLabel, punchLabel, toneLabel, humaniseLabel;
 

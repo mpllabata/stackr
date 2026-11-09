@@ -68,3 +68,11 @@ Virtual-gig `drums_*` scenarios and `DrumEngineTests` run with `busBypass` + `hu
 * Kit size on disk and RAM (each kit decodes to roughly 50-90 MB of float); a switch takes a second or two on the worker thread.
 * Mixes are tuned by numbers, not by ear: balance and bus presets need a listening pass (TESTING M18).
 * The Jazz kit's "whiskers" are unverified as brushes.
+
+## 6. Review fixes
+
+* Humanise timing is centred: +/-3 ms around a fixed 3 ms x amount delay (zero mean, no drift); never applied to the first bar after a start / count-in, previews or test hits.
+* Kit loading decodes straight into the final vectors; Rock / Vintage / Jazz tails are trimmed (crash 3.2 s, ride 2.6 s, open hat 1.8 s, toms 1.4-1.6 s): 73 MB on disk.
+* Attribution: the active kit's credit line and a Credits button on the Drums page; clicking the sidebar logo opens About / credits (JUCE, OFL fonts, GMD, DrumGizmo kits, `CREDITS.md`, which ships in `Resources/Drums`).
+* Headroom: `normGain` is capped by the kit's loudest sample, all round-robin takes feed the loudness measure, bus level x 0.73 and a firmer glue compressor: demo peaks <= -3.6 dBFS (soft clip is a safety only). Jazz is softer by design.
+* DrumBus: dB thresholds precomputed, fast log2/exp2 in the compressors.

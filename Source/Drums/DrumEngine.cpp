@@ -271,7 +271,7 @@ void DrumEngine::applyBusSettings (float level) noexcept
     m.room = pick (ctl.room.load (std::memory_order_relaxed), preset.room);
     m.punch = pick (ctl.punch.load (std::memory_order_relaxed), preset.punch);
     m.tone = pick (ctl.tone.load (std::memory_order_relaxed), preset.tone);
-    m.level = std::clamp (level, 0.0f, 1.0f) * 0.9f;     // headroom: the multi-mic kits are hot, the bus adds punch
+    m.level = std::clamp (level, 0.0f, 1.0f) * 0.73f;    // headroom: typical grooves peak <= -3 dBFS at LEVEL 0.7 (the soft clip is a safety only)
     bus_.setMacros (m);
     sampler_.setHumanise (ctl.humanise.load (std::memory_order_relaxed));
 }
@@ -293,9 +293,11 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
 
         if (testNote >= 0)
         {
+            sink.humanise = false;
             sink.trigger (0, testNote, 100);
             testNote = -1;
         }
+        sink.humanise = main.isRunning() && mainPos() >= grooveBar;   // the first bar after a start (and the count-in) stays on the grid
         TriggerSink& mainSink = previewActive ? static_cast<TriggerSink&> (nullSink) : static_cast<TriggerSink&> (sink);
         if (main.isRunning() && grooveBar > 0)
         {
@@ -328,6 +330,7 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
                     main.process (begin, n - begin, grooveBar, mainSink);
             }
         }
+        sink.humanise = false;
         if (previewActive)
         {
             if (primePreview > 0)

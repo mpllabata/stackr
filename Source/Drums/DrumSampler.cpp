@@ -10,7 +10,7 @@ namespace
     constexpr float kHalfPi = 1.5707963267948966f;
     constexpr float kVelocityCurve = 0.5f;      // gain slope inside a layer (the layers carry most of the dynamics)
     constexpr float kHumaniseVelocity = 10.0f;  // +/- velocity at humanise = 1
-    constexpr double kHumaniseLateMs = 5.0;     // 0..5 ms late at humanise = 1 (never early: the pattern offset is the earliest)
+    constexpr double kHumaniseTimingMs = 3.0;   // +/-3 ms at humanise = 1, around a fixed delay of the same size (a hit can't be sent before its slot)
     constexpr float kCrossfadeSkip = 0.04f;     // a neighbour layer below this weight is not started
 
     inline float layerGain (int velocity, float centre) noexcept
@@ -118,7 +118,7 @@ void DrumSampler::startVoice (const Sample* s, float gain, int group, int note, 
     slot->active = true;
 }
 
-void DrumSampler::noteOn (int note, int velocity, int offset) noexcept
+void DrumSampler::noteOn (int note, int velocity, int offset, bool humanised) noexcept
 {
     const Kit* kit = kits.get();
     if (kit == nullptr || note < 0 || note > 127)
@@ -133,13 +133,14 @@ void DrumSampler::noteOn (int note, int velocity, int offset) noexcept
     if (nLayers == 0)
         return;
 
-    // Humanise: a little random velocity and lateness per hit (the pattern's own timing is the earliest point).
+    // Humanise: a little random velocity and timing per hit (not for the first bar, previews or test hits: `humanised` = false).
     const float h = humanise.load (std::memory_order_relaxed);
     offset = std::max (0, offset);
-    if (h > 0.0f)
+    if (h > 0.0f && humanised)
     {
         velocity += (int) std::lround ((nextRandom01() * 2.0f - 1.0f) * h * kHumaniseVelocity);
-        offset += (int) (nextRandom01() * h * kHumaniseLateMs * 0.001 * preparedRate);
+        const double j = (double) h * kHumaniseTimingMs * 0.001 * preparedRate;
+        offset += (int) std::lround (j + ((double) nextRandom01() * 2.0 - 1.0) * j);   // [0, 2j]: mean = the fixed delay j, no drift
     }
     velocity = std::max (1, std::min (127, velocity));
 
@@ -283,17 +284,26 @@ float normaliseKit (Kit& kit)
             layer = &p.layers.back();
         if (layer == nullptr || layer->samples.empty())
             continue;
-        const int si = layer->samples.front();
-        if (si < 0 || si >= (int) kit.samples.size())
-            continue;
-        const Sample& s = kit.samples[(size_t) si];
-        const int n = std::min (window, s.length());
-        if (n <= 0)
-            continue;
+        // mean energy over ALL round-robin takes of that layer (one odd take must not set the kit's level)
         double e = 0.0;
-        for (int i = 0; i < n; ++i)
-            e += 0.5 * ((double) s.left[(size_t) i] * s.left[(size_t) i] + (double) s.right[(size_t) i] * s.right[(size_t) i]);
-        const double rms = std::sqrt (e / n) * p.gain;
+        int takes = 0;
+        for (int si : layer->samples)
+        {
+            if (si < 0 || si >= (int) kit.samples.size())
+                continue;
+            const Sample& s = kit.samples[(size_t) si];
+            const int n = std::min (window, s.length());
+            if (n <= 0)
+                continue;
+            double te = 0.0;
+            for (int i = 0; i < n; ++i)
+                te += 0.5 * ((double) s.left[(size_t) i] * s.left[(size_t) i] + (double) s.right[(size_t) i] * s.right[(size_t) i]);
+            e += te / n;
+            ++takes;
+        }
+        if (takes == 0)
+            continue;
+        const double rms = std::sqrt (e / takes) * p.gain;
         if (rms > 1.0e-6)
         {
             sumDb += 20.0 * std::log10 (rms);
@@ -306,7 +316,24 @@ float normaliseKit (Kit& kit)
         return KIT_TARGET_RMS_DB;
     }
     const float meanDb = (float) (sumDb / count);
-    kit.normGain = std::min (8.0f, std::max (0.1f, std::pow (10.0f, (KIT_TARGET_RMS_DB - meanDb) / 20.0f)));
+    float gain = std::min (8.0f, std::max (0.1f, std::pow (10.0f, (KIT_TARGET_RMS_DB - meanDb) / 20.0f)));
+
+    // Headroom: never boost a kit past the point where its loudest sample (x piece gain) would exceed full scale.
+    float peak = 0.0f;
+    for (const auto& p : kit.pieces)
+        for (const auto& l : p.layers)
+            for (int si : l.samples)
+                if (si >= 0 && si < (int) kit.samples.size())
+                {
+                    const Sample& s = kit.samples[(size_t) si];
+                    float m = 0.0f;
+                    for (float x : s.left) m = std::max (m, std::fabs (x));
+                    for (float x : s.right) m = std::max (m, std::fabs (x));
+                    peak = std::max (peak, m * p.gain);
+                }
+    if (peak > 1.0e-6f)
+        gain = std::min (gain, 1.0f / peak);
+    kit.normGain = gain;
     return meanDb;
 }
 } // namespace drums

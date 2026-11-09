@@ -203,10 +203,11 @@ private:
         DrumSampler* sampler = nullptr;
         InstrumentSource* instrument = nullptr;
         bool usePlugin = false;
+        bool humanise = true;     ///< off for the first bar after a start / count-in, previews and test hits
         void trigger (int offset, int note, int velocity) noexcept override
         {
             if (usePlugin) instrument->noteOn (note, velocity, offset);
-            else sampler->noteOn (note, velocity, offset);
+            else sampler->noteOn (note, velocity, offset, humanise);
         }
     };
     /** Collapses every hit onto one sample (the first `latency` samples of a start, which can't be sent early). */

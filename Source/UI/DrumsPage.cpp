@@ -1,4 +1,5 @@
 #include "DrumsPage.h"
+#include "CreditsView.h"
 #include "Theme.h"
 
 #include <cmath>
@@ -585,6 +586,12 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
                   "Right-click a groove for more.", juce::dontSendNotification);
     styleLabel (startNote, th::labelFont (11.5f), th::stateOverdub);
     styleLabel (kitStatus, th::labelFont (11.5f), th::stateRec);
+    styleLabel (creditLabel, th::labelFont (10.5f), th::fgTertiary);
+    creditLabel.setJustificationType (juce::Justification::centredRight);
+    creditLabel.setMinimumHorizontalScale (0.8f);
+    creditsButton.setColour (juce::TextButton::buttonColourId, juce::Colours::transparentBlack);
+    creditsButton.setColour (juce::TextButton::textColourOffId, th::fgSecondary);
+    creditsButton.onClick = [this] { miggy::showCredits (ctl.library().root()); };
 
     search.setTextToShowWhenEmpty ("Search grooves", th::fgTertiary);
     search.setFont (th::labelFont (14.0f));
@@ -711,7 +718,8 @@ DrumsPage::DrumsPage (drums::DrumController& controller)
                                 (juce::Component*) &fillNowButton, (juce::Component*) &clearButton,
                                 (juce::Component*) &levelSlider, (juce::Component*) &mixLabel, (juce::Component*) &roomLabel,
                                 (juce::Component*) &punchLabel, (juce::Component*) &toneLabel, (juce::Component*) &humaniseLabel,
-                                (juce::Component*) &humaniseSlider, (juce::Component*) &busButton })
+                                (juce::Component*) &humaniseSlider, (juce::Component*) &busButton,
+                                (juce::Component*) &creditLabel, (juce::Component*) &creditsButton })
         addAndMakeVisible (c);
     for (auto& b : startButtons) addAndMakeVisible (b);
     for (auto& b : fillButtons) addAndMakeVisible (b);
@@ -989,6 +997,11 @@ void DrumsPage::refresh()
             k->setEnabled (! s.busBypass);
     }
     kitStatus.setText (ctl.kitStatus(), juce::dontSendNotification);
+    if (const auto* ki = ctl.library().findKit (activeKit))
+    {
+        creditLabel.setText (ki->credit, juce::dontSendNotification);
+        creditLabel.setTooltip (ki->credit + " (" + ki->licence + ")");
+    }
     refreshSource();
 
     const bool active = ctl.isRunning() || ctl.isArmed();
@@ -1105,6 +1118,11 @@ void DrumsPage::resized()
     title.setVisible (false);
     subtitle.setVisible (false);
 
+    {
+        auto cr = header.removeFromBottom (18).reduced (20, 0);
+        creditsButton.setBounds (cr.removeFromRight (64));
+        creditLabel.setBounds (cr);
+    }
     auto kitArea = hb.removeFromRight (std::max (0, (int) kitButtons.size()) * 98 + 40);
     kitLabel.setBounds (kitArea.removeFromLeft (34));
     for (auto& b : kitButtons)

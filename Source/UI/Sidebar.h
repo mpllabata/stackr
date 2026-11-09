@@ -33,9 +33,11 @@ public:
     int getDesiredWidth() const noexcept { return width; }
 
     std::function<void (Page)> onPageSelected;
+    std::function<void()> onAboutRequested;     ///< the logo was clicked (About / credits)
 
     void resized() override;
     void paint (juce::Graphics& g) override;
+    void mouseUp (const juce::MouseEvent& e) override;
 
 private:
     class NavButton;

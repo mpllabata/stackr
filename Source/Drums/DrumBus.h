@@ -73,6 +73,7 @@ private:
     struct Compressor
     {
         float threshold = 0.16f, ratio = 2.0f, kneeDb = 6.0f, attackMs = 20, releaseMs = 150, makeup = 1.0f;
+        float thresholdDb = -16.0f;      ///< set by configure() (no log in the sample loop)
         float attackCoef = 0, releaseCoef = 0, env = 0;
         void configure (double sr) noexcept;
         /** Stereo-linked peak detector; returns the gain to apply. */
@@ -82,7 +83,6 @@ private:
     static constexpr int kChunk = 256;
 
     void updateTone() noexcept;
-    void smoothTowards (int n) noexcept;
 
     double sr = 44100.0;
     Macros target, cur;

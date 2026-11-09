@@ -96,8 +96,15 @@ def rms_db(x, sr, secs=0.2):
 
 
 # ------------------------------------------------------------------ sources
+LEGACY_SECS = {"Crash_left_shank": [4.5], "CrashR": [4.5], "Ride_tip": [3.5], "RideR": [3.5], "Hihat_open": [2.6], "HihatOpen": [2.6],
+               "Tom1": [1.8], "Tom2": [2.0], "Tom3": [2.2], "FTom1": [2.2], "Crash_left_whisker": [4.0], "Ride_whisker": [3.5],
+               "Hihat_open_whisker": [2.6], "Tom1_whisker": [2.0], "Tom2_whisker": [2.2], "Tom3_whisker": [2.4]}
+
+
 class Cache:
     def __init__(self, d): self.d = d; d and os.makedirs(d, exist_ok=True)
+    def has(self, key):
+        return bool(self.d) and os.path.exists(os.path.join(self.d, hashlib.md5(key.encode()).hexdigest() + ".npy"))
     def get(self, key, make):
         if not self.d:
             return make()
@@ -187,7 +194,13 @@ class DGSource:
                 gl, gr = pg(g * self.pol.get(chan, 1.0), pan)
                 L += gl * a[:, fc - 1]; R += gr * a[:, fc - 1]
             return np.stack([L, R], axis=1)
+        # a hit fetched earlier with a longer prefix is reused (the caller trims to `secs` anyway)
         key = "%s|%s|%s|%.2f" % (self.tag, inst, entry[1], secs)
+        for older in LEGACY_SECS.get(inst, []):
+            old_key = "%s|%s|%s|%.2f" % (self.tag, inst, entry[1], older)
+            if self.cache.has(old_key):
+                key = old_key
+                break
         x = self.cache.get(key, make)
         if self.sr is None:
             self._read(inst, entry, 0.01)
@@ -231,14 +244,14 @@ DRS_MIX = {"AmbL": (0.55, -1.0), "AmbR": (0.55, 1.0), "OHL": (0.9, -0.85), "OHR"
 DRS = {
     36: P("Kdrum_with_contact", 6, 3, 1.0), 38: P("Snare", 6, 3, 1.3), 37: P("Snare_rim", 3, 2, 0.5),
     42: P("Hihat_closed", 5, 3, 0.6, HAT, 18, 40), 44: P("Hihat_foot", 2, 2, 0.4, HAT, 18, 40),
-    46: P("Hihat_open", 4, 2, 2.6, HAT, 70, 200), 50: P("Tom1", 4, 2, 1.8), 47: P("Tom2", 4, 2, 2.0), 43: P("Tom3", 4, 2, 2.2),
-    49: P("Crash_left_shank", 3, 2, 4.5, CRASH, 300, 400), 51: P("Ride_tip", 4, 2, 3.5, 0, 8, 300),
+    46: P("Hihat_open", 4, 2, 1.8, HAT, 70, 160), 50: P("Tom1", 4, 2, 1.4), 47: P("Tom2", 4, 2, 1.5), 43: P("Tom3", 4, 2, 1.6),
+    49: P("Crash_left_shank", 3, 2, 3.2, CRASH, 300, 350), 51: P("Ride_tip", 4, 2, 2.6, 0, 8, 250),
 }
 JAZZ = {   # whisker hits, each piece levelled to a target RMS (they are recorded much quieter than stick hits)
     36: P("Kdrum_without_contact", 5, 3, 1.0), 38: P("Snare_whisker", 5, 3, 1.4), 37: P("Snare_rim", 3, 2, 0.5),
     42: P("Hihat_closed_whisker", 4, 3, 0.7, HAT, 18, 40), 44: P("Hihat_foot", 2, 2, 0.4, HAT, 18, 40),
-    46: P("Hihat_open_whisker", 3, 2, 2.6, HAT, 70, 200), 50: P("Tom1_whisker", 3, 2, 2.0), 47: P("Tom2_whisker", 3, 2, 2.2),
-    43: P("Tom3_whisker", 3, 2, 2.4), 49: P("Crash_left_whisker", 3, 2, 4.0, CRASH, 300, 400), 51: P("Ride_whisker", 4, 2, 3.5, 0, 8, 300),
+    46: P("Hihat_open_whisker", 3, 2, 1.8, HAT, 70, 160), 50: P("Tom1_whisker", 3, 2, 1.5), 47: P("Tom2_whisker", 3, 2, 1.6),
+    43: P("Tom3_whisker", 3, 2, 1.6), 49: P("Crash_left_whisker", 3, 2, 3.0, CRASH, 300, 350), 51: P("Ride_whisker", 4, 2, 2.6, 0, 8, 250),
 }
 MULD_TARGET_DB = {37: -27, 44: -34}     # derived pieces only: the rest keeps the recording's own balance
 STICK_TARGET_DB = {36: -18, 38: -18, 37: -27, 42: -25, 44: -31, 46: -26, 50: -19, 47: -19, 43: -19, 49: -23, 51: -27}   # DrumGizmo stick kits
@@ -251,8 +264,8 @@ CROCELL_MIX = {"AmbLeft": (0.55, -1.0), "AmbRight": (0.55, 1.0), "OHLeft": (0.9,
 CROCELL = {
     36: P("KDrumL", 6, 3, 1.0), 38: P("Snare", 6, 3, 1.3), 37: P("SnareRim", 3, 2, 0.5),
     42: P("HihatClosed", 5, 3, 0.6, HAT, 18, 40), 44: P("HihatPedal", 2, 2, 0.4, HAT, 18, 40),
-    46: P("HihatOpen", 4, 2, 2.6, HAT, 70, 200), 50: P("Tom1", 4, 2, 1.8), 47: P("Tom2", 4, 2, 2.0), 43: P("FTom1", 4, 2, 2.2),
-    49: P("CrashR", 3, 2, 4.5, CRASH, 300, 400), 51: P("RideR", 4, 2, 3.5, 0, 8, 300),
+    46: P("HihatOpen", 4, 2, 1.8, HAT, 70, 160), 50: P("Tom1", 4, 2, 1.4), 47: P("Tom2", 4, 2, 1.5), 43: P("FTom1", 4, 2, 1.6),
+    49: P("CrashR", 3, 2, 3.2, CRASH, 300, 350), 51: P("RideR", 4, 2, 2.6, 0, 8, 250),
 }
 
 BUS = {"muldjord": (0.25, 0.35, 0.55), "crocell": (0.30, 0.55, 0.55), "drs": (0.40, 0.15, 0.38), "jazz": (0.45, 0.10, 0.35),

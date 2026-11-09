@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 namespace drums
 {
@@ -45,10 +46,35 @@ namespace
     }
 
     inline float finite (float x) noexcept { return std::isfinite (x) ? x : 0.0f; }
+
+    // Cheap log2 / exp2 (|error| < 0.01 dB / 0.1 %): the compressors run them per sample.
+    inline float fastLog2 (float x) noexcept
+    {
+        uint32_t b;
+        std::memcpy (&b, &x, 4);
+        const float e = (float) ((int) (b >> 23) - 127);
+        b = (b & 0x007FFFFFu) | 0x3F800000u;
+        float m;
+        std::memcpy (&m, &b, 4);                      // [1, 2)
+        return e + ((-0.34484843f * m + 2.02466578f) * m - 0.67487759f);
+    }
+    inline float fastExp2 (float x) noexcept
+    {
+        x = std::max (-60.0f, std::min (60.0f, x));
+        const float fl = std::floor (x);
+        const float f = x - fl;
+        const float p = 1.0f + f * (0.6565f + f * 0.3435f);       // 2^f on [0, 1)
+        const uint32_t b = (uint32_t) ((int) fl + 127) << 23;
+        float s;
+        std::memcpy (&s, &b, 4);
+        return p * s;
+    }
+    constexpr float kDbPerOctave = 6.0205999f;
 }
 
 void DrumBus::Compressor::configure (double sr) noexcept
 {
+    thresholdDb = 20.0f * std::log10 (threshold);
     attackCoef = std::exp (-1.0f / (float) (attackMs * 0.001 * sr));
     releaseCoef = std::exp (-1.0f / (float) (releaseMs * 0.001 * sr));
 }
@@ -59,9 +85,7 @@ float DrumBus::Compressor::gainFor (float peak) noexcept
     env = peak > env ? attackCoef * env + (1.0f - attackCoef) * peak : releaseCoef * env + (1.0f - releaseCoef) * peak;
     if (env < 1.0e-9f)
         return makeup;
-    const float levelDb = 20.0f * std::log10 (env);
-    const float thDb = 20.0f * std::log10 (threshold);
-    const float over = levelDb - thDb;
+    const float over = kDbPerOctave * fastLog2 (env) - thresholdDb;
     float reductionDb = 0.0f;
     if (2.0f * over > kneeDb)
         reductionDb = over * (1.0f - 1.0f / ratio);
@@ -71,12 +95,12 @@ float DrumBus::Compressor::gainFor (float peak) noexcept
         reductionDb = (1.0f - 1.0f / ratio) * x * x / (2.0f * kneeDb);
     }
     reductionDb = std::min (reductionDb, 30.0f);
-    return std::pow (10.0f, -reductionDb / 20.0f) * makeup;
+    return fastExp2 (-reductionDb / kDbPerOctave) * makeup;
 }
 
 DrumBus::DrumBus()
 {
-    glue.threshold = 0.2f; glue.ratio = 2.0f; glue.kneeDb = 8.0f; glue.attackMs = 25.0f; glue.releaseMs = 180.0f;
+    glue.threshold = 0.16f; glue.ratio = 3.0f; glue.kneeDb = 8.0f; glue.attackMs = 6.0f; glue.releaseMs = 140.0f;
     punchComp.threshold = 0.04f; punchComp.ratio = 12.0f; punchComp.kneeDb = 6.0f; punchComp.attackMs = 2.0f;
     punchComp.releaseMs = 80.0f; punchComp.makeup = 3.0f;
 }
@@ -191,12 +215,10 @@ void DrumBus::process (float* l, float* r, int n) noexcept
         cur.punch += (target.punch - cur.punch) * a;
         cur.tone += (target.tone - cur.tone) * a;
         updateTone();
-        glue.ratio = 2.0f + 1.5f * cur.punch;
-        glue.makeup = 1.0f + 0.25f * cur.punch;
+        glue.ratio = 3.0f + 2.0f * cur.punch;
+        glue.makeup = 1.15f + 0.2f * cur.punch;
         const float parallelMix = 0.55f * cur.punch * cur.punch + 0.25f * cur.punch;
         const float roomWet = 0.42f * cur.room * (0.4f + 0.6f * cur.room);
-        const float levelStart = cur.level;   // level follows its target per sample below
-        (void) levelStart;
 
         // EQ.
         for (int i = 0; i < m; ++i)

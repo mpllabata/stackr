@@ -245,17 +245,24 @@ std::unique_ptr<Kit> DrumLibrary::loadKit (const juce::String& kitId, double tar
             || r->sampleRate < 8000.0)
             return false;
         const int len = (int) r->lengthInSamples;
-        juce::AudioBuffer<float> buf ((int) std::min<unsigned> (2u, r->numChannels), len);
-        r->read (&buf, 0, len, 0, true, true);
-        const float* l = buf.getReadPointer (0);
-        const float* rch = buf.getNumChannels() > 1 ? buf.getReadPointer (1) : l;
-
-        if (std::abs (r->sampleRate - targetRate) < 0.5)
+        const bool sameRate = std::abs (r->sampleRate - targetRate) < 0.5;
+        // Decode straight into the final vectors when no resampling is needed (no temporary copy of the kit in RAM).
+        std::vector<float> a ((size_t) len), b;
+        if (r->numChannels > 1)
+            b.resize ((size_t) len);
+        float* dst[2] = { a.data(), r->numChannels > 1 ? b.data() : nullptr };
+        if (! r->read (dst, r->numChannels > 1 ? 2 : 1, 0, len))
+            return false;
+        if (b.empty())
+            b = a;
+        if (sameRate)
         {
-            out.left.assign (l, l + len);
-            out.right.assign (rch, rch + len);
+            out.left = std::move (a);
+            out.right = std::move (b);
             return true;
         }
+        const float* l = a.data();
+        const float* rch = b.data();
         const double ratio = r->sampleRate / targetRate;
         const int outLen = (int) std::ceil ((double) len / ratio);
 
@@ -282,9 +289,9 @@ std::unique_ptr<Kit> DrumLibrary::loadKit (const juce::String& kitId, double tar
         }
         out.left.assign ((size_t) outLen, 0.0f);
         out.right.assign ((size_t) outLen, 0.0f);
-        juce::LagrangeInterpolator a, b;
-        a.process (ratio, inL.data(), out.left.data(), outLen);
-        b.process (ratio, inR.data(), out.right.data(), outLen);
+        juce::LagrangeInterpolator interpL, interpR;
+        interpL.process (ratio, inL.data(), out.left.data(), outLen);
+        interpR.process (ratio, inR.data(), out.right.data(), outLen);
         return true;
     };
     return buildKit (j, loader, targetRate, error);

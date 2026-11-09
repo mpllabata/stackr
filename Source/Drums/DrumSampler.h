@@ -116,14 +116,15 @@ public:
     /** Start `note` at `velocity` (1..127) `offset` samples into the next render(). Unmapped notes are ignored. When
         all NUM_VOICES are sounding the oldest fades out over CHOKE_MS (no hard cut). A kit built for another rate
         than prepare()'s is ignored (silent rather than wrong-pitched) until the controller publishes a matching one. */
-    void noteOn (int note, int velocity, int offset) noexcept;
+    void noteOn (int note, int velocity, int offset, bool humanise = true) noexcept;
 
     /** Mix `n` samples into out[0] (and out[1] if non-null). Adds, never overwrites. `gain` is the master level. */
     void render (float* outL, float* outR, int n, float gain) noexcept;
 
     void allNotesOff() noexcept;
 
-    /** Message thread: 0..1 amount of random per-hit velocity (+/-10 at 1) and late-timing (0..5 ms at 1) variation. */
+    /** Message thread: 0..1 amount of random per-hit variation: velocity +/-10 and timing +/-3 ms at 1. Timing is centred (zero mean)
+        around a fixed delay of `amount` x 3 ms, so hits can be early or late of each other without the drums drifting off the grid. */
     void setHumanise (float amount) noexcept { humanise.store (amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount, std::memory_order_relaxed); }
     /** Audio thread: fade out every voice of `group` (a hat pedal / cymbal grab), `offset` samples into the block. */
     void chokeGroup (int group, int offset) noexcept;
