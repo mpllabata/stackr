@@ -1,0 +1,897 @@
+{
+ "version": 1,
+ "notes": "Starting points only: values are on a 0-10 scale and approximate. Component names match the Guitar Rig 7 manual (Components Reference). Tweak by ear. Not affiliated with the artists or Native Instruments.",
+ "guides": [
+  {
+   "id": "01-eric-clapton",
+   "artist": "Eric Clapton",
+   "sound": "Bluesbreakers 'Beano' crunch",
+   "songs": "Hideaway, All Your Love, Steppin' Out",
+   "era": "1966",
+   "tags": [
+    "crunch",
+    "lead",
+    "blues",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "1959/60 Gibson Les Paul Standard (PAF humbuckers, covers removed), bridge pickup with the guitar tone rolled back to about 6-7. Marshall 1962 'Bluesbreaker' 2x12 combo (about 45 W, KT66 valves) turned up loud into its Normal channel. A Rangemaster-style treble booster is rumoured but unconfirmed.",
+   "grChain": [
+    {
+     "component": "Treble Booster",
+     "settings": "Boost 3, Bright 5",
+     "note": "Optional and unconfirmed in the original rig; leave off for a more authentic baseline."
+    },
+    {
+     "component": "Hot Plex",
+     "settings": "Volume I 3, Volume II 7, Bass 5, Middle 7, Treble 6, Presence 3",
+     "note": "Marshall-style. Mostly the warm channel (Volume II); more Volume I if you want it edgier."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 4",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Dig in with a medium pick and let the amp do the sustain. Use the guitar volume knob: roll back a little for crunch, full up for the lead. Fat, singing vibrato on held bends.",
+   "guitarYouOwn": "Humbuckers: bridge pickup, tone 6-7, copy the chain as is. Single coils: use the bridge pickup, add the Treble Booster at Boost 4 and raise Volume II a notch to thicken it.",
+   "sources": [
+    "https://legendarytones.com/eric-clapton-appreciation-early-years/",
+    "https://www.musicradar.com/news/bluesbreakers-with-peter-green-and-eric-clapton-story",
+    "https://www.mercurymagnetics.com/premier-guitar-the-bluesbreaker-revisited/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "02-eric-clapton",
+   "artist": "Eric Clapton",
+   "sound": "Cream 'woman tone'",
+   "songs": "Sunshine of Your Love, Outside Woman Blues, White Room (wah)",
+   "era": "1967-68",
+   "tags": [
+    "lead",
+    "crunch",
+    "blues",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Gibson SG ('The Fool') or a Les Paul, neck pickup, guitar volume at 10 and tone knob rolled fully off for the thick, hollow 'woman tone'. Marshall JTM45 then a 100 W head into stacks, plugged into the Normal channel. Vox wah only for Tales of Brave Ulysses / White Room.",
+   "grChain": [
+    {
+     "component": "Hot Plex",
+     "settings": "Volume I 2, Volume II 8, Bass 6, Middle 6, Treble 3, Presence 2",
+     "note": "Keep it dark; the tone knob on the guitar does the rest."
+    },
+    {
+     "component": "Cry Wah",
+     "settings": "Wah parked at heel-to-toe sweep (optional)",
+     "note": "Only for White Room / Brave Ulysses; leave bypassed for the woman tone."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Neck pickup, guitar tone knob at 0, guitar volume at 10. Slow, long bends and wide vibrato. If it is too dark, nudge the tone knob up to 1-2 or raise Treble in the amp.",
+   "guitarYouOwn": "Humbuckers: do exactly this on the neck pickup. Single coils: the effect is milder; use the neck pickup, roll the tone to about 2 and add Bass +1 / Middle +1 in the amp.",
+   "sources": [
+    "https://legendarytones.com/eric-clapton-appreciation-early-years/",
+    "https://happybluesman.com/sound-like-eric-clapton/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "03-eric-clapton",
+   "artist": "Eric Clapton",
+   "sound": "70s clean Strat ('Blackie')",
+   "songs": "Wonderful Tonight, Cocaine, Lay Down Sally",
+   "era": "1974-80s",
+   "tags": [
+    "clean",
+    "crunch",
+    "blues",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "'Blackie' Strat (1956 body, 1957 neck, single coils). Fender Twin/Champ-style amps. The later signature model adds an active mid boost (0-25 dB) and a TBX tone control, which gives the compressed, singing, slightly honky sound.",
+   "grChain": [
+    {
+     "component": "Skreamer",
+     "settings": "Drive 0-1, Tone 5, Volume 7",
+     "note": "Used as a clean mid-boost, not as drive; it mimics the mid-boost circuit."
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright off, Bass 4, Middle 6, Treble 5, Reverb 2, Vibrato off, Volume 4",
+     "note": "Fender-style clean with spring reverb."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Middle (or neck+middle) pickup, thumb and fingers or a light pick. Let the notes bloom; the mid boost gives that 'quack with a lift' on bends.",
+   "guitarYouOwn": "Single coils: use position 4 (middle+neck) and the chain as is. Humbuckers: coil-split if you can, otherwise cut Bass to 3, raise Treble to 6.",
+   "sources": [
+    "https://equipboard.com/posts/eric-clapton-blackie",
+    "https://happybluesman.com/sound-like-eric-clapton/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "04-pink-floyd--gilmour",
+   "artist": "Pink Floyd (Gilmour)",
+   "sound": "Comfortably Numb solo",
+   "songs": "Comfortably Numb (second solo)",
+   "era": "1979",
+   "tags": [
+    "lead",
+    "fuzz",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Black Strat (maple neck, DiMarzio FS-1 bridge pickup). MXR Dyna Comp, Electro-Harmonix Ram's Head Big Muff, a delay, Hiwatt DR103 head, and a subtly mixed Yamaha RA-200 rotating speaker. Reports say he did a few takes and comped the best bars.",
+   "grChain": [
+    {
+     "component": "Stomp Compressor",
+     "settings": "Sustain 4, Output 5",
+     "note": "Stands in for the Dyna Comp: evens out the picking."
+    },
+    {
+     "component": "Big Fuzz",
+     "settings": "Sustain 6, Tone 5, Volume 5",
+     "note": "Big Muff-style, 3 knobs; the long singing sustain."
+    },
+    {
+     "component": "High White",
+     "settings": "Normal 5, Brilliant 0, Bass 5, Mid 6, Treble 5, Presence 4, Master 6",
+     "note": "The manual describes this amp as the Hiwatt-style British sound made famous by Gilmour."
+    },
+    {
+     "component": "Tape Echo",
+     "settings": "Echo Volume 4, Feedback 3, Verb Volume 2, Speed around noon",
+     "note": "A medium echo that trails each phrase."
+    },
+    {
+     "component": "Rotator",
+     "settings": "Slow, Mix 15-20%",
+     "note": "Optional, very subtle rotating-speaker shimmer."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x12 style, Air 4",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Heavy pick, huge bends held up to pitch with slow vibrato, long pauses so the echo can breathe. Pick bridge pickup for the bite; step back to the neck for the first part of the solo.",
+   "guitarYouOwn": "Humbuckers: lower the Sustain to 5 and Treble to 4 (or you will get mush). Single coils: as is, use the bridge pickup (neck for the softer opening).",
+   "sources": [
+    "https://www.guitarworld.com/features/the-secrets-behind-david-gilmours-tone-on-pink-floyds-comfortably-numb",
+    "https://equipboard.com/david-gilmour",
+    "https://en.wikipedia.org/wiki/The_Black_Strat",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "05-pink-floyd--gilmour",
+   "artist": "Pink Floyd (Gilmour)",
+   "sound": "Shine On / Time lead",
+   "songs": "Shine On You Crazy Diamond, Time",
+   "era": "1973-75",
+   "tags": [
+    "lead",
+    "clean",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Black Strat, neck pickup, almost straight into the amp (Hiwatt DR103/DR504 into WEM cabinets with Fane Crescendo speakers). Colorsound-style booster for lead, Binson Echorec for the swampy repeats, Uni-Vibe-style phaser, Leslie on some parts. The Big Muff only arrived with Animals (1977).",
+   "grChain": [
+    {
+     "component": "Gain Booster",
+     "settings": "Boost on, Gain 5, Bass 5, Treble 5, Volume 6",
+     "note": "Gives the front of the amp a push for singing lead."
+    },
+    {
+     "component": "High White",
+     "settings": "Normal 7, Brilliant 0, Bass 5, Mid 6, Treble 5, Presence 4, Master 7",
+     "note": "Hiwatt-style amp driven right at the edge of breakup."
+    },
+    {
+     "component": "Stoned Phaser",
+     "settings": "Rate slow, Color 5",
+     "note": "Uni-Vibe-ish swirl for the rhythm parts; bypass for the lead."
+    },
+    {
+     "component": "Tape Echo",
+     "settings": "Echo Volume 5, Feedback 4, Verb Volume 3",
+     "note": "Echorec-like swampy repeats; set a slow, wide echo."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x12 style, Air 4",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Neck pickup, light-to-medium pick with plenty of finger vibrato; slow lines with space. For Shine On, keep the Strat neck pickup and play single notes with long sustain.",
+   "guitarYouOwn": "Single coils: perfect, use the neck pickup. Humbuckers: use the neck pickup, roll Treble back to 4 and reduce the Gain Booster to 4.",
+   "sources": [
+    "https://www.gilmourish.com/?p=287",
+    "https://happybluesman.com/sound-like-david-gilmour",
+    "https://equipboard.com/david-gilmour",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "06-pink-floyd--gilmour",
+   "artist": "Pink Floyd (Gilmour)",
+   "sound": "Breathe clean",
+   "songs": "Breathe, Dogs (clean parts)",
+   "era": "1973",
+   "tags": [
+    "clean",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Strat, neck/middle pickup. Compressed clean through Hiwatt or Fender Twin-style amps, with Binson Echorec delay; a Uni-Vibe was used on this song live.",
+   "grChain": [
+    {
+     "component": "Stomp Compressor",
+     "settings": "Sustain 3, Output 5",
+     "note": ""
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright off, Bass 5, Middle 5, Treble 5, Reverb 2, Vibrato off, Volume 4",
+     "note": "A clean Fender-style bed; stay below breakup."
+    },
+    {
+     "component": "Tape Echo",
+     "settings": "Echo Volume 3, Feedback 3, Verb Volume 2",
+     "note": "Slow, dreamy repeats."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Soft fingers, slides and wide, slow vibrato. Roll the guitar volume back to keep it clean and open it for the answers.",
+   "guitarYouOwn": "Single coils: as is. Humbuckers: reduce Treble to 4 and use the middle position of the guitar if you have one.",
+   "sources": [
+    "https://equipboard.com/david-gilmour",
+    "https://happybluesman.com/sound-like-david-gilmour",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "07-dire-straits--knopfl",
+   "artist": "Dire Straits (Knopfler)",
+   "sound": "Sultans of Swing",
+   "songs": "Sultans of Swing, Lady Writer",
+   "era": "1978",
+   "tags": [
+    "clean",
+    "crunch",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Fender Stratocaster (sources differ: 1961 'red' or a 1968 serial), played mostly on the in-between positions (2 and 4). Brown early-60s Fender Vibrolux (about 30 W, two 6L6, one 12-inch, tremolo, no reverb), bright channel. Almost no effects.",
+   "grChain": [
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 4, Middle 5, Treble 6, Reverb 0-1, Vibrato off, Volume 6",
+     "note": "Set Volume where the first strum just starts to break up."
+    },
+    {
+     "component": "Stomp Compressor",
+     "settings": "Sustain 2, Output 5",
+     "note": "Optional: a touch of evenness for the fingerstyle."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "1x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "No pick: thumb and fingers (the fingerstyle bite is the sound). Use pickup positions 2 or 4 for the 'quack', and let the pickup tone, not an EQ, do the work. Dynamics come from fingers, not the pedalboard.",
+   "guitarYouOwn": "Single coils: positions 2 and 4. Humbuckers: use both pickups together or the coil-split option, set Treble 7 and Bright on.",
+   "sources": [
+    "https://mk-guitar.com/?p=860",
+    "https://guitarworld.com/artists/mark-knopfler-discusses-his-61-strat-and-sultans-swing",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "08-dire-straits--knopfl",
+   "artist": "Dire Straits (Knopfler)",
+   "sound": "Money for Nothing",
+   "songs": "Money for Nothing",
+   "era": "1985",
+   "tags": [
+    "crunch",
+    "lead",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "1958 Gibson Les Paul with a Laney amp, a Morley wah left half-open (a fixed filter, not rocked), the amp mic'd with an SM57 pointing nearly at the speaker cone (a happy accident the engineer could not recreate later). Double-tracked. Aimed at a ZZ Top-style grind.",
+   "grChain": [
+    {
+     "component": "Wah Wah",
+     "settings": "Wah parked about 40-50% open, do not move it",
+     "note": "The fixed 'nasal' filter is the sound; use Cry Wah if you prefer its voicing."
+    },
+    {
+     "component": "Lead 800",
+     "settings": "Boost off, Pre Amp 6, Bass 4, Mid 7, Treble 5, Presence 5, Master 5",
+     "note": "Edgy British crunch."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x12 style, Air 5",
+     "note": "Mic placement tip: keep Air low for a darker, close-mic'd feel."
+    }
+   ],
+   "playingTips": "Pluck the open-position riff with fingers, dig into the low strings and mute the rest with the palm. Pick up the chords with the wah still fixed.",
+   "guitarYouOwn": "Humbuckers: do exactly this on the bridge/middle position. Single coils: add a Skreamer before the wah (Drive 3, Tone 5, Volume 6) for the missing weight.",
+   "sources": [
+    "https://www.mk-guitar.com/?p=1930",
+    "https://guitarworld.com/lessons/how-to-play-money-for-nothing-on-guitar",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "09-jimi-hendrix",
+   "artist": "Jimi Hendrix",
+   "sound": "Purple Haze fuzz",
+   "songs": "Purple Haze, Foxy Lady, Fire",
+   "era": "1967",
+   "tags": [
+    "fuzz",
+    "lead",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "1968 Fender Strat (Olympic White, flipped for left-handed playing) strung .010-.038. Dallas Arbiter Fuzz Face (germanium), Roger Mayer Octavia, Vox wah, into 100 W Marshall Super Lead stacks with all knobs near maximum; dynamics from the guitar's volume and tone.",
+   "grChain": [
+    {
+     "component": "Fuzz",
+     "settings": "Fuzz 8, Volume 5",
+     "note": "Fuzz Face-style. Clean it up by rolling the guitar volume."
+    },
+    {
+     "component": "Hot Plex",
+     "settings": "Volume I 7, Volume II 6, Bass 5, Middle 6, Treble 7, Presence 6",
+     "note": "Marshall Super Lead-style, driven hard."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x12 style, Air 5",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Turn up and let the guitar's volume knob control the dirt: full up for solos, about 7 for chords. Thumb over the neck for the bass notes; bends and feedback are part of the song.",
+   "guitarYouOwn": "Single coils: perfect on the bridge pickup. Humbuckers: expect more gain; lower Fuzz to 6 and Treble to 5. There is no Octavia in Guitar Rig 7 (the Oktaver only goes DOWN), so skip it for now.",
+   "sources": [
+    "https://www.groundguitar.com/tone-breakdown/jimi-hendrix-woodstock-gear/",
+    "https://www.groundguitar.com/jimi-hendrix-gear/jimi-hendrixs-roger-mayer-octavia/",
+    "https://www.guitarplayer.com/players/its-like-holding-a-candle-up-between-two-mirrors-roger-mayer-talks-bringing-jimi-hendrixs-sound-into-another-dimension",
+    "https://spectrum.ieee.org/jimi-hendrix-systems-engineer",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "10-jimi-hendrix",
+   "artist": "Jimi Hendrix",
+   "sound": "Little Wing clean",
+   "songs": "Little Wing, Castles Made of Sand",
+   "era": "1967-68",
+   "tags": [
+    "clean",
+    "blues",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Strat neck pickup, a clean-ish amp (a Fender-style or a Marshall set low), with a rotating-speaker (Leslie) sound in the studio and a touch of Octavia heard on some takes. Uni-Vibe on live clean parts.",
+   "grChain": [
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 4, Middle 5, Treble 6, Reverb 3, Vibrato off, Volume 5",
+     "note": "A sparkly clean with just a touch of hair."
+    },
+    {
+     "component": "Rotator",
+     "settings": "Slow, Balance 5, Distance 4, Mix 40%",
+     "note": "Leslie-style shimmer."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Neck pickup, fingers plus thumb. Hammer-ons and slides into chord shapes with the thumb hooked over the neck; keep the guitar volume at about 8 and add vibrato with the fretting hand.",
+   "guitarYouOwn": "Single coils: neck position. Humbuckers: use the neck pickup, Treble 7, Bass 3 to keep chime.",
+   "sources": [
+    "https://www.groundguitar.com/tone-breakdown/jimi-hendrix-woodstock-gear/",
+    "https://www.groundguitar.com/jimi-hendrix-gear/jimi-hendrixs-roger-mayer-octavia/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "11-jimi-hendrix",
+   "artist": "Jimi Hendrix",
+   "sound": "Voodoo Child (Slight Return) wah",
+   "songs": "Voodoo Child (Slight Return), Machine Gun",
+   "era": "1968-69",
+   "tags": [
+    "fuzz",
+    "lead",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Strat into a modified Vox V846 wah, then Dallas Arbiter Fuzz Face, then a Uni-Vibe (live: Wah, Fuzz, Uni-Vibe, amp order), into dimed Marshall Super Leads.",
+   "grChain": [
+    {
+     "component": "Cry Wah",
+     "settings": "Wah rocked with the heel-toe motion",
+     "note": "Put it first in the chain, as Hendrix did."
+    },
+    {
+     "component": "Fuzz",
+     "settings": "Fuzz 8, Volume 5",
+     "note": "Same fuzz as Purple Haze."
+    },
+    {
+     "component": "Stoned Phaser",
+     "settings": "Rate slow, Color 4",
+     "note": "Uni-Vibe stand-in (GR7 has no Uni-Vibe by name); optional."
+    },
+    {
+     "component": "Hot Plex",
+     "settings": "Volume I 7, Volume II 6, Bass 5, Middle 6, Treble 7, Presence 6",
+     "note": ""
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x12 style, Air 5",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Rock the wah in time (a mapped expression pedal or mouse in GR); open it fully for the screaming part of the riff. Let the open strings ring and bend with the thumb over the neck.",
+   "guitarYouOwn": "Single coils: bridge pickup for the riff. Humbuckers: drop Fuzz to 6 and the wah range slightly to avoid harshness.",
+   "sources": [
+    "https://www.groundguitar.com/tone-breakdown/jimi-hendrix-woodstock-gear/",
+    "https://spectrum.ieee.org/jimi-hendrix-systems-engineer",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "12-mac-demarco",
+   "artist": "Mac DeMarco",
+   "sound": "Salad Days warbly chorus clean",
+   "songs": "Salad Days, Passing Out Pieces, Brother",
+   "era": "2014",
+   "tags": [
+    "clean",
+    "indie"
+   ],
+   "suggested": false,
+   "originalGear": "Dakota Red Fender Mustang, a worn 70s Strat or a $30 Teisco. 2014 pedals: MXR Micro Amp, Boss CE-3 chorus, EHX Holy Grail reverb. Amps: Roland JC-120 (stereo chorus) or Fender Twin Reverb. Tracked to reel-to-reel tape, which adds the wobble.",
+   "grChain": [
+    {
+     "component": "Gain Booster",
+     "settings": "Boost on, Gain 3, Volume 6",
+     "note": "MXR Micro Amp equivalent: a gentle clean boost."
+    },
+    {
+     "component": "Ensemble",
+     "settings": "Chorus/Vibrato = Chorus, Intensity 7, Rate 3, Depth 6",
+     "note": "CE-3 stand-in. High depth with a slow rate gives the seasick shimmer."
+    },
+    {
+     "component": "Jazz Amp",
+     "settings": "Brilliance 5, Bass 5, Mid 5, Treble 5, Vibrato/Off/Chorus = Off, Volume 5",
+     "note": "JC-120-style solid-state clean."
+    },
+    {
+     "component": "Spring Reverb",
+     "settings": "Size 3, Bass 5, Mix 15%",
+     "note": "Small amount, like the Holy Grail."
+    },
+    {
+     "component": "Tape Wobble",
+     "settings": "Wow 4, Flutter 3, Age 5, Mix 40%",
+     "note": "The reel-to-reel warble; try subtle first."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Loose, lazy strumming; bend the chords' top notes a little sharp. Open chords with the thumb on the low string. Lean into the sloppy timing.",
+   "guitarYouOwn": "Single coils: bridge or middle pickups. Humbuckers: the chorus hides a lot, but pick the neck pickup and reduce Treble to 4.",
+   "sources": [
+    "https://mixdownmag.com.au/features/rig-rundown-mac-demarco/",
+    "https://equipboard.com/mac-demarco",
+    "https://tapeop.com/articles/120/mac-demarco",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "13-mac-demarco",
+   "artist": "Mac DeMarco",
+   "sound": "Here Comes the Cowboy shimmer",
+   "songs": "Nobody, Here Comes the Cowboy",
+   "era": "2019",
+   "tags": [
+    "clean",
+    "indie"
+   ],
+   "suggested": false,
+   "originalGear": "'74 Strat. 2019+ board: MXR Carbon Copy analog delay, TC Electronic Shaker vibrato, Hall of Fame reverb, Hyper Gravity compressor, JHS Colour Box. Roland JC-120 and Fender Twin Reverb.",
+   "grChain": [
+    {
+     "component": "Stomp Compressor",
+     "settings": "Sustain 4, Output 5",
+     "note": "Hyper Gravity stand-in."
+    },
+    {
+     "component": "Vintage Vibrato",
+     "settings": "Mode vibrato, Rate 4, Blend 50%",
+     "note": "Shaker-style wobble; use a little."
+    },
+    {
+     "component": "Jazz Amp",
+     "settings": "Brilliance 5, Bass 5, Mid 4, Treble 5, Vibrato/Off/Chorus = Off, Volume 5",
+     "note": ""
+    },
+    {
+     "component": "Delay Man",
+     "settings": "Time about 350 ms, Feedback 3, Mix 25%",
+     "note": "Carbon Copy stand-in, warm and dark."
+    },
+    {
+     "component": "Studio Reverb",
+     "settings": "Predelay 20 ms, Size 4, Bright 3, Mix 20%",
+     "note": ""
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Single notes on the high strings with a relaxed right hand, let the delay fill the gaps.",
+   "guitarYouOwn": "Single coils or humbuckers both work: darker is better, so keep Treble at 4.",
+   "sources": [
+    "https://mixdownmag.com.au/features/rig-rundown-mac-demarco/",
+    "https://equipboard.com/mac-demarco",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "14-the-strokes",
+   "artist": "The Strokes",
+   "sound": "Last Nite: Albert Hammond Jr. rhythm",
+   "songs": "Last Nite, Someday, The Modern Age",
+   "era": "2001",
+   "tags": [
+    "crunch",
+    "indie",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Albert: 1985 Fender Stratocaster (Japanese '72 reissue). Early records used two core pedals each, an MXR Micro Amp and a Visual Sound Jekyll & Hyde overdrive, into a single Fender Hot Rod DeVille 2x12.",
+   "grChain": [
+    {
+     "component": "Gain Booster",
+     "settings": "Boost on, Gain 3, Volume 6",
+     "note": "Micro Amp stand-in."
+    },
+    {
+     "component": "Skreamer",
+     "settings": "Drive 3, Tone 5, Volume 6",
+     "note": "Jekyll & Hyde stand-in; just a little dirt."
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 4, Middle 6, Treble 6, Reverb 0, Volume 6",
+     "note": "Fender-style amp pushed to bite."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Tight, picked 8ths with muted strumming; keep it dry and slightly crunchy; no reverb.",
+   "guitarYouOwn": "Single coils: bridge pickup. Humbuckers: use the bridge pickup but cut Skreamer Drive to 2.",
+   "sources": [
+    "https://mixdownmag.com.au/features/rig-rundown-the-strokes/",
+    "https://www.songfacts.com/articles/3-facts-you-may-not-know-about-the-strokes-signature-guitar-sound",
+    "https://www.gearnews.com/the-strokes-guitar-tone-guitar/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "15-the-strokes",
+   "artist": "The Strokes",
+   "sound": "Reptilia: Nick Valensi lead",
+   "songs": "Reptilia, Under Cover of Darkness (lead lines)",
+   "era": "2003",
+   "tags": [
+    "crunch",
+    "lead",
+    "indie",
+    "rock"
+   ],
+   "suggested": false,
+   "originalGear": "Nick: 1995 Epiphone Riviera with hotwired P-94 pickups. Distortion (Maxon DS830 / Visual Sound Double Trouble), MXR Micro Amp, Fender Hot Rod DeVille (later Carr Slant 6V and Fender Supersonic).",
+   "grChain": [
+    {
+     "component": "Gain Booster",
+     "settings": "Boost on, Gain 4, Volume 6",
+     "note": ""
+    },
+    {
+     "component": "Distortion",
+     "settings": "Sustain 4, Tone 5, Volume 5",
+     "note": "Maxon-style, kept moderate so the notes stay clear."
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 4, Middle 6, Treble 6, Reverb 1, Volume 6",
+     "note": ""
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Pick the riff cleanly and a little behind the beat; staccato, bright, with open strings ringing.",
+   "guitarYouOwn": "Humbuckers (closer to the Riviera if P-90-ish): reduce Treble to 5. Single coils: as is.",
+   "sources": [
+    "https://mixdownmag.com.au/features/rig-rundown-the-strokes/",
+    "https://www.gearnews.com/the-strokes-guitar-tone-guitar/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "16-bee-gees--barry-gibb",
+   "artist": "Bee Gees (Barry Gibb)",
+   "sound": "Stayin' Alive disco rhythm",
+   "songs": "Stayin' Alive, Jive Talkin'",
+   "era": "1977",
+   "tags": [
+    "clean",
+    "funk",
+    "disco"
+   ],
+   "suggested": false,
+   "originalGear": "Detailed gear documentation is thin: the basic track was Barry's guitar (acoustic) with a pilot vocal, and Maurice played bass DI. Later layers use bright, compressed single-coil rhythm. Treat this recipe as a stylistic starting point, not a rig rundown.",
+   "grChain": [
+    {
+     "component": "Stomp Compressor",
+     "settings": "Sustain 6, Output 5",
+     "note": "Tight and even for the 16th strumming."
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 3, Middle 5, Treble 6, Reverb 1, Vibrato off, Volume 4",
+     "note": "Fender-style sparkle."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Muted, percussive 16th strumming with ghost strokes; stay right behind the groove. Short chord stabs on the upstroke.",
+   "guitarYouOwn": "Single coils: bridge or bridge+middle. Humbuckers: coil-split or use the bridge pickup and cut Bass to 2.",
+   "sources": [
+    "https://www.mixonline.com/recording/classic-tracks/classic-tracks-bee-gees-stayin-alive-375614",
+    "https://equipboard.com/pros/barry-gibb",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "17-bee-gees--barry-gibb",
+   "artist": "Bee Gees (Barry Gibb)",
+   "sound": "Night Fever soft clean",
+   "songs": "Night Fever, How Deep Is Your Love",
+   "era": "1977",
+   "tags": [
+    "clean",
+    "soft",
+    "disco"
+   ],
+   "suggested": false,
+   "originalGear": "Gear details are not well documented; treat this as a stylistic approximation: clean, glassy, lightly chorused guitar sitting under the vocals.",
+   "grChain": [
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 4, Middle 5, Treble 5, Reverb 3, Vibrato off, Volume 4",
+     "note": ""
+    },
+    {
+     "component": "Ensemble",
+     "settings": "Chorus/Vibrato = Chorus, Intensity 3, Rate 4, Depth 3",
+     "note": "A light chorus."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Soft, broken-chord patterns with fingers; keep the volume low and the dynamics gentle.",
+   "guitarYouOwn": "Neck or neck+middle on single coils; humbuckers on the neck pickup with Treble 5.",
+   "sources": [
+    "https://www.mixonline.com/recording/classic-tracks/classic-tracks-bee-gees-stayin-alive-375614",
+    "https://equipboard.com/pros/barry-gibb",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "18-john-mayer",
+   "artist": "John Mayer",
+   "sound": "Continuum warm clean-edge",
+   "songs": "Gravity, Slow Dancing in a Burning Room",
+   "era": "2006",
+   "tags": [
+    "clean",
+    "crunch",
+    "blues",
+    "pop"
+   ],
+   "suggested": true,
+   "originalGear": "Strat, boutique Two-Rock / Dumble-style amps in the Continuum era, with a light overdrive for push. Much of the sound is touch and phrasing.",
+   "grChain": [
+    {
+     "component": "Skreamer",
+     "settings": "Drive 2, Tone 5, Volume 6",
+     "note": "A light push, not distortion."
+    },
+    {
+     "component": "Reverb Delight",
+     "settings": "Bright 4, Bass 5, Treble 5, Reverb 3, Tremolo off, Volume 5",
+     "note": "California-style hand-wired clean."
+    },
+    {
+     "component": "Tape Echo",
+     "settings": "Echo Volume 2, Feedback 2, Verb Volume 1",
+     "note": "Subtle ambience."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "1x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Middle pickup positions; thumb-fretted bass notes, fat bends and quick hammer-ons. Roll the volume back to clean.",
+   "guitarYouOwn": "Single coils: positions 2/4. Humbuckers: neck pickup, Treble 4, Bass 5.",
+   "sources": [
+    "https://prosoundhq.com/sound-like-john-mayer-amp-settings-gear-and-effects/",
+    "https://equipboard.com/albums/john-mayer-continuum",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "19-arctic-monkeys",
+   "artist": "Arctic Monkeys",
+   "sound": "Do I Wanna Know? tremolo riff",
+   "songs": "Do I Wanna Know?, R U Mine?",
+   "era": "2013",
+   "tags": [
+    "crunch",
+    "indie",
+    "rock"
+   ],
+   "suggested": true,
+   "originalGear": "Alex Turner: tremolo from a Magnatone Custom 410, reverb from a Selmer, a Boss DM-1 delay and a Coopersonic Valveslapper overdrive. Guitars: Fender Jazzmaster, Gibson Les Paul Custom, 12-string Vox (riff writing).",
+   "grChain": [
+    {
+     "component": "Cat",
+     "settings": "Distortion 4, Filter 5, Volume 5",
+     "note": "Responsive classic distortion for blues/rock; stand-in for the Valveslapper (loose match)."
+    },
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright on, Bass 5, Middle 5, Treble 5, Reverb 4, Vibrato on, Speed 4, Vibrato 5, Volume 6",
+     "note": "The tremolo is the hook."
+    },
+    {
+     "component": "Delay Man",
+     "settings": "Time about 300 ms, Feedback 2, Mix 20%",
+     "note": "Boss DM-1-style."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "4x10 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Steady down-picked 8ths with a heavy pick; keep the palm slightly muting and drive the tremolo timing with the song's groove.",
+   "guitarYouOwn": "Single coils/Jazzmaster: as is. Humbuckers: reduce Cat Distortion to 3.",
+   "sources": [
+    "https://www.pmtonline.co.uk/blog/how-to-sound-like-the-arctic-monkeys-a-complete-gear-guide/",
+    "https://equipboard.com/albums/arctic-monkeys-do-i-wanna-know",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "20-b-b--king",
+   "artist": "B.B. King",
+   "sound": "Lucille blues",
+   "songs": "The Thrill Is Gone, Every Day I Have the Blues",
+   "era": "1960s-2000s",
+   "tags": [
+    "clean",
+    "lead",
+    "blues"
+   ],
+   "suggested": true,
+   "originalGear": "Gibson ES-335-style 'Lucille', neck pickup, Vari-Tone second position, volume knob for dynamics. No pedals, into a Gibson Lab Series L5 2x12 (clean, solid-state with compressor and parametric EQ).",
+   "grChain": [
+    {
+     "component": "Stomp Compressor",
+     "settings": "Sustain 3, Output 5",
+     "note": "The L5's built-in compressor."
+    },
+    {
+     "component": "Jazz Amp",
+     "settings": "Brilliance 3, Bass 5, Mid 6, Treble 4, Vibrato/Off/Chorus = Off, Volume 5",
+     "note": "Solid-state clean, like the L5."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "2x12 style, Air 3",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Single-note phrases with a fast, wide vibrato and sparse notes; stay on the neck pickup; leave space and use the guitar volume.",
+   "guitarYouOwn": "Humbuckers: neck pickup, tone about 5. Single coils: neck pickup, Treble 3 to keep it round.",
+   "sources": [
+    "https://happybluesman.com/sound-like-bb-king/",
+    "https://www.uberproaudio.com/who-plays-what/232-bb-kings-guitar-gear-rig-and-equipment",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  },
+  {
+   "id": "21-wes-montgomery",
+   "artist": "Wes Montgomery",
+   "sound": "Thumb octaves jazz tone",
+   "songs": "Four on Six, West Coast Blues, Bumpin'",
+   "era": "1960s",
+   "tags": [
+    "clean",
+    "jazz"
+   ],
+   "suggested": true,
+   "originalGear": "Gibson L-5 CES with a single humbucker (neck), tone rolled back, Gibson flatwound strings (.014-.058), played with the thumb. Fender amps (Super Reverb, Twin Reverb, Deluxe); later a solid-state Standel.",
+   "grChain": [
+    {
+     "component": "Twang Reverb",
+     "settings": "Bright off, Bass 6, Middle 4, Treble 2, Reverb 2, Vibrato off, Volume 4",
+     "note": "Warm and dark Fender-style clean."
+    },
+    {
+     "component": "Matched Cabinet",
+     "settings": "1x15 or 2x12 style, Air 2",
+     "note": "Pick a cabinet that suits the amp; Air and Volume to taste."
+    }
+   ],
+   "playingTips": "Pluck with the fleshy part of the thumb: downstrokes for single notes, down-and-up for octaves/chords. Tone knob rolled back, light touch.",
+   "guitarYouOwn": "Humbuckers: neck pickup and tone at about 3; single coils: neck pickup, tone 2, Treble cut to 1-2 in the amp.",
+   "sources": [
+    "https://www.premierguitar.com/articles/it-s-all-in-the-hands-1",
+    "https://producelikeapro.com/blog/wes-montgomery/",
+    "Native Instruments Guitar Rig 7 manual, Components Reference (component names and controls)"
+   ]
+  }
+ ]
+}

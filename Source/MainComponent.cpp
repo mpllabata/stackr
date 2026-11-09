@@ -1579,7 +1579,7 @@ void MainComponent::resized()
             c->setVisible (true);
         }
 
-        const bool ownHeader = currentPage == Page::Groups || currentPage == Page::Drums;      // the restyled pages draw their own 92 px header
+        const bool ownHeader = currentPage == Page::Groups || currentPage == Page::Drums || currentPage == Page::ToneGuides;      // the restyled pages draw their own 92 px header
         if (ownHeader)
         {
             titleLabel.setVisible (false);
@@ -1610,6 +1610,8 @@ void MainComponent::resized()
             page->setBounds (content);
     if (drumsPage != nullptr)
         drumsPage->setBounds (content);
+    if (toneGuidesPage != nullptr)
+        toneGuidesPage->setBounds (content);
 
     layoutPlayOverlays();
 }
@@ -1904,6 +1906,7 @@ void MainComponent::showPage (Page page)
     pedalSetupPage->setVisible (page == Page::PedalSetup);
     audioPage->setVisible (page == Page::Audio);
     drumsPage->setVisible (page == Page::Drums);
+    toneGuidesPage->setVisible (page == Page::ToneGuides);
     sidebar.setCurrentPage (page);
 
     // The R-key record gesture must not fire while typing/browsing on another page.
@@ -2059,6 +2062,21 @@ void MainComponent::setupDrums()
                                                               audioEngine.getUserSettings());
     drumsPage = std::make_unique<DrumsPage> (*drumController);
     addChildComponent (*drumsPage);
+
+    toneGuidesPage = std::make_unique<ToneGuidesPage>();
+    addChildComponent (*toneGuidesPage);
+    toneGuidesPage->onOpenGuitarRig = [this]
+    {
+        if (! toneStrip->showPluginEditor())
+            showNotice ("Load Guitar Rig 7 on the Play screen first", 3500.0);
+    };
+    toneGuidesPage->onSaveAsTone = [this] (const juce::String& name)
+    {
+        if (! toneStrip->isPluginLoaded())
+            showNotice ("Load Guitar Rig 7 on the Play screen first", 3500.0);
+        else
+            toneStrip->promptSaveToneAs (name);
+    };
 
     drumController->onChanged = [this]
     {

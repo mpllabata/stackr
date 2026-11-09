@@ -37,7 +37,16 @@ juce_add_binary_data(StackrFonts
         Assets/Fonts/JetBrainsMono-Bold.ttf
 )
 
+# Tone guides content (M19): Assets/ToneGuides/guides.json compiled into the binary (StackrToneGuideData.h)
+juce_add_binary_data(StackrToneGuides
+    HEADER_NAME StackrToneGuideData.h
+    NAMESPACE   StackrToneGuideData
+    SOURCES
+        Assets/ToneGuides/guides.json
+)
+
 target_compile_definitions(MiggyLoops PRIVATE
+    STACKR_HAS_TONEGUIDE_DATA=1
     STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums"
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_AU=1
@@ -107,6 +116,8 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/deck/PlayView.cpp
     Source/MainComponentDeck.cpp
     Source/UI/DrumsPage.cpp
+    Source/UI/ToneGuidesPage.cpp
+    Source/ToneGuides/ToneGuides.cpp
 )
 
 # Drum assets (grooves, kits, credits) are copied into Stackr.app/Contents/Resources/Drums by the Xcode
@@ -122,6 +133,7 @@ source_group("Drum Assets" FILES ${STACKR_DRUM_ASSETS})
 
 target_link_libraries(MiggyLoops PRIVATE
     StackrFonts
+    StackrToneGuides
     juce::juce_animation
     juce::juce_audio_basics
     juce::juce_audio_devices
@@ -299,6 +311,17 @@ if(APPLE)
     target_link_libraries(ToneTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME ToneTests COMMAND ToneTests)
+
+add_executable(ToneGuidesTests
+    Tests/ToneGuidesTests.cpp
+    Source/ToneGuides/ToneGuides.cpp
+)
+target_compile_options(ToneGuidesTests PRIVATE -UNDEBUG)
+target_include_directories(ToneGuidesTests PRIVATE Source)
+target_compile_definitions(ToneGuidesTests PRIVATE
+    STACKR_TONEGUIDES_FILE="${CMAKE_CURRENT_SOURCE_DIR}/Assets/ToneGuides/guides.json")
+target_link_libraries(ToneGuidesTests PRIVATE juce::juce_core juce::juce_recommended_config_flags)
+add_test(NAME ToneGuidesTests COMMAND ToneGuidesTests)
 
 add_executable(SongsTests
     Tests/SongsTests.cpp
@@ -672,3 +695,25 @@ set(STACKR_DRUM_ENGINE_SOURCES
 foreach(t TempoEngineTests GroupsEngineTests VirtualGigTests)
     target_sources(${t} PRIVATE ${STACKR_DRUM_ENGINE_SOURCES})
 endforeach()
+
+# Dev tool: renders the Tone guides page off-screen to PNG (no window server / audio hardware needed).
+add_executable(ToneGuidesSnapshot
+    tools/toneguides/ToneGuidesSnapshot.cpp
+    Source/UI/ToneGuidesPage.cpp
+    Source/ToneGuides/ToneGuides.cpp
+    Source/UI/MiggyLookAndFeel.cpp
+    Source/UI/deck/Fonts.cpp
+    Source/UI/deck/Icons.cpp
+)
+target_compile_definitions(ToneGuidesSnapshot PRIVATE
+    STACKR_HAS_TONEGUIDE_DATA=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_include_directories(ToneGuidesSnapshot PRIVATE Source Source/Audio)
+target_link_libraries(ToneGuidesSnapshot PRIVATE
+    StackrFonts StackrToneGuides
+    juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_graphics juce::juce_gui_basics juce::juce_animation
+    juce::juce_recommended_config_flags)

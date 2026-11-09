@@ -68,6 +68,12 @@ public:
     /** Fired (message thread) when the library or the active list changed through the API above or a save. */
     std::function<void()> onLibraryChanged;
 
+    /** Tone guides page (M19): show the Guitar Rig editor window (false if no plugin is loaded), and run the normal
+        Save tone prompt with `suggestedName` pre-filled (no-op when no plugin is loaded / a switch is in flight). */
+    bool showPluginEditor();
+    bool isPluginLoaded() const { return hasPlugin(); }
+    void promptSaveToneAs (const juce::String& suggestedName) { promptSaveTone (suggestedName); }
+
     /** Extra latency (ms) the chain adds, for the latency readout. 0 when no plugin or bypassed. */
     double getChainLatencyMs() const;
 
@@ -80,7 +86,7 @@ private:
     void timerCallback() override;
     void afterToneRequest();
     void reloadToneLibrary();
-    void promptSaveTone();
+    void promptSaveTone (const juce::String& suggestedName = {});
     void saveTone (const juce::String& name);
     void showTonesMenu();
     void notifyLibraryChanged() { if (onLibraryChanged) onLibraryChanged(); }

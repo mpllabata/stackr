@@ -329,7 +329,7 @@ void ToneStrip::reloadToneLibrary()
                          + problems.joinIntoString (", "), true);
 }
 
-void ToneStrip::promptSaveTone()
+void ToneStrip::promptSaveTone (const juce::String& suggestedName)
 {
     if (! hasPlugin())
         return;
@@ -342,7 +342,7 @@ void ToneStrip::promptSaveTone()
 
     auto* window = new juce::AlertWindow ("Save tone", "Name this tone (captures the current sound of the plugin chain):",
                                           juce::MessageBoxIconType::NoIcon);
-    window->addTextEditor ("name", "Tone " + juce::String ((int) tones.size() + 1));
+    window->addTextEditor ("name", suggestedName.isNotEmpty() ? suggestedName : "Tone " + juce::String ((int) tones.size() + 1));
     window->addButton ("Save", 1, juce::KeyPress (juce::KeyPress::returnKey));
     window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
 
@@ -758,6 +758,14 @@ void ToneStrip::setBypassed (bool shouldBypass)
 }
 
 //==============================================================================
+bool ToneStrip::showPluginEditor()
+{
+    if (! hasPlugin())
+        return false;
+    openEditor();
+    return true;
+}
+
 void ToneStrip::openEditor()
 {
     if (editorWindow != nullptr)
