@@ -213,9 +213,20 @@ void LoopEngine::processBlock (const float* input,
             {
                 lastArmSerial = serial;
                 armedByCountIn = timeline.forcedStartIn >= 0;
-                armedStartIn = armedByCountIn ? timeline.forcedStartIn + timeline.compensationSamples   // compensated like later loops
-                                              : rcsync::planStart (timeline, rcsync::graceSamples (currentSampleRate), historyValid);
-                armedBoundary = rcsync::nominalBoundary (timeline, armedStartIn);
+                const bool instant = ! armedByCountIn && trackState.armMode.load (std::memory_order_relaxed) >= 1;
+                if (instant)
+                {
+                    // Record press that switched an exclusive group: start NOW (plus the usual latency compensation);
+                    // the press clock is the loop's phase origin.
+                    armedStartIn = timeline.compensationSamples;
+                    armedBoundary = timeline.clock;
+                }
+                else
+                {
+                    armedStartIn = armedByCountIn ? timeline.forcedStartIn + timeline.compensationSamples   // compensated like later loops
+                                                  : rcsync::planStart (timeline, rcsync::graceSamples (currentSampleRate), historyValid);
+                    armedBoundary = rcsync::nominalBoundary (timeline, armedStartIn);
+                }
             }
             else if (! armedByCountIn && ! (timeline.isActive() && timeline.running))
             {
@@ -702,6 +713,16 @@ void LoopEngine::startRecordingWithLength (int64_t targetLength)
 
 void LoopEngine::armRecordingAtBoundary (int64_t masterLength)
 {
+    armRecordingWithMode (masterLength, 0);
+}
+
+void LoopEngine::armRecordingInstant (int64_t masterLength, bool reanchor)
+{
+    armRecordingWithMode (masterLength, reanchor ? 2 : 1);
+}
+
+void LoopEngine::armRecordingWithMode (int64_t masterLength, int mode)
+{
     // If the take runs into the buffer limit it auto-closes: make that a whole number of master loops too.
     int64_t target = static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES);
     if (masterLength > 0 && target >= masterLength)
@@ -709,6 +730,7 @@ void LoopEngine::armRecordingAtBoundary (int64_t masterLength)
     prepareRecording (target);
     syncedRecording = true;
     trackState.holdArm.store (false, std::memory_order_relaxed);
+    trackState.armMode.store (mode, std::memory_order_relaxed);
     trackState.armSerial.fetch_add (1, std::memory_order_release);
 
     trackState.loopState.store (static_cast<int> (LoopState::Armed),
@@ -720,6 +742,7 @@ void LoopEngine::armRecordingForCountIn()
     prepareRecording (static_cast<int64_t> (currentSampleRate * 60.0 * MAX_LOOP_MINUTES));
     syncedRecording = false;      // the loop is closed with stopRecordingToGrid, not the master-timeline path
     trackState.holdArm.store (true, std::memory_order_release);
+    trackState.armMode.store (0, std::memory_order_relaxed);
     trackState.armSerial.fetch_add (1, std::memory_order_release);
 
     trackState.loopState.store (static_cast<int> (LoopState::Armed),

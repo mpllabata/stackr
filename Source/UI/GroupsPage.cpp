@@ -105,7 +105,7 @@ private:
 //==============================================================================
 GroupsPage::GroupsPage()
     : presets (dk::PillRow::Style::Pill),
-      timing (dk::PillRow::Style::Pill), outgoing (dk::PillRow::Style::Pill), incoming (dk::PillRow::Style::Compact),
+      timing (dk::PillRow::Style::Pill), outgoing (dk::PillRow::Style::Pill), recordSwitch (dk::PillRow::Style::Pill), incoming (dk::PillRow::Style::Compact),
       repeats (dk::PillRow::Style::Repeat), after (dk::PillRow::Style::Pill),
       advance (dk::PillRow::Style::Compact), endOfList (dk::PillRow::Style::Compact), fade (dk::PillRow::Style::Compact)
 {
@@ -162,6 +162,7 @@ GroupsPage::GroupsPage()
 
     timing.setOptions ({ "Right away", "At loop end", "Next bar" });
     outgoing.setOptions ({ "Cut", "Fade out", "Let it finish" });
+    recordSwitch.setOptions ({ "Right away", "Like a normal press" });
     incoming.setOptions ({ "Start now", "Fade in" });
     {
         std::vector<juce::String> r;
@@ -187,6 +188,7 @@ GroupsPage::GroupsPage()
     };
     hook (timing,     [this] (GroupsConfig& c, int i) { c.g[(size_t) selected].timing = (Timing) i; });
     hook (outgoing,   [this] (GroupsConfig& c, int i) { c.g[(size_t) selected].outgoing = (Outgoing) i; });
+    hook (recordSwitch, [this] (GroupsConfig& c, int i) { c.g[(size_t) selected].instantRecord = i == 0; });
     hook (incoming,   [this] (GroupsConfig& c, int i) { c.g[(size_t) selected].incoming = (Incoming) i; });
     hook (repeats,    [this] (GroupsConfig& c, int i) { c.g[(size_t) selected].repeats = i; });
     hook (after,      [this] (GroupsConfig& c, int i) { c.g[(size_t) selected].after = (AfterRepeats) i; });
@@ -252,6 +254,7 @@ void GroupsPage::refresh()
     }
     timing.setSelected ((int) s.timing);
     outgoing.setSelected ((int) s.outgoing);
+    recordSwitch.setSelected (s.instantRecord ? 0 : 1);
     incoming.setSelected ((int) s.incoming);
     repeats.setSelected (s.repeats);
     after.setSelected ((int) s.after);
@@ -263,6 +266,7 @@ void GroupsPage::refresh()
     const bool counting = step && config.advance == Advance::Auto;
     timing.setActive (used && inSet);
     outgoing.setActive (used && inSet);
+    recordSwitch.setActive (used && inSet);
     incoming.setActive (used && inSet);
     repeats.setActive (counting);
     after.setActive (counting);
@@ -316,10 +320,10 @@ void GroupsPage::resized()
     const int ix = midX + 24, iw = midW - 48;
 
     const int rowH = 62, modeLabelH = 21, modeH = 108, pillBlock = 13 + 8 + 40, sentenceH = 92;
-    int blocks = rowH + (modeLabelH + modeH) + (inSet ? 2 * pillBlock : 0) + (step ? 2 * pillBlock : 0);
-    const int n = 2 + (inSet ? 2 : 0) + (step ? 2 : 0);
+    int blocks = rowH + (modeLabelH + modeH) + (inSet ? 3 * pillBlock : 0) + (step ? 2 * pillBlock : 0);
+    const int n = 2 + (inSet ? 3 : 0) + (step ? 2 : 0);
     const int free_ = bodyH - 44 - blocks - sentenceH;
-    const int vgap = juce::jlimit (8, 18, free_ / juce::jmax (1, n));
+    const int vgap = juce::jlimit (4, 18, free_ / juce::jmax (1, n));
 
     int y = bodyTop + 22;
     letterBox = { ix, y + (rowH - 56) / 2, 56, 56 };
@@ -346,6 +350,7 @@ void GroupsPage::resized()
     };
     placeRow (2, timing, inSet);
     placeRow (3, outgoing, inSet);
+    placeRow (8, recordSwitch, inSet);
     placeRow (4, repeats, step);
     placeRow (5, after, step);
 
@@ -427,6 +432,7 @@ void GroupsPage::paint (juce::Graphics& g)
         dk::drawSectionLabel (g, labelAt[1], "HOW THIS GROUP BEHAVES");
         if (! labelAt[2].isEmpty()) dk::drawSectionLabel (g, labelAt[2], "WHEN YOU PRESS ITS PEDAL, SWITCH");
         if (! labelAt[3].isEmpty()) dk::drawSectionLabel (g, labelAt[3], "THE GROUP THAT WAS PLAYING");
+        if (! labelAt[8].isEmpty()) dk::drawSectionLabel (g, labelAt[8], "RECORD ON AN EMPTY TRACK SWITCHES");
         if (! labelAt[4].isEmpty()) dk::drawSectionLabel (g, labelAt[4], "PLAY IT");
         if (! labelAt[5].isEmpty()) dk::drawSectionLabel (g, labelAt[5], "THEN");
 

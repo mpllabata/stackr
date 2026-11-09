@@ -254,9 +254,30 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
             const auto st = static_cast<LoopState> (trackStates[t].loopState.load (std::memory_order_acquire));
             if (st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Recording)
                 return true;
+            // An instant record start (exclusive-group record press) is Armed for up to one latency compensation: the
+            // clock must not park (and lose the phase origin) while the old group fades out in the meantime.
+            if (st == LoopState::Armed && trackStates[t].armMode.load (std::memory_order_relaxed) >= 1
+                && ! trackStates[t].holdArm.load (std::memory_order_relaxed))
+                return true;
         }
         return false;
     };
+
+    // Instant record start that may re-anchor the grid (nothing else plays): the master clock restarts at 0 at this
+    // block, which is the recording's phase origin. Drums follow the master clock, so they veto it (their phase must not jump).
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        auto& ts = trackStates[t];
+        if (static_cast<LoopState> (ts.loopState.load (std::memory_order_acquire)) != LoopState::Armed
+            || ts.holdArm.load (std::memory_order_relaxed) || ts.armMode.load (std::memory_order_relaxed) < 1)
+            continue;
+        const int serial = ts.armSerial.load (std::memory_order_acquire);
+        if (serial == rtInstantSeen[t])
+            continue;
+        rtInstantSeen[t] = serial;
+        if (ts.armMode.load (std::memory_order_relaxed) >= 2 && masterLen > 0 && ! drumEngine.isRunning())
+            rtClock = 0;
+    }
 
     // Count-in (M8): a request arrives AFTER the track is armed-and-held. Starting it here and
     // releasing the hold in the same block means the engine's click countdown and the track's start
@@ -733,6 +754,7 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     rtMasterLength = 0;   // fresh timeline (device restart / test rigs)
     rtClock = 0;
     rtClockResync = false;
+    rtInstantSeen = {};
     masterLength.store (0, std::memory_order_relaxed);
 
     lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);

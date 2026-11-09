@@ -85,6 +85,7 @@ public:
         log ("tap track " + std::to_string (trackIndex + 1) + " (was " + stateName (state) + ")");
 
         int queueGroupAfter = -1;
+        bool instantRecordSwitch = false, reanchorGrid = false;
         lastPressWasQueueOnly = false;
         {
             auto& ctl = eng.getGroups();
@@ -94,7 +95,17 @@ public:
             switch (plan)
             {
                 case groups::PressPlan::Proceed: break;
-                case groups::PressPlan::QueueThenProceed: queueGroupAfter = grp; break;
+                case groups::PressPlan::QueueThenProceed:
+                    queueGroupAfter = grp;
+                    if (masterLoopLength > 0 && groupsConfig.g[(size_t) grp].instantRecord)
+                    {
+                        instantRecordSwitch = true;
+                        groups::TrackStates ts {};
+                        for (int t = 0; t < N; ++t)
+                            ts[(size_t) t] = eng.getLoopEngine (t).getState();
+                        reanchorGrid = groups::recordMayReanchor (groupsConfig, trackIndex, ts);
+                    }
+                    break;
                 case groups::PressPlan::QueueOnly:
                     if (! groupHasContentNow (grp)) return;
                     ctl.requestSwitch (grp);
@@ -110,7 +121,10 @@ public:
         {
             if (masterLoopLength > 0)
             {
-                le.armRecordingAtBoundary (masterLoopLength);
+                if (instantRecordSwitch)
+                    le.armRecordingInstant (masterLoopLength, reanchorGrid);
+                else
+                    le.armRecordingAtBoundary (masterLoopLength);
             }
             else
             {
@@ -194,8 +208,9 @@ public:
         {
             const auto now = le.getState();
             if (now == LoopState::Armed || now == LoopState::Recording)
-                eng.getGroups().requestSwitch (queueGroupAfter, masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
-                                                                                     : (int) groups::Timing::Immediate);
+                eng.getGroups().requestSwitch (queueGroupAfter, instantRecordSwitch    ? groups::TIMING_RECORD_NOW
+                                                                : masterLoopLength > 0 ? groups::TIMING_MASTER_BOUNDARY
+                                                                                       : (int) groups::Timing::Immediate);
         }
     }
 
