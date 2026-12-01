@@ -16,3 +16,6 @@ TESTING.md
 install-stackr.sh
 docs/superpowers/plans/
 docs/superpowers/HANDOFF-*.md
+
+build-release/
+dist/
