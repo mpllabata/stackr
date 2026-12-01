@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "SampleSanitize.h"
 
 static_assert (AudioEngine::NUM_TRACKS == groups::MAX_TRACKS, "groups assume 4 tracks");
 
@@ -188,12 +189,43 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     // This MUST be the first line.
     juce::ScopedNoDenormals noDenormals;
 
+    // Get input pointer (mono input channel 0)
+    const float* input = (numInputChannels > 0) ? inputChannelData[0] : nullptr;
+
+    // AUD-H1: scratch/tone-chain/drum buffers are sized for the PREPARED block. A device can deliver a bigger block
+    // (buffer size raised by another app) before JUCE restarts us: process it in prepared-size chunks, so nothing
+    // below ever writes past those buffers. No allocation: chunk pointers live in a small fixed array.
+    const int maxChunk = scratchOutput.getNumSamples();
+    if (numSamples <= maxChunk)
+    {
+        processChunk (input, outputChannelData, numOutputChannels, numSamples);
+        return;
+    }
+
+    constexpr int kMaxChunkCh = 32;
+    for (int ch = 0; ch < numOutputChannels; ++ch)           // not prepared at all (maxChunk == 0), or channels we can't chunk
+        if (outputChannelData[ch] != nullptr && (maxChunk <= 0 || ch >= kMaxChunkCh))
+            juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
+    if (maxChunk <= 0)
+        return;
+
+    float* chunkOut[kMaxChunkCh] = {};
+    const int chunkCh = std::min (numOutputChannels, kMaxChunkCh);
+    for (int done = 0; done < numSamples; done += maxChunk)
+    {
+        const int n = std::min (maxChunk, numSamples - done);
+        for (int ch = 0; ch < chunkCh; ++ch)
+            chunkOut[ch] = outputChannelData[ch] != nullptr ? outputChannelData[ch] + done : nullptr;
+        processChunk (input != nullptr ? input + done : nullptr, chunkOut, chunkCh, n);
+    }
+}
+
+//==============================================================================
+void AudioEngine::processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples)
+{
     // Read gain values (written by UI thread) -- relaxed: no ordering needed
     const float inputGainValue   = audioState.inputGain.load   (std::memory_order_relaxed);
     const float monitorGainValue = audioState.monitorGain.load (std::memory_order_relaxed);
-
-    // Get input pointer (mono input channel 0)
-    const float* input = (numInputChannels > 0) ? inputChannelData[0] : nullptr;
 
     // Tone Chain (see .planning/TONE-CHAIN-ARCHITECTURE.md): when enabled, every loop
     // track records/monitors the chain's wet output instead of the raw guitar signal.
@@ -211,6 +243,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         juce::FloatVectorOperations::copy (mono, toneChainOutputPtrs[0], numSamples);
         juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
         juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
+        flushNonFinite (mono, numSamples);   // AUD-L7: a misbehaving hosted plugin must not write NaN/Inf into a loop
 
         loopInput = mono;
     }
@@ -243,8 +276,15 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     {
         rtMasterLength = masterLen;
         const int mt = juce::jlimit (0, NUM_TRACKS - 1, masterTrack.load (std::memory_order_relaxed));
-        rtClock = masterLen > 0 ? trackStates[mt].playbackPos.load (std::memory_order_relaxed) : 0;
-        rtClockResync = masterLen > 0;   // re-read the playhead AFTER this block (see below)
+        // AUD-L5: take the clock from the master track only while it is actually running; a Stopped master's
+        // playbackPos is stale, and another track may be keeping the timeline alive: keep the running clock then.
+        const auto mst = static_cast<LoopState> (trackStates[mt].loopState.load (std::memory_order_acquire));
+        const bool masterRunning = mst == LoopState::Playing || mst == LoopState::Overdubbing || mst == LoopState::Recording;
+        if (masterLen <= 0)
+            rtClock = 0;
+        else if (masterRunning)
+            rtClock = trackStates[mt].playbackPos.load (std::memory_order_relaxed);
+        rtClockResync = masterLen > 0 && masterRunning;   // re-read the playhead AFTER this block (see below)
     }
 
     const auto timelineRunning = [this]
@@ -435,7 +475,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
             {
                 if (mainOut[ch] != nullptr)
                     juce::FloatVectorOperations::addWithMultiply (
-                        mainOut[ch], offInput, inputGainValue * monitorGainValue, count);
+                        mainOut[ch], offInput, monitorGainValue, count);   // AUD-M6: same level as the contributing path (no input trim)
             }
         }
     };

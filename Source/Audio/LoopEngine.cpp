@@ -382,7 +382,7 @@ void LoopEngine::pushHistory (const float* input, int numSamples)
 void LoopEngine::copyHistoryTail (int64_t count, float inputGain)
 {
     const int64_t size = static_cast<int64_t> (history.size());
-    count = std::min ({ count, historyValid, size, maxLoopSamples });
+    count = std::min<int64_t> ({ count, historyValid, size, maxLoopSamples });
     if (count <= 0)
         return;
 
@@ -699,6 +699,8 @@ void LoopEngine::startRecording()
 
 void LoopEngine::startRecordingWithLength (int64_t targetLength)
 {
+    if (targetLength <= 0 || loopBuf.getNumSamples() <= 0)
+        return;     // AUD-L2: nothing to record into (unprepared engine / bad length)
     prepareRecording (targetLength);
     syncedRecording = false;
     syncedPhase = false;
@@ -767,7 +769,7 @@ bool LoopEngine::cancelArm()
 void LoopEngine::prepareRecording (int64_t targetLength)
 {
     const auto previousUsedSamples = std::max (usedSamples,
-                                               std::max (loopLengthSamples, recordedSamples));
+                                               std::max<int64_t> (loopLengthSamples, recordedSamples));
 
     // Clear only the previously used loop region; recording overwrites from sample 0.
     {
@@ -777,7 +779,8 @@ void LoopEngine::prepareRecording (int64_t targetLength)
 
     // Override maxLoopSamples with the target length so processBlock auto-stops
     // at exactly targetLength samples (used for quantized multi-track recording).
-    maxLoopSamples = targetLength;
+    // AUD-L2: never trust a caller past the buffer (recordInto writes up to maxLoopSamples).
+    maxLoopSamples = std::clamp<int64_t> (targetLength, 0, static_cast<int64_t> (loopBuf.getNumSamples()));
 
     recordedSamples = 0;
     usedSamples = 0;
@@ -789,17 +792,27 @@ void LoopEngine::prepareRecording (int64_t targetLength)
     trackState.recordPos.store     (0,     std::memory_order_relaxed);
 }
 
-void LoopEngine::stopRecordingAndPlay()
+// AUD-L3: a take that closes with zero length must never become a Playing track (silent zombie): back to Empty.
+bool LoopEngine::abortZeroLengthTake()
 {
-    loopLengthSamples = recordedSamples;
-    usedSamples = std::max (loopLengthSamples, recordedSamples);
+    if (static_cast<int64_t> (loopLengthSamples) > 0)
+        return false;
+    clear();
+    return true;
+}
+
+void LoopEngine::stopRecordingAndPlay (bool captureSnapshot)
+{
+    loopLengthSamples = static_cast<int64_t> (recordedSamples);
+    if (abortZeroLengthTake())
+        return;
+    usedSamples = std::max<int64_t> (loopLengthSamples, recordedSamples);
 
     // Store loopLength BEFORE loopState (correct ordering: audio thread reads loopLength
     // after seeing loopState == Playing)
     trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
-    // Set playback to start from beginning
-    currentPlayPos = 0;
+    // Set playback to start from beginning (the audio thread adopts it; it alone owns currentPlayPos)
     trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
     trackState.hasPendingPlayPos.store (true, std::memory_order_release);
 
@@ -809,11 +822,17 @@ void LoopEngine::stopRecordingAndPlay()
     trackState.loopState.store (static_cast<int> (LoopState::Playing),
                                 std::memory_order_release);
 
-    captureBaseLayerSnapshot();
+    if (captureSnapshot)
+        captureBaseLayerSnapshot();
 }
 
 void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier, bool nearest)
 {
+    if (masterLength <= 0)      // AUD-L3: no grid to snap to
+    {
+        stopRecordingAndPlay();
+        return;
+    }
     // Any whole number of master loops that fits the buffer (no fixed multiplier cap).
     const int64_t fits = masterLength > 0 ? static_cast<int64_t> (loopBuf.getNumSamples()) / masterLength : 1;
     const int cap = static_cast<int> (std::clamp<int64_t> (std::min<int64_t> (fits, maxMultiplier), 1, std::numeric_limits<int>::max()));
@@ -825,6 +844,8 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     // Clamp to what we actually have buffer space for
     if (loopLengthSamples > static_cast<int64_t> (loopBuf.getNumSamples()))
         loopLengthSamples = static_cast<int64_t> (loopBuf.getNumSamples());
+    if (abortZeroLengthTake())
+        return;
 
     // Zero-fill any gap between what was recorded and the quantized length
     if (recordedSamples < loopLengthSamples)
@@ -833,7 +854,7 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
                        static_cast<int> (loopLengthSamples - recordedSamples));
     }
 
-    usedSamples = std::max (loopLengthSamples, recordedSamples);
+    usedSamples = std::max<int64_t> (loopLengthSamples, recordedSamples);
 
     trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
@@ -846,7 +867,6 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     }
     else
     {
-        currentPlayPos = 0;
         trackState.pendingPlayPos.store (0, std::memory_order_relaxed);
         trackState.hasPendingPlayPos.store (true, std::memory_order_release);
     }
@@ -860,18 +880,25 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
 
 void LoopEngine::stopRecordingToGrid (int64_t unitSamples, int maxUnits)
 {
+    if (unitSamples <= 0)       // AUD-L3: no grid unit
+    {
+        stopRecordingAndPlay (false);
+        return;
+    }
     const auto bufCap = static_cast<int64_t> (loopBuf.getNumSamples());
     const int64_t cappedUnits = unitSamples > 0 ? std::max<int64_t> (1, std::min<int64_t> (maxUnits, bufCap / unitSamples)) : 1;
     loopLengthSamples = unitSamples * quantizedMultiplier (recordedSamples, unitSamples, (int) cappedUnits);
     if (loopLengthSamples > bufCap)
         loopLengthSamples = bufCap;
+    if (abortZeroLengthTake())
+        return;
 
     // Stopped early: the rest of the last bar is silence.
     if (recordedSamples < loopLengthSamples)
         loopBuf.clear (0, static_cast<int> (recordedSamples),
                        static_cast<int> (loopLengthSamples - recordedSamples));
 
-    usedSamples = std::max (loopLengthSamples, recordedSamples);
+    usedSamples = std::max<int64_t> (loopLengthSamples, recordedSamples);
     trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
     trackState.alignToRecorded.store (true, std::memory_order_release);
@@ -938,6 +965,9 @@ void LoopEngine::captureOverdubLayerSnapshot()
 
 void LoopEngine::startOverdub()
 {
+    if (getState() != LoopState::Playing || static_cast<int64_t> (loopLengthSamples) <= 0)
+        return;     // AUD-M1: only Playing -> Overdubbing
+
     // Snapshot current loopBuf into undoBuf (message thread holds lock during copy)
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);
@@ -952,17 +982,22 @@ void LoopEngine::startOverdub()
         undoBuf.copyFrom (0, 0, loopBuf, 0, 0, static_cast<int> (loopLengthSamples));
     }
 
+    // The state may have moved while we copied (a group switch / stop): only Playing -> Overdubbing.
+    int expected = static_cast<int> (LoopState::Playing);
+    if (! trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Overdubbing),
+                                                        std::memory_order_acq_rel, std::memory_order_acquire))
+        return;
+
     trackState.undoAvailable.store (true,  std::memory_order_relaxed);
     trackState.redoAvailable.store (false, std::memory_order_relaxed);
-
-    trackState.loopState.store (static_cast<int> (LoopState::Overdubbing),
-                                std::memory_order_release);
 }
 
 void LoopEngine::stopOverdub()
 {
-    trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                std::memory_order_release);
+    int expected = static_cast<int> (LoopState::Overdubbing);
+    if (! trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                        std::memory_order_acq_rel, std::memory_order_acquire))
+        return;     // AUD-M1: only Overdubbing -> Playing
 
     captureOverdubLayerSnapshot();
 }
@@ -1011,38 +1046,55 @@ void LoopEngine::stop()
     if (cancelArm())    // Stop/Space also drops a queued record start
         return;
 
-    // Declick: the audio thread fades the loop out over ~5 ms instead of cutting it (published BEFORE the state change).
-    if (captureGhostIfSounding())
-        ghost.publish();
-
-    trackState.loopState.store (static_cast<int> (LoopState::Stopped),
-                                std::memory_order_release);
+    // AUD-M1: only Playing/Overdubbing stop. Empty, Recording (e.g. Armed that just lost the race to the audio
+    // thread's Armed -> Recording), Stopped: no-op. Never a zero-length "Stopped" zombie.
+    // Declick: the audio thread fades the loop out over ~5 ms instead of cutting it. The ghost snapshot is taken
+    // first and published only AFTER the state store (AUD-L4), so a block in between cannot half-consume it.
+    const bool ghosted = captureGhostIfSounding();
+    for (auto from : { LoopState::Playing, LoopState::Overdubbing })
+    {
+        int expected = static_cast<int> (from);
+        if (trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Stopped),
+                                                          std::memory_order_acq_rel, std::memory_order_acquire))
+        {
+            if (ghosted)
+                ghost.publish();
+            return;
+        }
+    }
 }
 
 void LoopEngine::resume()
 {
+    // AUD-M1: only Stopped -> Playing, and only a track that has a loop (Empty/Recording/Playing: no-op).
+    if (getState() != LoopState::Stopped || static_cast<int64_t> (loopLengthSamples) <= 0)
+        return;
+
     // Audio thread rejoins the master timeline (phased by the loop's origin) when one is
     // running, in either stop mode, so a resumed track stays aligned. Without a timeline:
     // ResetToStart -> 0, ResumeFromPosition -> keep the position.
     trackState.alignOnResume.store (true, std::memory_order_release);
     // If ResumeFromPosition, currentPlayPos is unchanged -- audio thread continues from where it left off
 
-    trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                std::memory_order_release);
+    int expected = static_cast<int> (LoopState::Stopped);
+    if (! trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                        std::memory_order_acq_rel, std::memory_order_acquire))
+        trackState.alignOnResume.store (false, std::memory_order_relaxed);   // lost a race: do not leave the flag armed
 }
 
 void LoopEngine::clear()
 {
-    if (captureGhostIfSounding())
-        ghost.publish();      // declick: fade the old loop out instead of cutting it
+    const bool ghosted = captureGhostIfSounding();   // declick: fade the old loop out instead of cutting it
 
     // The audio thread must stop reading loopBuf BEFORE it is zeroed (however long that takes for a multi-minute
     // loop): leave Playing/Overdubbing now. The ghost holds its own copy of the audible tail. A block already
     // running holds bufferSwapLock, so the zeroing below waits for it.
     trackState.loopState.store (static_cast<int> (LoopState::Empty), std::memory_order_release);
+    if (ghosted)
+        ghost.publish();      // AUD-L4: published after the state change
 
     const auto previousUsedSamples = std::max (usedSamples,
-                                               std::max (loopLengthSamples, recordedSamples));
+                                               std::max<int64_t> (loopLengthSamples, recordedSamples));
 
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);

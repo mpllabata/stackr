@@ -4,6 +4,7 @@
 //  - step sequence: repeat counting + automatic advance + stop at the end, sample-accurate
 //  - an overdub in progress when a change is queued is not cut mid-layer
 #include "../Source/Audio/AudioEngine.h"
+#include "../Source/Audio/SampleSanitize.h"
 
 #include <cassert>
 #include <cmath>
@@ -309,6 +310,153 @@ void overdubWhileQueuedScenario (int blockSize)
 }
 } // namespace
 
+
+//==============================================================================
+// B1 engine-safety regressions (audio engine audit 2026-12). Driven through the real AudioEngine callback.
+
+/** One callback with an arbitrary block size (may exceed the prepared size), zero or ramp input. */
+struct BigBlock
+{
+    std::vector<float> in, l, r;
+    explicit BigBlock (int n, bool ramp) : in ((size_t) n, 0.0f), l ((size_t) n, 9.0f), r ((size_t) n, 9.0f)
+    {
+        if (ramp)
+            for (int i = 0; i < n; ++i) in[(size_t) i] = 0.001f * (float) (i + 1);
+    }
+    void run (AudioEngine& eng)
+    {
+        const float* ins[1] = { in.data() };
+        float* outs[2] = { l.data(), r.data() };
+        eng.audioDeviceIOCallbackWithContext (ins, 1, outs, 2, (int) in.size(), {});
+    }
+};
+
+// AUD-H1: the device delivers a block larger than the prepared size. A muted track's output goes to a scratch buffer
+// sized for the prepared block: it used to be written past its end. Now the callback runs in prepared-size chunks.
+void oversizeBlockScenario()
+{
+    const int bs = 64, big = 5 * bs + 17;       // 337 samples through a 64-sample prepared engine
+    Rig r (bs);
+    // Track 0: free loop of 0.2 (will be muted). Track 1: master loop of 0.05 (audible).
+    r.inputValue = 0.2f;
+    r.le (0).startRecording();
+    r.run (4000);
+    r.le (0).stopRecordingAndPlay();
+    r.recordMaster (1, masterBlocks (bs), 0.05f);
+    r.inputValue = 0.0f;
+    r.run (3000);                                // seam fade-in of both loops is over
+    r.eng.getTrackState (0).muted.store (true);
+
+    const int64_t p1 = r.playPos (1), p0 = r.playPos (0);
+    BigBlock b (big, false);
+    b.run (r.eng);
+    for (int i = 0; i < big; ++i)
+    {
+        assert (near (b.l[(size_t) i], 0.05f));  // every sample processed (not left at the 9.0 canary), muted track absent
+        assert (near (b.r[(size_t) i], 0.05f));
+    }
+    assert (r.playPos (1) == (p1 + big) % r.le (1).getLoopLengthSamples());          // both tracks advanced by the full block
+    assert (r.playPos (0) == (p0 + big) % r.le (0).getLoopLengthSamples());
+
+    // Recording through an oversize block keeps the input aligned across chunk boundaries.
+    r.eng.getTrackState (0).muted.store (false);
+    r.le (2).startRecording();
+    BigBlock rb (big, true);
+    rb.run (r.eng);
+    assert (r.eng.getTrackState (2).recordPos.load() == big);
+    const float g = r.eng.getAudioState().inputGain.load();
+    for (int i : { 0, 63, 64, 65, 127, 128, 200, big - 1 })
+        assert (near (r.le (2).getLoopBuffer().getSample (0, i), 0.001f * (float) (i + 1) * g, 1e-5f));
+}
+
+// AUD-M6: muting the last audible track must not change the monitored guitar level (the fallback used to apply the
+// input trim on top of the monitor gain).
+void monitorLevelScenario()
+{
+    Rig r (128);
+    r.eng.getAudioState().monitorGain.store (0.5f);
+    r.eng.getAudioState().inputGain.store (0.5f);
+    r.inputValue = 0.4f;
+    r.run (256);
+    const float before = r.outL[0];
+    assert (near (before, 0.2f));                // input * monitorGain, no trim
+    for (int t = 0; t < AudioEngine::NUM_TRACKS; ++t)
+        r.eng.getTrackState (t).muted.store (true);
+    r.run (256);
+    assert (near (r.outL[0], before));           // all muted: same level (was 0.1: trim applied twice)
+    r.eng.getAudioState().inputGain.store (1.0f);
+}
+
+/** Stand-in for a misbehaving hosted plugin: writes NaN / Inf into its output. */
+class NaNProcessor : public juce::AudioProcessor
+{
+public:
+    NaNProcessor() : AudioProcessor (BusesProperties()
+                                         .withInput  ("in",  juce::AudioChannelSet::stereo(), true)
+                                         .withOutput ("out", juce::AudioChannelSet::stereo(), true)) {}
+    const juce::String getName() const override { return "TestNaN"; }
+    void prepareToPlay (double, int) override {}
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+    {
+        for (int ch = 0; ch < b.getNumChannels(); ++ch)
+            for (int i = 0; i < b.getNumSamples(); ++i)
+                b.setSample (ch, i, (i & 1) ? std::numeric_limits<float>::quiet_NaN() : std::numeric_limits<float>::infinity());
+    }
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+};
+
+// AUD-L7: NaN/Inf coming out of the tone chain never reaches the loop buffer.
+void nanFromPluginScenario()
+{
+    Rig r (128);
+    r.eng.getInputPluginChain().addProcessorForTesting (std::make_unique<NaNProcessor>());
+    r.eng.getInputPluginChain().setTargetGainForTesting (1.0f);
+    r.eng.setToneChainEnabled (true);
+    r.inputValue = 0.1f;
+    r.le (0).startRecording();
+    r.run (128 * 40);
+    r.le (0).stopRecordingAndPlay();
+    r.eng.setToneChainEnabled (false);
+    const auto len = r.le (0).getLoopLengthSamples();
+    assert (len > 0);
+    const float* d = r.le (0).getLoopBuffer().getReadPointer (0);
+    for (int64_t i = 0; i < len; ++i)
+        assert (std::isfinite (d[i]));
+    assert (r.state (0) == LoopState::Playing);
+}
+
+// AUD-L5: a changed master length must not take the clock from a Stopped master track's stale playhead while
+// another track keeps the timeline running (the boundary countdown would jump away from that track's phase).
+void clockResyncStoppedMasterScenario()
+{
+    const int bs = 256;
+    Rig r (bs);
+    r.recordMaster (0, masterBlocks (bs), 0.01f);
+    r.recordSynced (1, 1, 0.02f);
+    r.run (r.M / 3 + 77);
+    r.le (0).stop();                                          // master stopped: its published playhead goes stale
+    r.run (3 * bs);
+    r.eng.setMasterLength (2 * r.M, 0);                       // length changes while master 0 is Stopped, track 1 runs
+    r.run (bs);
+    const int64_t toBoundary = r.eng.getMasterSamplesToBoundary();
+    assert (toBoundary > 0);
+    // Track 1 is on the master timeline (its phase origin is a multiple of M): clock % M == its playhead.
+    assert (((2 * r.M - toBoundary) % r.M) == r.playPos (1) % r.M);
+    r.eng.setMasterLength (r.M, 0);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -330,6 +478,14 @@ int main()
     }
     overdubWhileQueuedScenario (480);
     std::fprintf (stderr, "overdub ok\n");
+    oversizeBlockScenario();
+    std::fprintf (stderr, "oversize block ok\n");
+    monitorLevelScenario();
+    std::fprintf (stderr, "monitor level ok\n");
+    nanFromPluginScenario();
+    std::fprintf (stderr, "nan from plugin ok\n");
+    clockResyncStoppedMasterScenario();
+    std::fprintf (stderr, "clock resync ok\n");
     enginePtr().reset();   // before the JUCE initialiser goes away
     std::puts ("GroupsEngineTests passed");
     return 0;
