@@ -27,7 +27,7 @@ struct LaneSample
 /**
     TrackLane -- one 64 px track lane of the Play screen (design A).
 
-    [number circle] [name / state label] [waveform with played portion + playhead] [multiplier] [M] [S]
+    [number circle] [name / state label] [waveform with played portion + playhead] [length multiple] [M] [S]
 
     Everything is hand painted. Motion is driven ONLY by frame(): the owner (PlayView) calls it once per
     display refresh from a juce::VBlankAttachment. frame() reads the track's atomics, advances the
@@ -54,7 +54,6 @@ public:
     void setMuted (bool muted);
     void setSoloed (bool soloed);
     void setVolume (float vol);
-    void setMultiplierVisible (bool editable);     ///< empty track + master loop exists: the multiplier is clickable
     void setMultiplier (int m);
     void setName (const juce::String& n);
     const juce::String& getName() const noexcept { return name; }
@@ -79,7 +78,7 @@ public:
     // ---- callbacks (set by MainComponent / GroupsView)
     std::function<void()> onPress;                       ///< number circle pressed (record / play / overdub cycle)
     std::function<void()> onSelect;                      ///< lane clicked anywhere: make it the active track
-    std::function<void()> onMuteToggled, onSoloToggled, onMultiplierClicked, onRename;
+    std::function<void()> onMuteToggled, onSoloToggled, onRename;
     std::function<void (juce::Point<int> screenPos)> onContextMenu;
     std::function<void (TrackLane&, const juce::MouseEvent&)> onDragBegin, onDragMove, onDragEnd;
 
@@ -98,7 +97,7 @@ public:
     LoopState getState() const noexcept { return state; }
 
 private:
-    enum class Hot { None, Circle, Name, Mute, Solo, Mult, Body };
+    enum class Hot { None, Circle, Name, Mute, Solo, Body };
     Hot hitTest (juce::Point<int> p) const;
     LaneSample readSample() const;
     void applyState (LoopState s, double nowSec);
@@ -121,7 +120,7 @@ private:
     // model
     LoopState state = LoopState::Empty;
     juce::String name, stateLabel;
-    bool active = false, muted = false, soloed = false, multEditable = false, groupIdle = false;
+    bool active = false, muted = false, soloed = false, groupIdle = false;
     int multiplier = 1;
     float volume = 1.0f;
     float contentAlpha = 1.0f, placeholderAlpha = 1.0f;

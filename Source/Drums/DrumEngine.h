@@ -201,7 +201,6 @@ public:
             return INT64_MIN;
         return startOffset > 0 ? -(int64_t) startOffset : mainPos();
     }
-    int64_t grooveBarSamples() const noexcept { return grooveBar; }
 
 private:
     /** The drum SOURCE switch: hits go to the hosted instrument or to the built-in sampler (both feed the same bus). */
@@ -217,7 +216,6 @@ private:
             else sampler->noteOn (note, velocity, offset, humanise);
         }
     };
-    /** Collapses every hit onto one sample (the first `latency` samples of a start, which can't be sent early). */
     /** Drops the hits of the first `cutoff` samples of a block (a latency decrease replays a window already sent). */
     struct MuteSink final : TriggerSink
     {
@@ -229,6 +227,7 @@ private:
                 inner->trigger (offset, note, velocity);
         }
     };
+    /** Collapses every hit onto one sample (the first `latency` samples of a start, which can't be sent early). */
     struct ClampSink final : TriggerSink
     {
         TriggerSink* inner = nullptr;

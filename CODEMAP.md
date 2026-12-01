@@ -296,8 +296,10 @@ keep it that way.
    live waveform.
 3. **`SpinLock bufferSwapLock`**: the *message thread* holds it during buffer copies
    (`startRecording`, `startOverdub`, `cancelOverdub`, `undo`, `redo`, `clear`). The *audio thread* only ever
-   `tryLock`s — if it can't get the lock it plays the current buffer and skips the swap. Never
-   make the audio thread block on this lock. `cancelOverdub` (pedal double-tap revert) stores Playing, then sets `TrackState.discardOverdubRamp` (as does `undoOverdub` out of an overdub; `processBlock` reads the flag and `loopState` *after* its try-lock and zeroes the punch-out envelope), then restores `undoBuf` → `loopBuf` under the lock; `undoOverdub`/`redoOverdub` are no-ops unless `undoAvailable`/`redoAvailable` is set and the state is Playing/Overdubbing/Stopped (redo: Playing/Stopped) and they never change Playing/Stopped (undo never starts playback); the audio thread holds the lock for a whole block, so no block is mid-write when the copy runs.
+   `tryLock`s — if it can't get the lock it still plays whatever is in `loopBuf` (and keeps recording /
+   overdubbing: those paths are ordered by the state/flag stores instead), but it does not write the loop
+   (Playing's `canWriteLoop` is false) and defers the post-record seam fades and `lastProcessedState` update to
+   the next block that gets the lock. Never make the audio thread block on this lock. `cancelOverdub` (pedal double-tap revert) stores Playing, then sets `TrackState.discardOverdubRamp` (as does `undoOverdub` out of an overdub; `processBlock` reads the flag and `loopState` *after* its try-lock and zeroes the punch-out envelope), then restores `undoBuf` → `loopBuf` under the lock; `undoOverdub`/`redoOverdub` are no-ops unless `undoAvailable`/`redoAvailable` is set and the state is Playing/Overdubbing/Stopped (redo: Playing/Stopped) and they never change Playing/Stopped (undo never starts playback); the audio thread holds the lock for a whole block, so no block is mid-write when the copy runs.
    Seam fades: `stopRecording*` sets `seamFadesPending` before the Playing store; whoever runs first applies the fades exactly once under `bufferSwapLock` — the audio thread's first post-record block, or `startOverdub()` (so `undoBuf` always snapshots the FADED loop; otherwise an overdub started before that block made undo restore an unfaded, clicking seam).
 4. **`layerSnapshots` (LoopEngine) is message-thread-only.** Never touch it from `processBlock`.
 5. **`currentPlayPos` is owned by the audio thread** (plain int64). Message→audio position

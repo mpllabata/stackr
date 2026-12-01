@@ -59,7 +59,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> input = { 0.1f, 0.2f, 0.3f, 0.4f };
@@ -90,7 +90,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> input = { 1.0f, 2.0f, 3.0f, 4.0f };
@@ -111,7 +111,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> base = { 1.0f, 1.0f, 1.0f, 1.0f };
@@ -141,7 +141,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> base = { 10.0f, 20.0f, 30.0f, 40.0f };
@@ -183,7 +183,7 @@ int main()
         {
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             arrange (engine);
 
             StereoOutput out (2);
@@ -228,7 +228,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> base = { 5.0f, 6.0f, 7.0f, 8.0f };
@@ -264,7 +264,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> base = { 5.0f, 6.0f, 7.0f, 8.0f };
@@ -302,7 +302,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
         std::vector<float> base = { 5.0f, 6.0f, 7.0f, 8.0f };
         StereoOutput recOut (4);
@@ -330,7 +330,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         const int N = 1000;
@@ -377,7 +377,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         const int N = 2000;
@@ -417,7 +417,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         const int N = 2000;
@@ -450,7 +450,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (1000.0, 512);   // tiny rate => tiny max length
+        engine.prepare (1000.0);   // tiny rate => tiny max length
         engine.startRecording();
 
         std::vector<float> ones (1000, 1.0f);
@@ -471,7 +471,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         const int N = 1000;
@@ -525,7 +525,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
 
         std::vector<float> input (210, 0.5f);   // 2.1x a 100-sample master
@@ -549,7 +549,7 @@ int main()
         }
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         for (int n : { 17, 64 })
         {
             engine.startRecording();
@@ -575,7 +575,7 @@ int main()
         const int64_t m = 5000000;                       // 14.4M-sample buffer holds 2 of these
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
         std::vector<float> in (512, 0.25f);
         StereoOutput out (512);
@@ -615,7 +615,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 5050, 100, M);
             engine.armRecordingAtBoundary();
             assert (engine.getState() == LoopState::Armed);
@@ -669,7 +669,7 @@ int main()
             const int64_t M = 1000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 500, 100, M);                     // history so grace could apply
             engine.armRecordingAtBoundary();
             for (int64_t clock = 600; clock < 1000; clock += 100)
@@ -693,7 +693,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 5000, 100, M);
             engine.armRecordingAtBoundary();
             runBlock (engine, 5100, 100, M);
@@ -710,7 +710,7 @@ int main()
         {
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             engine.armRecordingAtBoundary();
             engine.stop();
             assert (engine.getState() == LoopState::Empty);
@@ -721,7 +721,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 5000, 100, M);
             engine.armRecordingAtBoundary();
             int64_t clock = 5100;
@@ -742,7 +742,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             for (int64_t clock = 19800; clock < 20020; clock += 20)
                 runBlock (engine, clock, 20, M);           // history through clock 20019 (boundary at 20000)
             engine.armRecordingAtBoundary();
@@ -758,7 +758,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 20000 + 5000, 100, M);
             engine.armRecordingAtBoundary();
             runBlock (engine, 25100, 100, M);              // 5100 samples late > 80 ms grace
@@ -770,7 +770,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             engine.armRecordingAtBoundary();               // no history at all
             runBlock (engine, 20100, 100, M);              // 100 samples after the boundary
             assert (engine.getState() == LoopState::Armed);
@@ -781,7 +781,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 18950, 100, M, 30);
             engine.armRecordingAtBoundary();
             for (int64_t clock = 19050; clock < 19950; clock += 100)
@@ -796,7 +796,7 @@ int main()
         {
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             engine.armRecordingAtBoundary();
             MasterTimeline tl; tl.masterLength = 20000; tl.clock = 0; tl.running = false;
             auto in = makeBlock (0, 64);
@@ -811,7 +811,7 @@ int main()
             const int64_t M = 20000;
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             runBlock (engine, 5000, 100, M);
             engine.armRecordingAtBoundary();
             assert (engine.cancelArm());
@@ -832,7 +832,7 @@ int main()
         {
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             engine.startRecording();
             assert (engine.getState() == LoopState::Recording);
             auto in = makeBlock (0, 4);   // 4 samples: too short for seam fades, values round-trip exactly
@@ -849,7 +849,7 @@ int main()
         {
             TrackState state;
             LoopEngine engine (state);
-            engine.prepare (48000.0, 512);
+            engine.prepare (48000.0);
             engine.startRecording();
             auto in = makeBlock (0, 200);
             StereoOutput out (200);
@@ -874,7 +874,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
 
         engine.undoOverdub();                       // Empty
         engine.redoOverdub();
@@ -915,7 +915,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         state.alignOnResume.store (true);
         engine.clear();
         assert (! state.alignOnResume.load());
@@ -926,7 +926,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.stop();                              // Empty: no-op (used to become a zero-length Stopped track)
         assert (engine.getState() == LoopState::Empty);
         engine.resume();                            // Empty: no-op (used to become a Playing track of length 0)
@@ -978,7 +978,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();                    // closed before a single sample was recorded
         engine.stopRecordingAndPlay();
         assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
@@ -1009,7 +1009,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (1000.0, 512);                // capacity 300000 samples
+        engine.prepare (1000.0);                // capacity 300000 samples
         const int64_t cap = engine.getBufferCapacity();
         engine.startRecordingWithLength (cap * 4);
         std::vector<float> in (static_cast<size_t> (cap + 5000), 0.5f);
@@ -1051,7 +1051,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
         std::vector<float> input (2000);
         for (size_t i = 0; i < input.size(); ++i) input[i] = 0.3f * (float) std::sin (0.07 * (double) i);
@@ -1064,7 +1064,7 @@ int main()
                                          engine.getLoopBuffer().getReadPointer (0) + 2000);
 
         // buffer-size change (same rate): content kept, track parked Stopped at 0, ready to resume
-        assert (engine.prepare (48000.0, 64, true));
+        assert (engine.prepare (48000.0,  true));
         assert (engine.getState() == LoopState::Stopped && engine.getLoopLengthSamples() == 2000);
         assert (std::memcmp (before.data(), engine.getLoopBuffer().getReadPointer (0), 2000 * sizeof (float)) == 0);
         engine.resume();
@@ -1075,14 +1075,14 @@ int main()
         // old behaviour / non-keep path: full reset
         {
             TrackState s2; LoopEngine e2 (s2);
-            e2.prepare (48000.0, 512);
+            e2.prepare (48000.0);
             e2.startRecording(); e2.processBlock (input.data(), out.ptrs, 2, 2000, 1.0f, 1.0f, 0.0f); e2.stopRecordingAndPlay();
-            assert (! e2.prepare (48000.0, 64, false));
+            assert (! e2.prepare (48000.0,  false));
             assert (e2.getState() == LoopState::Empty && e2.getLoopLengthSamples() == 0);
         }
 
         // sample-rate change: cleared (capacity differs), even when keep was requested
-        assert (! engine.prepare (44100.0, 64, true));
+        assert (! engine.prepare (44100.0,  true));
         assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
         assert (engine.getLoopBuffer().getSample (0, 8) == 0.0f);
     }
@@ -1091,7 +1091,7 @@ int main()
     {
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
         std::vector<float> input (1000);
         for (size_t i = 0; i < input.size(); ++i) input[i] = 0.4f * (float) std::sin (0.05 * (double) i);
@@ -1125,7 +1125,7 @@ int main()
         // ... after 30 s (injected clock): the Undo pedal must not resurrect an old clear
         assert (engine.getState() == LoopState::Empty);
         {
-            TrackState s3; LoopEngine e3 (s3); e3.prepare (48000.0, 512);
+            TrackState s3; LoopEngine e3 (s3); e3.prepare (48000.0);
             e3.startRecording(); e3.processBlock (input.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f); e3.stopRecordingAndPlay();
             assert (undo.clearAndKeep (e3, 0, 1000, 0, t0, 7));
             assert (! undo.restore (e3, t0 + ClearUndo::EXPIRY_MS + 1.0, 7, false) && e3.getState() == LoopState::Empty);
@@ -1148,7 +1148,7 @@ int main()
         StereoOutput out (1000);
         TrackState state;
         LoopEngine engine (state);
-        engine.prepare (48000.0, 512);
+        engine.prepare (48000.0);
         engine.startRecording();
         engine.processBlock (input.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f);
         engine.stopRecordingAndPlay();
@@ -1162,7 +1162,7 @@ int main()
         StereoOutput o2 (500);
         engine.processBlock (loud.data(), o2.ptrs, 2, 500, 1.0f, 1.0f, 0.0f);     // half a layer written
         assert (engine.getState() == LoopState::Overdubbing);
-        assert (engine.prepare (48000.0, 64, true));
+        assert (engine.prepare (48000.0,  true));
         assert (engine.getState() == LoopState::Stopped);
         LoopEngine::SaveSnapshot post;
         assert (engine.captureForSave (post));
@@ -1171,16 +1171,16 @@ int main()
 
         // Recording / Armed at restart: nothing finished to keep -> Empty
         TrackState s2; LoopEngine e2 (s2);
-        e2.prepare (48000.0, 512);
+        e2.prepare (48000.0);
         e2.startRecording();
         e2.processBlock (input.data(), out.ptrs, 2, 400, 1.0f, 1.0f, 0.0f);
-        assert (! e2.prepare (48000.0, 64, true));
+        assert (! e2.prepare (48000.0,  true));
         assert (e2.getState() == LoopState::Empty && e2.getLoopLengthSamples() == 0);
         TrackState s3; LoopEngine e3 (s3);
-        e3.prepare (48000.0, 512);
+        e3.prepare (48000.0);
         e3.armRecordingAtBoundary (1000);
         assert (e3.getState() == LoopState::Armed);
-        assert (! e3.prepare (48000.0, 64, true));
+        assert (! e3.prepare (48000.0,  true));
         assert (e3.getState() == LoopState::Empty);
     }
 

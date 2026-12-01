@@ -73,11 +73,6 @@ struct PedalActionRef
     bool takesIndex() const noexcept { return takesTrack() || takesGroup(); }
 };
 
-inline bool pedalActionIsPlaceholder (PedalActionId) noexcept
-{
-    return false;   // every action has a module now
-}
-
 const char* actionIdToString (PedalActionId id);
 /** Unknown names (e.g. from a newer version) map to None. */
 PedalActionId actionIdFromString (const std::string& name);

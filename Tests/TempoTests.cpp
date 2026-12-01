@@ -296,7 +296,7 @@ int main()
     {
         TrackState ts;
         LoopEngine e (ts);
-        e.prepare (48000.0, 512);
+        e.prepare (48000.0);
         std::vector<float> in (512), out0 (512), out1 (512);
         for (size_t i = 0; i < in.size(); ++i) in[i] = 0.5f;
         float* outs[2] = { out0.data(), out1.data() };

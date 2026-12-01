@@ -141,7 +141,7 @@ MainComponent::MainComponent()
     addAndMakeVisible (exclusiveHintButton);
 
     // ------------------------------------------------------------------
-    // Phase 3 Plan 02: 4-track row components
+    // Track lanes
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
         trackRows[t] = std::make_unique<miggy::deck::TrackLane> (t);
@@ -176,43 +176,9 @@ MainComponent::MainComponent()
     noDeviceLabel.toFront (false);
     sampleRateNoticeLabel.toFront (false);
 
-    // ------------------------------------------------------------------
-    // Main control button -- R key events routed via addKeyListener
-    mainButton = std::make_unique<MainButton>();
-
-    mainButton->onSingleTap  = [this]() { handleMainButtonTap(); };
-
-    // The MainButton is no longer shown (lanes are pressed directly); it stays as the R-key gesture detector.
-
-    // Required for keyStateChanged to reach MainButton via addKeyListener
+    // Keyboard focus is needed for keyPressed (R, 1-4, space, ...) to reach this component.
     setWantsKeyboardFocus (true);
-    // Route key events to MainButton (gesture detection) and this component (number keys, Cmd+Z, etc.)
-    addKeyListener (mainButton.get());
     addKeyListener (this);
-
-    // ------------------------------------------------------------------
-    // Control buttons: wire callbacks (styling comes from MiggyLookAndFeel)
-    // (clear / undo / redo / stop are reachable from the lane context menu and keyboard; these buttons are not shown)
-
-    clearButton.onClick = [this]() { clearActiveTrack(); };
-
-    undoButton.onClick = [this]()
-    {
-        undoActiveTrack();
-    };
-
-    redoButton.onClick = [this]()
-    {
-        redoActiveTrack();
-    };
-
-    stopButton.onClick = [this]()
-    {
-        auto& le = audioEngine.getLoopEngine (activeTrack);
-        const auto st = le.getState();     // APP-L3: re-checked now (LoopEngine::stop also only acts on these states)
-        if (st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Armed)
-            le.stop();
-    };
 
     measureLatencyButton.onClick = [this]()
     {
@@ -222,12 +188,6 @@ MainComponent::MainComponent()
             static_cast<int> (LatencyMeasureStatus::Measuring), std::memory_order_relaxed);
         audioState.latencyMeasureRequested.store (true, std::memory_order_relaxed);
     };
-
-    // Initial button states
-    undoButton.setEnabled (false);
-    redoButton.setEnabled (false);
-    clearButton.setEnabled (false);
-    stopButton.setEnabled (false);
 
     // ------------------------------------------------------------------
     // MIDI pedal control (4-button footswitch -> per-track actions; see
@@ -305,7 +265,6 @@ MainComponent::~MainComponent()
     sessionController.reset();   // waits for any in-flight save/load worker
     songController.reset();
     pedalSetupPage.reset();     // also ends any learn session
-    removeKeyListener (mainButton.get());
     removeKeyListener (this);
     setLookAndFeel (nullptr);
     toneStrip->shutdown(); // closes plugin editor + saves chain before the engine goes away
@@ -533,8 +492,21 @@ bool MainComponent::keyPressed (const juce::KeyPress& key, juce::Component* /*or
     if (currentPage != Page::Play)
         return false;
 
-    // Number keys 1-4: select active track (MUST consume before other handlers)
     const int kc = key.getKeyCode();
+
+    // R: record / play / overdub the active track. keyPressed repeats while held (and macOS bonks on
+    // unhandled keys), so fire on the first press only and swallow the repeats until the key is released.
+    if (kc == 'r' || kc == 'R')
+    {
+        if (! rKeyHeld)
+        {
+            rKeyHeld = true;
+            handleMainButtonTap();
+        }
+        return true;
+    }
+
+    // Number keys 1-4: select active track (MUST consume before other handlers)
     if (kc >= '1' && kc <= '4')
     {
         setActiveTrack (kc - '1');
@@ -659,11 +631,6 @@ void MainComponent::setActiveTrack (int index)
 
     for (int t = 0; t < NUM_TRACKS; ++t)
         trackRows[t]->setActive (t == activeTrack);
-
-    // Update multiplier button visibility: show only on empty tracks when masterLoopLength > 0
-    for (int t = 0; t < NUM_TRACKS; ++t)
-        trackRows[t]->setMultiplierVisible (
-            masterLoopLength > 0 && audioEngine.getLoopEngine (t).getState() == LoopState::Empty);
 }
 
 //==============================================================================
@@ -1468,6 +1435,9 @@ void MainComponent::rebuildLayerThumbnails (int trackIndex)
 //==============================================================================
 void MainComponent::timerCallback()
 {
+    if (rKeyHeld && ! juce::KeyPress::isKeyCurrentlyDown ('r') && ! juce::KeyPress::isKeyCurrentlyDown ('R'))
+        rKeyHeld = false;
+
     const double nowMs = juce::Time::getMillisecondCounterHiRes();
     auto& audioState = audioEngine.getAudioState();
 
@@ -1627,20 +1597,6 @@ void MainComponent::timerCallback()
     }
     publishTempoShape();     // follows sample-rate changes; no-op when unchanged
     updateTempoStrip();
-
-    // Update MainButton display state from active track
-    auto activeState = audioEngine.getLoopEngine (activeTrack).getState();
-    mainButton->setLoopState (activeState);
-
-    // Update control button enabled states based on active track
-    auto& activeTs = audioEngine.getTrackState (activeTrack);
-    undoButton .setEnabled (activeTs.undoAvailable.load (std::memory_order_relaxed));
-    redoButton .setEnabled (activeTs.redoAvailable.load (std::memory_order_relaxed));
-    clearButton.setEnabled (activeState != LoopState::Empty);
-    stopButton .setEnabled (activeState == LoopState::Playing
-                            || activeState == LoopState::Armed
-                            || activeState == LoopState::Overdubbing
-                            || activeState == LoopState::Stopped);
 
     updateStatusLine();
     updateDeckChrome();
@@ -2022,15 +1978,9 @@ void MainComponent::showPage (Page page)
     toneGuidesPage->setVisible (page == Page::ToneGuides);
     sidebar.setCurrentPage (page);
 
-    // The R-key record gesture must not fire while typing/browsing on another page.
-    if (page == Page::Play)
-    {
-        addKeyListener (mainButton.get());
-        if (isShowing())
-            grabKeyboardFocus();
-    }
-    else
-        removeKeyListener (mainButton.get());
+    // The R-key record gesture only acts on the Play page (keyPressed checks currentPage).
+    if (page == Page::Play && isShowing())
+        grabKeyboardFocus();
 
     resized();
 }

@@ -15,7 +15,6 @@
 #include "UI/GlitchIndicator.h"
 #include "UI/deck/PlayView.h"
 #include "UI/deck/TrackLane.h"
-#include "UI/MainButton.h"
 #include "UI/ToneStrip.h"
 #include "UI/GroupsPage.h"
 #include "UI/TempoStrip.h"
@@ -46,10 +45,9 @@
 /*
     Top-level component for Miggy Loops.
 
-    Phase 3 Plan 02: Multi-track UI -- 4 TrackRowComponents (LoopTrackComponent +
-    per-track controls), active track selection via number keys 1-4, MainButton
-    positioned inline with active track row, master transport (spacebar), per-track
-    clear, clear-all (Cmd+Shift+Backspace), and 4-track timerCallback polling.
+    Hosts the engine, the pages (Play deck, Groups, Songs, Tones, Drums, Audio, Pedal) and the keyboard
+    shortcuts: R records/plays the active track, 1-4 select a track, space is the master transport,
+    Delete clears, Cmd+Z undoes, Cmd+Shift+Backspace clears all.
 
     Inherits juce::Timer to poll audio state at 60 fps for UI updates.
 */
@@ -96,7 +94,7 @@ private:
     static constexpr int NUM_TRACKS = AudioEngine::NUM_TRACKS;
 
     //==========================================================================
-    // Loop control helpers (called from MainButton callbacks)
+    // Loop control helpers (R key, lane press, pedal)
     void handleMainButtonTap();
     void handleMainButtonTap (int trackIndex);
     void closeRecording (int trackIndex, bool nearest);          ///< Recording -> Playing (first loop defines the master)
@@ -139,7 +137,6 @@ private:
     void changeMode();
     void changeBars (int factorUp, int factorDown);
     void updateTempoStrip();
-    int  defaultCurrentSection() const;
 
     //==========================================================================
     // Drums (M14; docs/superpowers/specs/2026-10-24-drums-design.md)
@@ -277,10 +274,9 @@ private:
     juce::Label titleLabel;
 
     //==========================================================================
-    // Phase 3 Plan 02: Multi-track UI
+    // Track lanes
 
-    /** Four track rows (one per track). Heap-allocated because TrackRowComponent
-        constructor takes trackIndex. */
+    /** One lane per track (heap-allocated: TrackLane's constructor takes the track index). */
     std::unique_ptr<miggy::deck::TrackLane> trackRows[NUM_TRACKS];
 
     /** Group config (message-thread copy; the audio thread gets it via AudioEngine::getGroups()). */
@@ -297,15 +293,8 @@ private:
     int masterBars = 0;                 ///< bars the master loop is taken to hold (0 = no master)
     tempo::GridShape publishedShape;    ///< last shape given to the audio thread
 
-    /** Main control button (R key / click). Heap-allocated so it can be
-        dynamically repositioned inline with the active track row. */
-    std::unique_ptr<MainButton> mainButton;
-
-    /** Control buttons -- act on the currently active track. */
-    juce::TextButton clearButton { "CLEAR" };
-    juce::TextButton undoButton  { "UNDO" };
-    juce::TextButton redoButton  { "REDO" };
-    juce::TextButton stopButton  { "STOP" };
+    /** True from the first R key-down until the key is released (swallows macOS key-repeat). */
+    bool rKeyHeld = false;
 
     /** Currently active track index (0-3, message-thread-only). */
     int activeTrack = 0;

@@ -19,8 +19,9 @@ enum class LatencyMeasureStatus : int
     Written by the audio callback on the real-time thread (single producer).
     Read by the UI/message thread (single consumer).
 
-    All atomics use memory_order_relaxed: single-producer-single-consumer with
-    no ordering dependencies between fields.
+    Independent value fields use memory_order_relaxed (single-producer-single-consumer, no ordering
+    dependencies between them). The one exception is prepareEpoch, bumped with release after
+    loopsKeptOnPrepare is written.
 
     Per-track loop state (loopState, playbackPos, loopLength, etc.) has moved
     to TrackState. AudioState retains only device and monitoring-level fields.
@@ -53,9 +54,6 @@ struct AudioState
     // Set (before prepareEpoch is bumped) when that restart KEPT the finished loops (same sample rate: they are parked
     // Stopped at 0 and the master length survives); false = everything was cleared.
     std::atomic<bool> loopsKeptOnPrepare { false };
-
-    // Updated in audioDeviceAboutToStart
-    std::atomic<int> currentBufferSize { 128 };
 
     // Computed from device properties: (inLatency + bufferSize + outLatency) / sampleRate * 1000
     std::atomic<double> roundTripLatencyMs { 0.0 };

@@ -46,7 +46,6 @@ public:
 
     int64_t position() const noexcept { return pos; }
     void setPosition (int64_t p) noexcept { pos = p; }
-    int64_t barIndex (int64_t barSamples) const noexcept { return barSamples > 0 ? pos / barSamples : 0; }
     bool fillPlayingNow() const noexcept { return curIsFill; }
 
     void setFillEvery (int bars) noexcept { fillEvery = bars < 0 ? 0 : bars; }

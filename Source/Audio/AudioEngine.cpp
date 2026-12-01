@@ -209,6 +209,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
     }
 
     constexpr int kMaxChunkCh = 32;
+    float blockPeak = 0.0f;                                  // input peak over ALL chunks (the meter must not show only the last)
     for (int ch = 0; ch < numOutputChannels; ++ch)           // not prepared at all (maxChunk == 0), or channels we can't chunk
         if (outputChannelData[ch] != nullptr && (maxChunk <= 0 || ch >= kMaxChunkCh))
             juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
@@ -222,12 +223,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (
         const int n = std::min (maxChunk, numSamples - done);
         for (int ch = 0; ch < chunkCh; ++ch)
             chunkOut[ch] = outputChannelData[ch] != nullptr ? outputChannelData[ch] + done : nullptr;
-        processChunk (input != nullptr ? input + done : nullptr, chunkOut, chunkCh, n);
+        processChunk (input != nullptr ? input + done : nullptr, chunkOut, chunkCh, n, &blockPeak);
     }
+    audioState.inputPeakLevel.store (blockPeak, std::memory_order_relaxed);
 }
 
 //==============================================================================
-void AudioEngine::processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples)
+void AudioEngine::processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples,
+                                float* peakAccum)
 {
     // Read gain values (written by UI thread) -- relaxed: no ordering needed
     const float inputGainValue   = audioState.inputGain.load   (std::memory_order_relaxed);
@@ -572,9 +575,12 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
         for (int i = 0; i < numSamples; ++i)
             peak = std::max (peak, std::abs (input[i]));
 
-        audioState.inputPeakLevel.store (peak, std::memory_order_relaxed);
+        if (peakAccum != nullptr)
+            *peakAccum = std::max (*peakAccum, peak);
+        else
+            audioState.inputPeakLevel.store (peak, std::memory_order_relaxed);
     }
-    else
+    else if (peakAccum == nullptr)
     {
         audioState.inputPeakLevel.store (0.0f, std::memory_order_relaxed);
     }
@@ -786,7 +792,6 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     groupControl.requestRuntimeReset();   // the audio thread forgets any "let it finish" marks
 
     audioState.currentSampleRate.store  (sampleRate,  std::memory_order_relaxed);
-    audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
 
     // Round-trip latency: input latency + one buffer + output latency, in ms
     audioState.roundTripLatencyMs.store (
@@ -802,15 +807,6 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Idle);
     latencyMeasureActive = false;
 
-    // 96 kHz warning: LoopEngine buffers handle this via maxLoopSamples math,
-    // but log a note for developer awareness.
-    if (sampleRate > 50000.0)
-    {
-        juce::Logger::writeToLog ("AudioEngine: sample rate " +
-                                  juce::String (sampleRate) +
-                                  " Hz -- buffers will be larger than at 44.1/48 kHz");
-    }
-
     // Allocate scratch buffer (2 channels, current buffer size)
     scratchOutput.setSize (2, bufferSize);
     scratchPtrs[0] = scratchOutput.getWritePointer (0);
@@ -821,7 +817,7 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     // Prepare all 4 LoopEngine instances
     bool anyKept = false;
     for (int t = 0; t < NUM_TRACKS; ++t)
-        anyKept = loopEngines[t]->prepare (sampleRate, bufferSize, sameRate) || anyKept;
+        anyKept = loopEngines[t]->prepare (sampleRate, sameRate) || anyKept;
 
     // Tone Chain buffers (allocated regardless of toneChainEnabled -- cheap, and
     // avoids ever allocating on the audio thread if it's switched on at runtime).
@@ -875,9 +871,6 @@ void AudioEngine::refreshToneChainLatency()
 //==============================================================================
 void AudioEngine::audioDeviceStopped()
 {
-    for (int t = 0; t < NUM_TRACKS; ++t)
-        loopEngines[t]->releaseResources();
-
     if (latencyMeasureActive
         || audioState.latencyMeasureStatus.load (std::memory_order_relaxed)
               == static_cast<int> (LatencyMeasureStatus::Measuring))
@@ -919,7 +912,6 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
         flagSampleRateChangeIfNeeded (sampleRate);
 
         audioState.currentSampleRate.store  (sampleRate, std::memory_order_relaxed);
-        audioState.currentBufferSize.store  (bufferSize, std::memory_order_relaxed);
 
         audioState.roundTripLatencyMs.store (
             computeRoundTripLatencyMs (inLatency, bufferSize, outLatency, sampleRate),

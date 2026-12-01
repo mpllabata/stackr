@@ -6,7 +6,7 @@
     MiggyLookAndFeel - "Tape Deck" custom styling for JUCE's built-in widgets.
 
     Set once on MainComponent via setLookAndFeel(); no per-component setColour()
-    for anything this class owns (rotary/linear slider fill, combo/popup chrome,
+    for anything this class owns (rotary slider fill, combo/popup chrome,
     flat outlined text buttons). All colours come from miggy::theme -- see
     Theme.h for the single source of truth.
 */
@@ -18,10 +18,6 @@ public:
     void drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
                            float sliderPosProportional, float rotaryStartAngle,
                            float rotaryEndAngle, juce::Slider& slider) override;
-
-    void drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
-                           float sliderPos, float minSliderPos, float maxSliderPos,
-                           const juce::Slider::SliderStyle style, juce::Slider& slider) override;
 
     void drawButtonBackground (juce::Graphics& g, juce::Button& button,
                                const juce::Colour& backgroundColour,

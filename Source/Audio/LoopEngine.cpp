@@ -26,7 +26,7 @@ LoopEngine::LoopEngine (TrackState& state)
 }
 
 //==============================================================================
-bool LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/, bool keepLoopContent)
+bool LoopEngine::prepare (double sampleRate, bool keepLoopContent)
 {
     // AUD-M5 / APP-H1: a restart at the SAME sample rate (buffer-size change, hot-plug, another app) does not touch the
     // loop content: same capacity, same rate -> the buffers stay valid. Only history/ghost/declick are re-prepared and a
@@ -120,14 +120,7 @@ bool LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/, bool keepLoo
 }
 
 //==============================================================================
-void LoopEngine::releaseResources()
-{
-    // Nothing to release -- buffers remain allocated for fast re-prepare.
-    // The audio callback will not be called after this.
-}
-
-//==============================================================================
-// REAL-TIME SAFE: zero alloc, zero locks (except SpinLock ScopedTryLockType)
+// REAL-TIME SAFE: zero alloc, never blocks (SpinLock ScopedTryLockType only)
 void LoopEngine::processBlock (const float* input,
                                float* const* outputChannelData,
                                int           numOutputChannels,
@@ -158,9 +151,8 @@ void LoopEngine::processBlock (const float* input,
         trackState.hasPendingPlayPos.store (false, std::memory_order_release);
     }
 
-    // Try to acquire the buffer swap lock.
-    // If message thread holds it (undo/redo in progress), we gracefully skip
-    // the lock-protected section and play whatever is in loopBuf currently.
+    // Try to acquire the buffer swap lock. If the message thread holds it (undo/redo/clear in progress) we still
+    // play whatever is in loopBuf, but write nothing into it and defer the seam fades to the next block.
     juce::SpinLock::ScopedTryLockType tryLock (bufferSwapLock);
 
     // State and the cancel flag are read AFTER the try-lock on purpose. The
@@ -888,7 +880,7 @@ void LoopEngine::stopRecordingAndPlay (bool captureSnapshot)
     loopLengthSamples = static_cast<int64_t> (recordedSamples);
     if (abortZeroLengthTake())
         return;
-    usedSamples = std::max<int64_t> (loopLengthSamples, recordedSamples);
+    usedSamples = loopLengthSamples;   // loopLengthSamples == recordedSamples here
 
     // Store loopLength BEFORE loopState (correct ordering: audio thread reads loopLength
     // after seeing loopState == Playing)
@@ -943,8 +935,8 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     if (syncedRecording)
     {
         // Queued-start recording: it began on a master boundary, so playback must continue
-        // on the master timeline (pos = recordedSamples % length, computed by the audio
-        // thread from its own sample count), not restart from 0 at the press.
+        // on the master timeline (the audio thread derives the position with rcsync::phasedPlayPos from the
+        // timeline clock and the phase origin), not restart from 0 at the press.
         trackState.alignAfterRecord.store (true, std::memory_order_release);
     }
     else

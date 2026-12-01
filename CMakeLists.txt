@@ -100,11 +100,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
     Source/UI/InputMeterComponent.cpp
-    Source/UI/LoopTrackComponent.cpp
-    Source/UI/MainButton.cpp
     Source/UI/MiggyLookAndFeel.cpp
-    Source/UI/ReelPlayhead.cpp
-    Source/UI/TrackRowComponent.cpp
     Source/UI/ToneStrip.cpp
     Source/UI/PedalSetupPanel.cpp
     Source/UI/Sidebar.cpp
