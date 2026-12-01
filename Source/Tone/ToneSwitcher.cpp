@@ -8,10 +8,23 @@ void ToneSwitcher::tick()
         ++epoch;
         busy = false;
         appliedId = {};     // we no longer know what the chain is playing
-        pending = true;     // re-apply the requested tone
-        if (onApplied)
-            if (const Tone* t = findTone (list.getCurrentId()))
-                onApplied (*t, false, 0.0);
+
+        if (++watchdogRetries > maxWatchdogRetries)
+        {
+            // APP-L5: give up after a bounded number of retries, with ONE message, instead of re-applying forever.
+            pending = false;
+            gaveUp = true;
+            if (onGaveUp)
+                if (const Tone* t = findTone (list.getCurrentId()))
+                    onGaveUp (*t);
+        }
+        else
+        {
+            pending = true;     // re-apply the requested tone
+            if (onApplied)
+                if (const Tone* t = findTone (list.getCurrentId()))
+                    onApplied (*t, false, 0.0);
+        }
     }
 
     if (busy || ! pending)
@@ -64,7 +77,11 @@ void ToneSwitcher::tick()
         busy = false;
         lastSilentMs = ok ? silentMs : lastSilentMs;
         if (ok)
+        {
             appliedId = applying;
+            watchdogRetries = 0;
+            gaveUp = false;
+        }
         if (onApplied)
             onApplied (copy, ok, silentMs);
 

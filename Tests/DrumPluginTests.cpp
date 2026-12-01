@@ -6,6 +6,7 @@
 //  - position reporting is unaffected by the look-ahead; source switching; test hits; silent mode
 #include "FakeDrumInstrument.h"
 
+#include "../Source/Audio/PluginIdentity.h"
 #include "../Source/Drums/DrumEngine.h"
 #include "../Source/Drums/DrumInstrument.h"
 #include "../Source/Drums/DrumNoteMap.h"
@@ -539,6 +540,33 @@ void realPluginSmoke (const juce::String& path)
 }
 } // namespace
 
+// APP-L15: the drums page finds the selected plug-in by identifier; an AU and a VST3 with the SAME name must not be confused.
+void pluginSelectionByIdTests()
+{
+    const auto make = [] (const char* format, const char* file)
+    {
+        juce::PluginDescription d;
+        d.name = "Sitala"; d.pluginFormatName = format; d.fileOrIdentifier = file; d.uniqueId = 5; d.isInstrument = true;
+        d.manufacturerName = "Decomposer";
+        return d;
+    };
+    std::vector<juce::PluginDescription> list { make ("AudioUnit", "AudioUnit:Instruments/aumu,Sit_,Deco"),
+                                                make ("VST3", "/Library/Audio/Plug-Ins/VST3/Sitala.vst3") };
+    const auto vst3Id = plugin_identity::pluginId (list[1]);
+    const auto auId   = plugin_identity::pluginId (list[0]);
+    CHECK (vst3Id != auId);
+    CHECK (plugin_identity::indexOfId (list, vst3Id) == 1);   // matching on name would have picked index 0
+    CHECK (plugin_identity::indexOfId (list, auId) == 0);
+    CHECK (plugin_identity::indexOfId (list, {}) == -1);
+    CHECK (plugin_identity::indexOfId (list, "VST3-Other-0-0") == -1);
+
+    // The id survives the XML round trip the drum settings use.
+    juce::PluginDescription back;
+    auto xml = list[1].createXml();
+    CHECK (back.loadFromXml (*xml));
+    CHECK (plugin_identity::pluginId (back) == vst3Id);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -554,6 +582,7 @@ int main()
     engineSourceSwitchAndTestHit();
     enginePreviewAndStop();
     tailAndIdleTests();
+    pluginSelectionByIdTests();
     latencyChangeTests (true);
     latencyChangeTests (false);
     fillNearBarLineTests();

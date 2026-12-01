@@ -183,6 +183,12 @@ public:
         plugin editors that would otherwise outlive their processor. */
     std::function<void()> onBeforeTeardown;
 
+    /** Crash-guard hooks (message thread): begin(name) before a plugin is created / has its state restored, end()
+        once that is done (success, failure or abandoned). Lets the owner arm a "was loading" marker around every
+        load path, including tone switches. */
+    std::function<void (const juce::String& pluginName)> onPluginLoadBegin;
+    std::function<void()> onPluginLoadEnd;
+
     /** Silent time of the most recent switchToPreset(), ms (0 before any). */
     double getLastSwitchSilentMs() const noexcept { return lastSwitchSilentMs.load (std::memory_order_relaxed); }
 
@@ -202,6 +208,14 @@ public:
     void restoreState (const void* data, size_t size);
     void restoreStateAsync (const void* data, size_t size,
                             std::function<void (int loaded, int skipped)> done = {});
+
+    /** Main buses only (PLG-M2: sidechain/aux buses are never fed, so they are disabled) and a layout negotiated for
+        the plugin (PLG-H3): stereo/stereo, then mono/mono, mono/stereo, stereo/mono; else the plugin's own default.
+        Message thread, before the plugin is prepared. Public so tests can check what a plugin ends up with. */
+    static void configureBuses (juce::AudioProcessor& processor);
+
+    /** Name of the first plugin in `preset` that cannot be loaded now (blacklisted or no longer installed); "" if all can. */
+    juce::String firstUnavailablePlugin (const Preset& preset) const;
 
     //==========================================================================
     // Test hooks (message thread). Insert an in-process processor at the end of the chain.

@@ -238,7 +238,11 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
     const float* loopInput = input;
 
     // numSamples > prepared size (device misbehaving) falls back to the raw input.
-    if (toneChainEnabled.load (std::memory_order_relaxed)
+    // PLG-M1: bypass is a short crossfade raw <-> chain (the chain keeps running while the fade is audible), so
+    // toggling it mid-play neither clicks nor chops a tail; fully bypassed = the raw input untouched.
+    const bool wantChain = toneChainEnabled.load (std::memory_order_relaxed);
+
+    if (toneChainFade.needsChain (wantChain)
         && numSamples <= toneChainMono.getNumSamples()
         && numSamples <= toneChainOutput.getNumSamples())
     {
@@ -249,6 +253,7 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
         juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
         juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
         flushNonFinite (mono, numSamples);   // AUD-L7: a misbehaving hosted plugin must not write NaN/Inf into a loop
+        toneChainFade.apply (input, mono, numSamples, wantChain);
 
         loopInput = mono;
     }
@@ -798,6 +803,7 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     toneChainOutputPtrs[1] = toneChainOutput.getWritePointer (1);
     toneChainMono.setSize (1, bufferSize);
     inputPluginChain->prepare (sampleRate, bufferSize);
+    toneChainFade.prepare (sampleRate, toneChainEnabled.load (std::memory_order_relaxed));
 
     // Metronome click voices + reset of the count-in / free-running click state.
     metronome.prepare (sampleRate);

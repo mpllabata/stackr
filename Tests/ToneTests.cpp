@@ -647,6 +647,56 @@ void testSwitcherWatchdogUnblocks()
     assert (! f.sw.isBusy() && f.sw.getAppliedId() == "Two");
 }
 
+// APP-L5: a switch that never completes is retried a bounded number of times, then given up on with ONE message.
+void testSwitcherWatchdogGivesUpAfterBoundedRetries()
+{
+    SwitcherFixture f;
+    f.backend.manual = true;
+    double now = 0.0;
+    f.sw.clockMs = [&] { return now; };
+    f.sw.watchdogMs = 1000.0;
+    f.sw.maxWatchdogRetries = 2;
+    int failures = 0, gaveUp = 0;
+    f.sw.onApplied = [&] (const Tone&, bool ok, double) { if (! ok) ++failures; };
+    f.sw.onGaveUp = [&] (const Tone& t) { ++gaveUp; assert (t.id == "Two"); };
+
+    f.sw.next();                                   // never completes
+    for (int round = 0; round < 10; ++round)
+    {
+        now += 1500.0;
+        f.sw.tick();                               // watchdog fires each time the retry also hangs
+    }
+
+    assert (gaveUp == 1);                          // exactly one clear message...
+    assert (failures == 2);                        // ...after the bounded retries, not a toast per timeout
+    assert (! f.sw.isBusy() && ! f.sw.hasPending() && f.sw.hasGivenUp());
+    assert (f.backend.applied.size() == 3);        // original + 2 retries, then it stopped
+
+    // The next pedal press is a fresh request: it tries again (and success clears the state).
+    f.backend.pendingDone = nullptr;
+    f.sw.next();
+    assert (f.sw.isBusy() && ! f.sw.hasGivenUp());
+    auto fresh = std::move (f.backend.pendingDone);
+    fresh (true, 5.0);
+    assert (! f.sw.isBusy() && f.sw.getAppliedId() == "Three");
+}
+
+// B4: a tone made with a different plug-in that is not installed is reported by name (never "could not be applied").
+void testToneForMissingPluginIsNamed()
+{
+    InputPluginChain chain;
+    chain.prepare (48000.0, 128);
+    const auto tone = makeTone ("Other amp");
+    assert (chain.firstUnavailablePlugin (tone.preset) == "Plug0");
+    assert (chain.firstUnavailablePlugin ({}) .isEmpty());
+
+    bool done = false;
+    InputPluginChain::SwitchResult res;
+    chain.switchToPreset (tone.preset, [&] (const InputPluginChain::SwitchResult& r) { done = true; res = r; });
+    assert (done && ! res.ok && res.error.contains ("Plug0"));
+    assert (chain.getChainOrder().empty());
+}
+
 void testSwitcherQuantizeMissedBoundaryFiresAfterWrap()
 {
     SwitcherFixture f;
@@ -711,6 +761,8 @@ int main()
     testLibraryDuplicateIdsGetFreshIds();
     testSwitcherSupersededFailureNeverStaysBusy();
     testSwitcherWatchdogUnblocks();
+    testSwitcherWatchdogGivesUpAfterBoundedRetries();
+    testToneForMissingPluginIsNamed();
     testSwitcherQuantizeMissedBoundaryFiresAfterWrap();
     testToneDeletionFollowsWithSwitch();
     testSwitcherDefersWhileRecording();

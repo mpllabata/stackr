@@ -206,9 +206,83 @@ juce::StringArray ChildScanner::defaultCommand (const ScanArgs& args)
     return cmd;
 }
 
-ScanOutcome ChildScanner::scan (const ScanArgs& argsIn, int timeoutMs, const std::atomic<bool>* cancel) const
+int machOArchitectures (const juce::File& binary)
+{
+    juce::FileInputStream in (binary);
+    if (! in.openedOk())
+        return archUnknown;
+
+    unsigned char head[8] = {};
+    if (in.read (head, 8) != 8)
+        return archUnknown;
+
+    const auto be32 = [] (const unsigned char* p) { return ((unsigned) p[0] << 24) | ((unsigned) p[1] << 16) | ((unsigned) p[2] << 8) | (unsigned) p[3]; };
+    const auto le32 = [] (const unsigned char* p) { return ((unsigned) p[3] << 24) | ((unsigned) p[2] << 16) | ((unsigned) p[1] << 8) | (unsigned) p[0]; };
+    const auto flag = [] (unsigned cpuType) { return cpuType == 0x0100000Cu ? archArm64 : cpuType == 0x01000007u ? archX86_64 : 0; };
+
+    const auto magic = be32 (head);
+
+    if (magic == 0xCAFEBABEu || magic == 0xCAFEBABFu)           // universal ("fat") header, big-endian
+    {
+        const auto count = juce::jmin (be32 (head + 4), 16u);
+        const int entrySize = magic == 0xCAFEBABEu ? 20 : 32;
+        int archs = 0;
+        for (unsigned i = 0; i < count; ++i)
+        {
+            unsigned char e[4];
+            in.setPosition (8 + (juce::int64) i * entrySize);
+            if (in.read (e, 4) != 4)
+                break;
+            archs |= flag (be32 (e));
+        }
+        return archs;
+    }
+
+    if (le32 (head) == 0xFEEDFACFu)                              // thin 64-bit, little-endian
+        return flag (le32 (head + 4));
+
+    return archUnknown;
+}
+
+int bundleArchitectures (const juce::File& bundle)
+{
+    const auto dir = bundle.getChildFile ("Contents").getChildFile ("MacOS");
+    if (! dir.isDirectory())
+        return archUnknown;
+
+    // The executable is named by CFBundleExecutable; plugin bundles virtually always use the bundle's own name,
+    // otherwise take the first regular file.
+    auto exe = dir.getChildFile (bundle.getFileNameWithoutExtension());
+    if (! exe.existsAsFile())
+    {
+        const auto files = dir.findChildFiles (juce::File::findFiles, false);
+        if (files.isEmpty())
+            return archUnknown;
+        exe = files.getFirst();
+    }
+    return machOArchitectures (exe);
+}
+
+bool isIntelOnlyForHost (const juce::File& bundle, bool hostIsArm64)
+{
+    if (! hostIsArm64)
+        return false;
+    const int a = bundleArchitectures (bundle);
+    return a != archUnknown && (a & archArm64) == 0;
+}
+
+ScanOutcome ChildScanner::scan (const ScanArgs& argsIn, int timeoutMs, const std::atomic<bool>* cancel,
+                                bool hostIsArm64) const
 {
     ScanOutcome outcome;
+
+    // Rosetta-only plugins cannot load into an arm64 host: say so instead of spawning a child that "crashes".
+    if (juce::File (argsIn.path).isDirectory() && isIntelOnlyForHost (juce::File (argsIn.path), hostIsArm64))
+    {
+        outcome.intelOnly = true;
+        outcome.error = "Intel-only plugin (no Apple Silicon version installed)";
+        return outcome;
+    }
 
     auto tmp = juce::File::getSpecialLocation (juce::File::tempDirectory)
                    .getNonexistentChildFile ("stackr-scan", ".xml", false);
@@ -243,8 +317,7 @@ ScanOutcome ChildScanner::scan (const ScanArgs& argsIn, int timeoutMs, const std
     {
         child.kill();
         tmp.deleteFile();
-        outcome.error = outcome.timedOut ? "timed out" : "cancelled";
-        outcome.crashed = outcome.timedOut;
+        outcome.error = outcome.timedOut ? "timed out waiting for the plugin (a licence/login dialog?)" : "cancelled";
         return outcome;
     }
 
@@ -365,6 +438,7 @@ void Scanner::run()
     int added = 0, blacklisted = 0;
     auto fileTypes = std::make_shared<juce::OwnedArray<juce::PluginDescription>>();
     juce::String fileError;
+    juce::StringArray skippedNames;
 
     for (auto& item : j->items)
     {
@@ -389,7 +463,16 @@ void Scanner::run()
             if (cancelFlag.load())
                 break;
             fileError = outcome.error;
-            if (outcome.crashed || outcome.timedOut)
+            if (outcome.intelOnly || outcome.timedOut)
+            {
+                // Counted as skipped but never persisted: installing the ARM build / authorising the licence fixes it,
+                // and the next scan simply tries again.
+                ++blacklisted;
+                skippedNames.add (juce::File (item.second).getFileNameWithoutExtension()
+                                  + (outcome.timedOut ? " (timed out: licence dialog?)" : " (Intel-only)"));
+                continue;
+            }
+            if (outcome.crashed)
             {
                 // Aliases: identifiers of known plugins whose name matches this bundle's name
                 // (an AU's fileOrIdentifier is "AudioUnit:..." not the .component path).
@@ -418,12 +501,13 @@ void Scanner::run()
         });
     }
 
-    juce::MessageManager::callAsync ([weak, j = std::shared_ptr<Job> (std::move (j)), added, blacklisted, fileTypes, fileError]
+    juce::MessageManager::callAsync ([weak, j = std::shared_ptr<Job> (std::move (j)), added, blacklisted, fileTypes, fileError, skippedNames]
     {
         auto* self = weak.get();
         if (self == nullptr)
             return;
         self->busy = false;
+        self->lastSkipped = skippedNames;
         if (j->done)     j->done (added, blacklisted);
         if (j->fileDone) j->fileDone (fileTypes, fileTypes->isEmpty() ? fileError : juce::String());
     });
