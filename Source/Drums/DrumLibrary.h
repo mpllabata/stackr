@@ -36,8 +36,13 @@ class DrumLibrary
 public:
     explicit DrumLibrary (juce::File assetsRoot);
 
-    /** Bundle Resources/Drums when running as an app, else the source-tree Assets/Drums (STACKR_DRUMS_DIR). */
+    /** Bundle Resources/Drums when running as an app, else (Debug/dev builds only) the source-tree Assets/Drums
+        (STACKR_DRUMS_DIR). Release builds never carry a source path (APP-L13): no bundle = a non-existent root. */
     static juce::File findAssetsRoot();
+
+    /** Pure resolution behind findAssetsRoot(): the bundled Resources/Drums of `appFile` when it holds the pattern index,
+        else `devFallbackDir` (empty = none, returns an empty File). */
+    static juce::File resolveAssetsRoot (const juce::File& appFile, const juce::String& devFallbackDir);
 
     /** Reads Patterns/index.json and the kit folders. false if the pattern index is unusable (the library is then empty). */
     bool reload (juce::String* error = nullptr);
