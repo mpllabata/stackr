@@ -210,13 +210,12 @@ public:
             if (onGrid)
                 le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
             else
-                le.stopRecordingAndPlay();
+                le.stopRecordingAndPlay (false);   // AUD-L6: master length is published BEFORE the (allocating) snapshot
             masterLoopLength = le.getLoopLengthSamples();
             masterTrackIndex = trackIndex;
             eng.setMasterLength (masterLoopLength, trackIndex);
             onMasterChanged();
-            if (onGrid)
-                le.captureSnapshotAfterGridStop();
+            le.captureSnapshotAfterGridStop();
         }
         else
         {

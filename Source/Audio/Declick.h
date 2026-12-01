@@ -38,8 +38,11 @@ public:
     {
         // A ghost that is published but not yet picked up (or still fading) already describes the outgoing audio
         // (e.g. cancel-overdub immediately followed by stop): keep it, the fade then continues into the new state.
-        if (loop == nullptr || loopLen <= 0 || buf.empty() || busy.load (std::memory_order_acquire)
-            || serial.load (std::memory_order_acquire) != activated.load (std::memory_order_acquire))
+        // Order matters (AUD-L4): read serial/activated FIRST, busy second. activate() stores busy before activated,
+        // so seeing activated == serial guarantees the matching busy store is visible too.
+        if (loop == nullptr || loopLen <= 0 || buf.empty()
+            || serial.load (std::memory_order_acquire) != activated.load (std::memory_order_acquire)
+            || busy.load (std::memory_order_acquire))
             return false;
         int64_t p = playPos % loopLen;
         for (auto& s : buf)
@@ -62,18 +65,18 @@ public:
         if (s == seen)
             return;
         seen = s;
-        activated.store (s, std::memory_order_release);
         const int64_t L = length.load (std::memory_order_relaxed);
-        if (L <= 0)
-            return;
-        const int64_t off = (((curPos - start.load (std::memory_order_relaxed)) % L) + L) % L;
-        if (off + fade <= (int64_t) buf.size())
+        const int64_t off = L > 0 ? (((curPos - start.load (std::memory_order_relaxed)) % L) + L) % L : 0;
+        if (L > 0 && off + fade <= (int64_t) buf.size())
         {
             idx = (size_t) off;
             left = fade;
             live = withLive.load (std::memory_order_relaxed);
+            // busy BEFORE activated: capture() reads busy first, then compares serial with activated; the other
+            // order left a window where it saw "serial == activated && !busy" and rewrote buf under our feet (AUD-L4).
             busy.store (true, std::memory_order_release);
         }
+        activated.store (s, std::memory_order_release);
     }
     bool active() const noexcept { return left > 0; }
     int remaining() const noexcept { return left; }

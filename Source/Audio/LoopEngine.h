@@ -22,6 +22,19 @@ enum class LoopState : int
 };
 
 //==============================================================================
+/** int64 shared between the message and audio threads with relaxed ordering (AUD-M4). Drop-in for a plain int64_t;
+    publication of the values is ordered by the acquire/release `loopState` store/load, as for the TrackState fields.
+    Not a read-modify-write atomic: each field still has one writer at a time (the state machine guarantees it). */
+struct RelaxedInt64
+{
+    std::atomic<int64_t> v { 0 };
+    operator int64_t() const noexcept { return v.load (std::memory_order_relaxed); }
+    RelaxedInt64& operator= (const RelaxedInt64& o) noexcept { return *this = static_cast<int64_t> (o); }
+    RelaxedInt64& operator= (int64_t x) noexcept { v.store (x, std::memory_order_relaxed); return *this; }
+    RelaxedInt64& operator+= (int64_t x) noexcept { v.store (v.load (std::memory_order_relaxed) + x, std::memory_order_relaxed); return *this; }
+};
+
+//==============================================================================
 /**
     LoopEngine - Core real-time loop engine for Miggy Loops.
 
@@ -87,7 +100,9 @@ public:
     void captureSnapshotAfterGridStop();
     /** ARMED -> EMPTY. Returns false if the audio thread already started recording. */
     bool cancelArm();
-    void stopRecordingAndPlay();    // RECORDING -> PLAYING (sets loop length)
+    /** RECORDING -> PLAYING (sets loop length). A take with nothing recorded returns to EMPTY (never a Playing length-0 track).
+        captureSnapshot=false: the caller publishes the master length first and then calls captureSnapshotAfterGridStop() (AUD-L6). */
+    void stopRecordingAndPlay (bool captureSnapshot = true);
     /** RECORDING -> PLAYING, snap to a multiple of masterLength. nearest: round to the NEAREST multiple (record handoff,
         where the press is the end of the take) instead of the usual "round up unless just past a multiple". */
     void stopRecordingQuantized (int64_t masterLength, int maxMultiplier = std::numeric_limits<int>::max(), bool nearest = false);
@@ -98,11 +113,13 @@ public:
         [1, maxMultiplier]. Pure; exposed for tests. */
     static int64_t quantizedMultiplier (int64_t recordedSamples, int64_t masterLength, int maxMultiplier) noexcept;
     static constexpr double SNAP_DOWN_FRACTION = 0.25;
+    // The four transitions below move ONLY from their documented source state (compare-exchange), so a stale click or
+    // a race with the audio thread (Armed -> Recording) can never push a track into a state it was not in (AUD-M1).
     void startOverdub();            // PLAYING -> OVERDUBBING (snapshots undo buffer + layer)
     void stopOverdub();             // OVERDUBBING -> PLAYING
     void cancelOverdub();           // OVERDUBBING -> PLAYING, discarding the in-progress layer (restores pre-overdub loop, no redo)
-    void stop();                    // PLAYING/OVERDUBBING -> STOPPED
-    void resume();                  // STOPPED -> PLAYING (from current pos or start, based on setting)
+    void stop();                    // ARMED -> EMPTY (cancel); PLAYING/OVERDUBBING -> STOPPED; any other state: no-op
+    void resume();                  // STOPPED -> PLAYING (from current pos or start, based on setting); other states: no-op
     void clear();                   // any -> EMPTY (resets everything including layer snapshots)
 
     void undoOverdub();             // swap loopBuf with undoBuf, pop last layer snapshot, go to PLAYING
@@ -175,6 +192,7 @@ public:
     const std::vector<juce::AudioBuffer<float>>& getLayerSnapshots() const { return layerSnapshots; }
 
 private:
+    bool abortZeroLengthTake();   ///< loopLengthSamples == 0 at close: back to Empty, returns true (AUD-L3)
     void armRecordingWithMode (int64_t masterLength, int mode);   ///< TrackState::armMode
     //==========================================================================
     // RT-safe: mixes one playback pass over the current block, handling loop
@@ -226,12 +244,12 @@ private:
     // audio thread uses ScopedTryLockType -- never blocks)
     juce::SpinLock bufferSwapLock;
 
-    int64_t loopLengthSamples = 0;
-    int64_t recordedSamples = 0;
-    int64_t usedSamples = 0;
-    int64_t maxLoopSamples = 0;
+    RelaxedInt64 loopLengthSamples;   // AUD-M4: written by either thread (audio auto-close / message close), read by both
+    RelaxedInt64 recordedSamples;
+    int64_t usedSamples = 0;          // message thread only
+    RelaxedInt64 maxLoopSamples;
 
-    // Audio thread owns currentPlayPos (plain int64_t, not atomic).
+    // Audio thread owns currentPlayPos (plain int64_t, not atomic; the message thread never writes it - AUD-M4).
     // Message thread communicates position changes via pendingPlayPos/hasPendingPlayPos in TrackState.
     int64_t currentPlayPos = 0;
 

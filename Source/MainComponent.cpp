@@ -197,7 +197,10 @@ MainComponent::MainComponent()
 
     stopButton.onClick = [this]()
     {
-        audioEngine.getLoopEngine (activeTrack).stop();
+        auto& le = audioEngine.getLoopEngine (activeTrack);
+        const auto st = le.getState();     // APP-L3: re-checked now (LoopEngine::stop also only acts on these states)
+        if (st == LoopState::Playing || st == LoopState::Overdubbing || st == LoopState::Armed)
+            le.stop();
     };
 
     measureLatencyButton.onClick = [this]()
@@ -468,13 +471,12 @@ void MainComponent::closeRecording (int trackIndex, bool nearest)
         if (onGrid)
             le.stopRecordingToGrid (publishedShape.barSamples(), tempo::MAX_BARS);
         else
-            le.stopRecordingAndPlay();
+            le.stopRecordingAndPlay (false);   // AUD-L6: master length is published BEFORE the (allocating) snapshot
         masterLoopLength = le.getLoopLengthSamples();
         masterTrackIndex = trackIndex;
         audioEngine.setMasterLength (masterLoopLength, trackIndex);   // before the (allocating) snapshot
         onMasterChanged();
-        if (onGrid)
-            le.captureSnapshotAfterGridStop();
+        le.captureSnapshotAfterGridStop();
     }
     else
     {

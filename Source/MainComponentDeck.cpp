@@ -388,7 +388,16 @@ void MainComponent::showTrackMenu (int t, juce::Point<int> screenPos)
                          switch (r)
                          {
                              case 1:  self.setActiveTrack (t); self.handleMainButtonTap (t); break;
-                             case 2:  self.audioEngine.getLoopEngine (t).stop(); break;
+                             case 2:
+                             {
+                                 // APP-L3: the menu was built from the state at OPEN time; act on the state NOW
+                                 // (an Armed track may have started recording meanwhile: Stop must not touch it).
+                                 auto& le2 = self.audioEngine.getLoopEngine (t);
+                                 const auto now = le2.getState();
+                                 if (now == LoopState::Playing || now == LoopState::Overdubbing || now == LoopState::Armed)
+                                     le2.stop();
+                                 break;
+                             }
                              case 3:  self.setActiveTrack (t); self.undoActiveTrack(); break;
                              case 4:  self.setActiveTrack (t); self.redoActiveTrack(); break;
                              case 5:  self.clearTrack (t); break;
