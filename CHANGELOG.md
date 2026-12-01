@@ -50,7 +50,7 @@ development history, condensed.
   controller mirror was resynchronised with the app.
 
 ### Known limitations
-- macOS only (arm64 tested); the app is ad-hoc signed and not notarized, see the README for first launch.
+- macOS only (developed and tested on Apple Silicon); the app is ad-hoc signed and not notarized, see the README for first launch.
 - Only Guitar Rig 7 has been tested as a hosted plug-in; others should work but are untested.
 - Hosted plug-in code runs inside the audio callback and cannot be made real-time safe by Stackr.
 
