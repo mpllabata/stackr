@@ -322,6 +322,9 @@ private:
     int64_t lastThumbnailFeedPos[NUM_TRACKS] = {};
     ClearUndo clearUndo;                         ///< APP-M8: the last cleared loop (one level), dropped on the next record
     bool undoClearTrack();
+    static double nowMsForUndo();
+    int64_t clearUndoContext();
+    bool anyTrackBusy();
     double sampleRateNoticeEndMs = 0.0;
 
     //==========================================================================

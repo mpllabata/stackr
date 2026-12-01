@@ -2,30 +2,52 @@
 
 #include "LoopEngine.h"
 
+#include <functional>
+#include <string>
+
 /** APP-M8: one-level "undo clear". MESSAGE THREAD ONLY.
     Delete/Backspace/pedal-hold/menu clear a track instantly (the right feel live), so instead of a confirmation the cleared
-    loop is kept here and Cmd+Z / the Undo pedal brings it back. It is dropped as soon as anything is recorded, the master
-    is re-established, a session is loaded or the device restarts (MainComponent::dropClearUndo). */
+    loop is kept here and Cmd+Z / the Undo pedal brings it back. The window is short and context-bound so the Undo pedal can
+    never resurrect an old clear: it closes after EXPIRY_MS, when another track is Armed/Recording/Overdubbing, or when the
+    caller's `context` key changes (group switch, song switch, tempo change). Time is injected (ms) for tests. */
 class ClearUndo
 {
 public:
-    /** Copies the track's finished loop (+ undo layer) BEFORE it is cleared. Returns false (nothing kept) when there is no
-        loop to protect (Empty/Armed/Recording or length 0). masterLength/masterTrack are the master BEFORE the clear. */
-    bool capture (LoopEngine& engine, int track, int64_t masterLength, int masterTrack)
+    static constexpr double EXPIRY_MS = 30000.0;
+
+    /** The "context" that must not change while an undo-clear is offered: live group, tempo state, active song. */
+    static int64_t contextKey (int liveGroup, const std::string& tempoJson, const std::string& songId)
+    {
+        const auto h = std::hash<std::string>{} (tempoJson) * 31u + std::hash<std::string>{} (songId);
+        return (int64_t) (h ^ ((size_t) (liveGroup + 2) << 56));
+    }
+
+    /** Clears `track` and keeps a copy of its finished loop (taken after the track is Empty, outside the spinlock).
+        Returns true when something was kept. Always performs the clear. */
+    bool clearAndKeep (LoopEngine& engine, int track, int64_t masterLength, int masterTrack, double nowMs, int64_t context)
     {
         discard();
-        const auto st = engine.getState();
-        if (st != LoopState::Playing && st != LoopState::Overdubbing && st != LoopState::Stopped)
-            return false;
-        if (engine.getLoopLengthSamples() <= 0 || ! engine.captureForSave (snap))
-            return false;
+        engine.clear (&snap);
         if (snap.loop.empty())
+        {
+            snap = {};
             return false;
+        }
         trackIndex = track;
         savedMasterLength = masterLength;
         savedMasterTrack = masterTrack;
+        capturedMs = nowMs;
+        capturedContext = context;
         valid = true;
         return true;
+    }
+
+    /** Drops the kept loop when its window is over. Returns true while it is still usable. */
+    bool refresh (double nowMs, int64_t context, bool otherTrackActive)
+    {
+        if (valid && (otherTrackActive || context != capturedContext || nowMs - capturedMs > EXPIRY_MS || nowMs < capturedMs))
+            discard();
+        return valid;
     }
 
     bool isValid() const noexcept { return valid; }
@@ -33,10 +55,10 @@ public:
     int64_t masterLength() const noexcept { return savedMasterLength; }
     int masterTrack() const noexcept { return savedMasterTrack; }
 
-    /** Puts the loop back into the (Empty) track, Stopped at 0. Always discards. */
-    bool restore (LoopEngine& engine)
+    /** Puts the loop back into the (Empty) track, Stopped at 0, if the window is still open. Always discards. */
+    bool restore (LoopEngine& engine, double nowMs, int64_t context, bool otherTrackActive)
     {
-        if (! valid)
+        if (! refresh (nowMs, context, otherTrackActive))
             return false;
         const bool ok = engine.getState() == LoopState::Empty
                         && engine.installLoop (snap.loop.data(), (int64_t) snap.loop.size(),
@@ -60,4 +82,6 @@ private:
     int trackIndex = -1;
     int64_t savedMasterLength = 0;
     int savedMasterTrack = 0;
+    double capturedMs = 0.0;
+    int64_t capturedContext = 0;
 };

@@ -249,8 +249,8 @@ public:
     {
         log ("clear track " + std::to_string (trackIndex + 1));
         touch (trackIndex);
-        clearUndo.capture (eng.getLoopEngine (trackIndex), trackIndex, masterLoopLength, masterTrackIndex);   // APP-M8
-        eng.getLoopEngine (trackIndex).clear();
+        clearUndo.clearAndKeep (eng.getLoopEngine (trackIndex), trackIndex, masterLoopLength, masterTrackIndex,
+                                nowMs(), clearUndoContext());   // APP-M8
         eng.getDrums().control().requestCancelArm();
         bool anyTrackHasContent = false;
         for (int t = 0; t < N; ++t)
@@ -268,15 +268,27 @@ public:
 
     ClearUndo clearUndo;   ///< APP-M8: mirror of MainComponent::clearUndo
 
+    int64_t clearUndoContext() { return ClearUndo::contextKey (eng.getGroups().current(), tempoState.toJson(), ""); }
+    bool anyTrackBusy()
+    {
+        for (int t = 0; t < N; ++t)
+        {
+            const auto st = eng.getLoopEngine (t).getState();
+            if (st == LoopState::Armed || st == LoopState::Recording || st == LoopState::Overdubbing)
+                return true;
+        }
+        return false;
+    }
+
     /** mirror of MainComponent::undoClearTrack */
     bool undoClearTrack()
     {
-        if (! clearUndo.isValid())
+        if (! clearUndo.refresh (nowMs(), clearUndoContext(), anyTrackBusy()))
             return false;
         const int t = clearUndo.track();
         const auto savedMaster = clearUndo.masterLength();
         const auto savedMasterTrack = clearUndo.masterTrack();
-        if (! clearUndo.restore (eng.getLoopEngine (t)))
+        if (! clearUndo.restore (eng.getLoopEngine (t), nowMs(), clearUndoContext(), anyTrackBusy()))
             return false;
         touch (t);
         if (masterLoopLength <= 0 && savedMaster > 0)
@@ -808,10 +820,14 @@ public:
         // AUD-M5: a same-rate restart keeps the loops (parked Stopped); only a rate change / first start clears them
         if (restarted && ! rateChanged && audioState.loopsKeptOnPrepare.load (std::memory_order_relaxed))
         {
-            // nothing to clear
+            clearUndo.discard();
+            eng.getDrums().control().requestCancelArm();   // mirror of drumController->cancelArm()
         }
         else if (rateChanged || restarted)
             clearAllTracks();
+
+        if (clearUndo.isValid())
+            clearUndo.refresh (nowMs(), clearUndoContext(), anyTrackBusy());   // mirror of timerCallback
 
         for (int t = 0; t < N; ++t)
         {

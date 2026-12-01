@@ -659,8 +659,7 @@ void MainComponent::clearActiveTrack()
 void MainComponent::clearTrack (int trackIndex)
 {
     auto& le = audioEngine.getLoopEngine (trackIndex);
-    clearUndo.capture (le, trackIndex, masterLoopLength, masterTrackIndex);   // APP-M8: Cmd+Z / Undo brings it back
-    le.clear();
+    clearUndo.clearAndKeep (le, trackIndex, masterLoopLength, masterTrackIndex, nowMsForUndo(), clearUndoContext());   // APP-M8: Cmd+Z / Undo brings it back
     if (drumController != nullptr)
         drumController->cancelArm();   // a drum start waiting for this recording
     trackRows[trackIndex]->flashClear();
@@ -887,14 +886,34 @@ void MainComponent::applyPedalLayout (const PedalLayout& layout)
 //==============================================================================
 // Undo/redo of the active track's last overdub. LoopEngine ignores calls without history or in an
 // unsuitable state (Empty/Armed/Recording); guard here too so we only rebuild thumbnails on a real change.
+double MainComponent::nowMsForUndo() { return juce::Time::getMillisecondCounterHiRes(); }
+
+int64_t MainComponent::clearUndoContext()
+{
+    const auto* song = songController != nullptr ? songController->getActiveSong() : nullptr;
+    return ClearUndo::contextKey (audioEngine.getGroups().current(), tempoState.toJson(),
+                                  song != nullptr ? song->id.toStdString() : std::string());
+}
+
+bool MainComponent::anyTrackBusy()
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const auto st = audioEngine.getLoopEngine (t).getState();
+        if (st == LoopState::Armed || st == LoopState::Recording || st == LoopState::Overdubbing)
+            return true;
+    }
+    return false;
+}
+
 bool MainComponent::undoClearTrack()
 {
-    if (! clearUndo.isValid())
+    if (! clearUndo.refresh (nowMsForUndo(), clearUndoContext(), anyTrackBusy()))
         return false;
     const int t = clearUndo.track();
     const auto savedMaster = clearUndo.masterLength();
     const auto savedMasterTrack = clearUndo.masterTrack();
-    if (! clearUndo.restore (audioEngine.getLoopEngine (t)))
+    if (! clearUndo.restore (audioEngine.getLoopEngine (t), nowMsForUndo(), clearUndoContext(), anyTrackBusy()))
         return false;
 
     if (masterLoopLength <= 0 && savedMaster > 0)   // the clear had also dropped the master: bring it back
@@ -1431,8 +1450,18 @@ void MainComponent::timerCallback()
     // nothing to clear, only per-track thumbnail feed state and the notice.
     if (restarted && ! rateChanged && audioState.loopsKeptOnPrepare.load (std::memory_order_relaxed))
     {
+        clearUndo.discard();
+        if (drumController != nullptr)
+            drumController->cancelArm();   // a drum start that was waiting for a recording that no longer exists
         for (int t = 0; t < NUM_TRACKS; ++t)
+        {
             lastThumbnailFeedPos[t] = 0;
+            if (audioEngine.getLoopEngine (t).getState() == LoopState::Empty)
+                trackRows[t]->flashClear();   // was Recording/Armed: its thumbnail goes
+            else
+                rebuildLayerThumbnails (t);   // an overdub in progress was dropped: show the restored loop
+        }
+        updateTrackVisibility();
         showNotice ("Audio device restarted - loops kept (stopped)");
     }
     else if (rateChanged || restarted)
@@ -1444,6 +1473,9 @@ void MainComponent::timerCallback()
         else if (hadLoops)
             showNotice ("Audio device restarted - loops cleared");
     }
+
+    if (clearUndo.isValid())   // APP-M8: window closes on another record/overdub, group/song/tempo change, or 30 s
+        clearUndo.refresh (nowMs, clearUndoContext(), anyTrackBusy());
 
     sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
     updateExclusiveHint();
@@ -1535,9 +1567,6 @@ void MainComponent::timerCallback()
             le.refreshOverdubSnapshot();
             rebuildLayerThumbnails (t);
         }
-
-        if (state == LoopState::Armed || state == LoopState::Recording)
-            clearUndo.discard();   // APP-M8: the undo-clear window closes with the next record
 
         // Feed waveform thumbnail during recording or overdubbing
         if (state == LoopState::Recording || state == LoopState::Overdubbing)
@@ -2172,6 +2201,7 @@ void MainComponent::onDrumsEdited (const drums::DrumSettings& s)
         if (haveSong)
             saved.grooveId = {};
         settings->setValue ("drumSettings", juce::JSON::toString (saved.toVar(), true));
+        settings->setValue ("drumGrooveRestore", 1);   // APP-M7 marker: this build keeps the groove in the default (old settings never do)
         settings->saveIfNeeded();
     }
 }

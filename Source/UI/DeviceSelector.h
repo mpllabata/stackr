@@ -45,7 +45,7 @@ public:
 
 private:
     //==========================================================================
-    void applyOrConfirm (const juce::AudioDeviceManager::AudioDeviceSetup& setup);
+    void applyOrConfirm (bool isInput, const juce::String& deviceName);
     void applyDarkStyle (juce::ComboBox& box);
 
     //==========================================================================

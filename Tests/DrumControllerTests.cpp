@@ -241,6 +241,30 @@ void backToBuiltIn()
 }
 } // namespace
 
+// APP-M7: the default groove is restored at launch only from settings written by a build that carries the marker key.
+void restoreDefaultGrooveNeedsMarker()
+{
+    juce::String id;
+    {
+        Rig probe;
+        if (probe.ctl->library().grooves().empty()) return;     // assets not found: nothing to test
+        id = probe.ctl->library().grooves().front().id;
+    }
+    DrumSettings s;
+    s.grooveId = id;
+    const auto json = juce::JSON::toString (s.toVar(), true);
+
+    Rig oldSettings (nullptr, json);                            // old file: groove saved, no marker
+    oldSettings.ctl->restoreDefaultGroove();
+    CHECK (! oldSettings.ctl->hasGroove());
+
+    Rig fresh;
+    fresh.props->setValue ("drumSettings", json);
+    fresh.props->setValue ("drumGrooveRestore", 1);
+    fresh.ctl->restoreDefaultGroove();                          // ctl was built before the keys: it starts groove-less
+    CHECK (fresh.ctl->hasGroove() && fresh.ctl->settings().grooveId == id);
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -251,6 +275,7 @@ int main()
     crashMarkerStrikes();
     stateFlush();
     backToBuiltIn();
+    restoreDefaultGrooveNeedsMarker();
     std::puts ("DrumControllerTests passed");
     return 0;
 }

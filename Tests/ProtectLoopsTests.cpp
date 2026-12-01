@@ -54,6 +54,7 @@ void testKeepLoopsAcrossRestart()
     // AUD-M5 / APP-H1: buffer-size change at the same rate (what CoreAudio does on a restart)
     eng.prepareForTesting (SR, 64, true);
     assert (eng.getAudioState().loopsKeptOnPrepare.load());
+    assert (eng.getMasterLengthPublished() == length);                  // the master length survives a keep restart
     assert (le.getState() == LoopState::Stopped && le.getLoopLengthSamples() == length);
     LoopEngine::SaveSnapshot after;
     assert (le.captureForSave (after));
@@ -77,6 +78,7 @@ void testKeepLoopsAcrossRestart()
     for (int i = 0; i < 10; ++i) p.block (0.2f);
     le.stopRecordingAndPlay();
     eng.prepareForTesting (44100.0, 256, true);
+    assert (eng.getMasterLengthPublished() == 0);
     assert (! eng.getAudioState().loopsKeptOnPrepare.load());
     assert (le.getState() == LoopState::Empty && le.getLoopLengthSamples() == 0);
 

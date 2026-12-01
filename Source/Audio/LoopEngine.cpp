@@ -46,7 +46,14 @@ bool LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/, bool keepLoo
     {
         trackState.loopState.store (static_cast<int> (LoopState::Stopped), std::memory_order_release);
         if (previousState == LoopState::Overdubbing)
-            captureOverdubLayerSnapshot();   // the layer written so far is part of the loop: keep its thumbnail
+        {
+            // cancelOverdub semantics: the half-written layer is dropped, the loop returns to its pre-overdub content
+            // (device is stopped, so no audio thread is writing; the lock keeps it consistent anyway).
+            juce::SpinLock::ScopedLockType lock (bufferSwapLock);
+            loopBuf.copyFrom (0, 0, undoBuf, 0, 0, static_cast<int> (loopLengthSamples));
+            trackState.undoAvailable.store (false, std::memory_order_relaxed);
+            trackState.redoAvailable.store (false, std::memory_order_relaxed);
+        }
 
         currentPlayPos = 0;
         trackState.playbackPos.store (0, std::memory_order_relaxed);
@@ -1113,8 +1120,24 @@ void LoopEngine::resume()
         trackState.alignOnResume.store (false, std::memory_order_relaxed);   // lost a race: do not leave the flag armed
 }
 
-void LoopEngine::clear()
+void LoopEngine::clear (SaveSnapshot* keep)
 {
+    // APP-M8: the caller wants the loop back later (ClearUndo). Allocate BEFORE the state change; the copy itself happens
+    // after the track is Empty, outside the spinlock (see below), never under the lock the audio thread tries.
+    const auto keepLen = (keep != nullptr && loopLengthSamples > 0 && getState() != LoopState::Empty
+                          && getState() != LoopState::Armed && getState() != LoopState::Recording)
+                             ? static_cast<int> (loopLengthSamples) : 0;
+    if (keep != nullptr)
+    {
+        *keep = {};
+        if (keepLen > 0)
+        {
+            keep->loop.resize (static_cast<size_t> (keepLen));
+            if (trackState.undoAvailable.load (std::memory_order_relaxed))
+                keep->undo.resize (static_cast<size_t> (keepLen));
+        }
+    }
+
     const bool ghosted = captureGhostIfSounding();   // declick: fade the old loop out instead of cutting it
 
     // The audio thread must stop reading loopBuf BEFORE it is zeroed (however long that takes for a multi-minute
@@ -1126,6 +1149,17 @@ void LoopEngine::clear()
 
     const auto previousUsedSamples = std::max (usedSamples,
                                                std::max<int64_t> (loopLengthSamples, recordedSamples));
+
+    if (keepLen > 0)
+    {
+        { juce::SpinLock::ScopedLockType barrier (bufferSwapLock); }   // waits out a block that started before Empty
+        // Empty now: later blocks never touch loopBuf, so the big copy needs no lock (the audio thread keeps its tryLock).
+        std::copy (loopBuf.getReadPointer (0), loopBuf.getReadPointer (0) + keepLen, keep->loop.begin());
+        if (! keep->undo.empty())
+            std::copy (undoBuf.getReadPointer (0), undoBuf.getReadPointer (0) + keepLen, keep->undo.begin());
+        keep->phaseOrigin = phaseOrigin.load (std::memory_order_relaxed) % keepLen;
+        if (keep->phaseOrigin < 0) keep->phaseOrigin += keepLen;
+    }
 
     {
         juce::SpinLock::ScopedLockType lock (bufferSwapLock);

@@ -92,7 +92,9 @@ void DrumController::applySettings (const DrumSettings& sIn, bool fromUser, bool
 
 void DrumController::restoreDefaultGroove()
 {
-    if (props == nullptr || current.hasGroove())
+    // Only settings written by a build that keeps the groove here (marker key) may restore one: an older file holds
+    // whatever groove was last in use, possibly a song's.
+    if (props == nullptr || current.hasGroove() || ! props->containsKey ("drumGrooveRestore"))
         return;
     DrumSettings saved;
     if (! DrumSettings::fromVar (juce::JSON::parse (props->getValue ("drumSettings")), saved) || ! saved.hasGroove())

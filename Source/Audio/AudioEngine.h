@@ -90,6 +90,8 @@ public:
         masterLength.store (lengthSamples, std::memory_order_release);
     }
 
+    int64_t getMasterLengthPublished() const noexcept { return masterLength.load (std::memory_order_relaxed); }   ///< tests / diagnostics
+
     /** Samples until the next master-loop boundary as of the last audio block; -1 when there is no
         running master timeline. Message thread (relaxed read; stale by up to one block). */
     int64_t getMasterSamplesToBoundary() const noexcept

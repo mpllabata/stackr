@@ -122,7 +122,16 @@ public:
     void cancelOverdub();           // OVERDUBBING -> PLAYING, discarding the in-progress layer (restores pre-overdub loop, no redo)
     void stop();                    // ARMED -> EMPTY (cancel); PLAYING/OVERDUBBING -> STOPPED; any other state: no-op
     void resume();                  // STOPPED -> PLAYING (from current pos or start, based on setting); other states: no-op
-    void clear();                   // any -> EMPTY (resets everything including layer snapshots)
+    struct SaveSnapshot
+    {
+        std::vector<float> loop;      ///< loopBuf[0, length)
+        std::vector<float> undo;      ///< undoBuf[0, length) when undo is available, else empty
+        int64_t phaseOrigin = 0;      ///< RC-sync origin reduced modulo length
+    };
+
+    /** any -> EMPTY (resets everything including layer snapshots). `keep` (message thread): receives a copy of the finished loop
+        (+ undo layer) taken AFTER the track is Empty and outside the spinlock, for ClearUndo. */
+    void clear (SaveSnapshot* keep = nullptr);
 
     void undoOverdub();             // swap loopBuf with undoBuf, pop last layer snapshot, go to PLAYING
     void redoOverdub();             // swap loopBuf with redoBuf, restore layer snapshot, go to PLAYING
@@ -151,12 +160,6 @@ public:
     void sectionArmWrapFade (int fadeSamples) noexcept { wrapFade = fadeSamples > 0 ? fadeSamples : 0; }
     //==========================================================================
     // Session save/load (M6) -- MESSAGE THREAD ONLY. See docs/superpowers/specs/2026-10-24-sessions-design.md.
-    struct SaveSnapshot
-    {
-        std::vector<float> loop;      ///< loopBuf[0, length)
-        std::vector<float> undo;      ///< undoBuf[0, length) when undo is available, else empty
-        int64_t phaseOrigin = 0;      ///< RC-sync origin reduced modulo length
-    };
     /** Copies the loop (and undo layer) for saving. Buffers are copied under bufferSwapLock like
         undo/redo (the audio thread only tryLocks: it keeps playing, never blocks). Returns false if
         the track is Recording (loop not final); an Empty/Armed track yields an empty snapshot. */

@@ -1,6 +1,5 @@
 #include "../Source/Audio/LoopEngine.h"
 #include "../Source/Audio/ClearUndo.h"
-#include "../Source/Audio/DeviceChangePolicy.h"
 #include "../Source/Audio/ThumbnailFeed.h"
 #include "../Source/Audio/SampleSanitize.h"
 
@@ -1077,7 +1076,7 @@ int main()
         assert (engine.getLoopBuffer().getSample (0, 8) == 0.0f);
     }
 
-    // ---- APP-M8: undo-clear brings the track back (audio bit-identical, master restored by the caller) ----
+    // ---- APP-M8: undo-clear brings the track back (audio bit-identical, undo layer included) ----
     {
         TrackState state;
         LoopEngine engine (state);
@@ -1090,37 +1089,88 @@ int main()
         engine.stopRecordingAndPlay();
         StereoOutput play (32);
         engine.processBlock (nullptr, play.ptrs, 2, 32, 1.0f, 1.0f, 0.0f);
+        engine.startOverdub();                                       // gives the track an undo layer
+        std::vector<float> in2 (1000, 0.1f);
+        engine.processBlock (in2.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f);
+        engine.stopOverdub();
         LoopEngine::SaveSnapshot ref;
-        assert (engine.captureForSave (ref));
+        assert (engine.captureForSave (ref) && ! ref.undo.empty());
 
         ClearUndo undo;
-        assert (undo.capture (engine, 2, 1000, 0));
-        engine.clear();
-        assert (engine.getState() == LoopState::Empty);
+        const double t0 = 1000.0;
+        assert (undo.clearAndKeep (engine, 2, 1000, 0, t0, 7));
+        assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
         assert (undo.isValid() && undo.track() == 2 && undo.masterLength() == 1000);
-        assert (undo.restore (engine));
+        assert (undo.restore (engine, t0 + 5000.0, 7, false));
         assert (engine.getState() == LoopState::Stopped && engine.getLoopLengthSamples() == 1000);
         LoopEngine::SaveSnapshot back;
         assert (engine.captureForSave (back));
-        assert (back.loop == ref.loop);
+        assert (back.loop == ref.loop && back.undo == ref.undo);     // loop AND undo layer
         assert (! undo.isValid());                                   // one level only
 
-        // nothing to protect: an Empty / recording track is not captured
-        TrackState s2; LoopEngine e2 (s2);
-        e2.prepare (48000.0, 512);
-        assert (! undo.capture (e2, 0, 0, 0) && ! undo.isValid());
-        // restore refuses a track that is no longer Empty
-        assert (undo.capture (engine, 1, 1000, 0));
-        assert (! undo.restore (engine));                            // engine still holds the loop
+        // the window closes: another track recording / overdubbing / arming
+        assert (undo.clearAndKeep (engine, 1, 1000, 0, t0, 7));
+        assert (! undo.refresh (t0 + 100.0, 7, true));
+        // ... after 30 s (injected clock): the Undo pedal must not resurrect an old clear
+        assert (engine.getState() == LoopState::Empty);
+        {
+            TrackState s3; LoopEngine e3 (s3); e3.prepare (48000.0, 512);
+            e3.startRecording(); e3.processBlock (input.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f); e3.stopRecordingAndPlay();
+            assert (undo.clearAndKeep (e3, 0, 1000, 0, t0, 7));
+            assert (! undo.restore (e3, t0 + ClearUndo::EXPIRY_MS + 1.0, 7, false) && e3.getState() == LoopState::Empty);
+            assert (undo.clearAndKeep (e3, 0, 1000, 0, t0, 7) == false);   // nothing left to keep on an Empty track
+            // context change (group / song / tempo): closed
+            e3.installLoop (back.loop.data(), 1000, nullptr, 0);
+            assert (undo.clearAndKeep (e3, 0, 1000, 0, t0, 7));
+            assert (! undo.restore (e3, t0 + 10.0, 8, false) && e3.getState() == LoopState::Empty);
+            // inside the window, same context: back
+            e3.installLoop (back.loop.data(), 1000, nullptr, 0);
+            assert (undo.clearAndKeep (e3, 0, 1000, 0, t0, 7));
+            assert (undo.restore (e3, t0 + ClearUndo::EXPIRY_MS - 1.0, 7, false) && e3.getState() == LoopState::Stopped);
+        }
     }
 
-    // ---- APP-H1: when a device change needs a confirmation ----
+    // ---- AUD-M5: restart (keep mode) while Overdubbing / Recording / Armed ----
     {
-        using devicechange::Kind;
-        assert (! devicechange::needsConfirmation (false, Kind::Device, 48000.0, 0.0));        // no loops: never ask
-        assert (devicechange::needsConfirmation (true, Kind::Device, 48000.0, 0.0));           // new device: rate unknown
-        assert (! devicechange::needsConfirmation (true, Kind::BufferSize, 48000.0, 48000.0)); // buffer only: loops are kept
-        assert (devicechange::needsConfirmation (true, Kind::BufferSize, 48000.0, 44100.0));   // would change the rate
+        std::vector<float> input (1000);
+        for (size_t i = 0; i < input.size(); ++i) input[i] = 0.4f * (float) std::sin (0.05 * (double) i);
+        StereoOutput out (1000);
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+        engine.processBlock (input.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+        StereoOutput play (32);
+        engine.processBlock (nullptr, play.ptrs, 2, 32, 1.0f, 1.0f, 0.0f);
+        LoopEngine::SaveSnapshot pre;
+        assert (engine.captureForSave (pre));
+
+        engine.startOverdub();
+        std::vector<float> loud (500, 0.5f);
+        StereoOutput o2 (500);
+        engine.processBlock (loud.data(), o2.ptrs, 2, 500, 1.0f, 1.0f, 0.0f);     // half a layer written
+        assert (engine.getState() == LoopState::Overdubbing);
+        assert (engine.prepare (48000.0, 64, true));
+        assert (engine.getState() == LoopState::Stopped);
+        LoopEngine::SaveSnapshot post;
+        assert (engine.captureForSave (post));
+        assert (post.loop == pre.loop && post.undo.empty());                       // pre-overdub content, no half layer, no undo
+        assert (! state.undoAvailable.load() && ! state.redoAvailable.load());
+
+        // Recording / Armed at restart: nothing finished to keep -> Empty
+        TrackState s2; LoopEngine e2 (s2);
+        e2.prepare (48000.0, 512);
+        e2.startRecording();
+        e2.processBlock (input.data(), out.ptrs, 2, 400, 1.0f, 1.0f, 0.0f);
+        assert (! e2.prepare (48000.0, 64, true));
+        assert (e2.getState() == LoopState::Empty && e2.getLoopLengthSamples() == 0);
+        TrackState s3; LoopEngine e3 (s3);
+        e3.prepare (48000.0, 512);
+        e3.armRecordingAtBoundary (1000);
+        assert (e3.getState() == LoopState::Armed);
+        assert (! e3.prepare (48000.0, 64, true));
+        assert (e3.getState() == LoopState::Empty);
     }
 
     // ---- APP-L1: the first overdub on a loaded loop must not feed the whole loop in one frame ----
