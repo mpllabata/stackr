@@ -261,7 +261,6 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
         {
             if (! toneChainRanLastBlock)
             {
-                inputPluginChain->resetPlugins();   // stale delay/reverb content from before the bypass must not fade in
                 // A freshly reset plugin outputs nothing real for its latency: run it that long BEFORE the fade-in starts
                 // (the dry path stays raw meanwhile), or the first real samples would step in at a fraction of full level.
                 // (A device restart with the chain on starts fully wet: no priming.)
@@ -284,6 +283,7 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
         loopInput = mono;
     }
     toneChainRanLastBlock = runChain && chainBlockFits;
+    toneChainIdle.store (! toneChainRanLastBlock, std::memory_order_release);
 
     // Clear all output channels -- engines add to output (do not overwrite)
     for (int ch = 0; ch < numOutputChannels; ++ch)
@@ -856,6 +856,13 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
 //==============================================================================
 void AudioEngine::setToneChainEnabled (bool enabled)
 {
+    // Stale delay/reverb content from before the bypass must not fade back in. Plugin reset() is not RT-safe (VST3
+    // reset re-activates the component), so it runs here on the message thread -- only while the audio thread is not
+    // running the chain (it stays idle until the flag below turns on). Enabling mid fade-out needs no reset.
+    if (enabled && ! toneChainEnabled.load (std::memory_order_relaxed)
+        && toneChainIdle.load (std::memory_order_acquire))
+        inputPluginChain->resetPlugins();
+
     refreshToneChainLatency();   // publish BEFORE the flag: the audio thread never sees "enabled" with a stale latency
     toneChainEnabled.store (enabled, std::memory_order_release);
 }
