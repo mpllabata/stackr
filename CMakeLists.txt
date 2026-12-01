@@ -808,3 +808,11 @@ target_link_libraries(ToneGuidesSnapshot PRIVATE
     StackrFonts StackrToneGuides
     juce::juce_core juce::juce_data_structures juce::juce_events juce::juce_graphics juce::juce_gui_basics juce::juce_animation
     juce::juce_recommended_config_flags)
+
+# Aggregate target: every test executable, without the app or the dev tools (used by CI and sanitizer builds):
+#   cmake --build build --target StackrTests
+add_custom_target(StackrTests DEPENDS
+    LoopEngineTests GroupsTests DeckMotionTests RcSyncTests MidiPedalTests PedalLayoutTests InputPluginChainTests
+    PluginScanTests SessionTests SessionEngineTests ToneTests ToneGuidesTests SongsTests TempoTests TempoEngineTests
+    GroupsEngineTests VirtualGigTests DrumTests DrumSoundTests DrumEngineTests ProtectLoopsTests NewcomerTests
+    DrumPluginTests DrumControllerTests)

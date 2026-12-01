@@ -1,7 +1,7 @@
 # Tone Chain: Plugin-Hosted Input FX — Architecture
 
 > **Status:** Approved design, v2-scope work pulled forward ahead of Phases 4-7.
-> **Supersedes:** `.planning/SOUND-SELECTOR-ARCHITECTURE.md` (a different branch's built-in-NAM-engine
+> **Supersedes:** an earlier built-in-NAM-engine
 > proposal — rejected; see "Why not a built-in engine" below).
 > **Canonical wiring reference:** `CODEMAP.md`. Update it in the same change that lands this.
 
