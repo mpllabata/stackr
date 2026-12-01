@@ -1759,6 +1759,51 @@ bool drumsJoinAndFill()
 }
 
 
+// F: B6 mirror parity. DrumsStartStop / DrumsFill as PEDAL ACTIONS (the mirror used to ignore them), and a session
+// without drums stops running drums and drops the groove's ownership of the grid (applyLoadedSession).
+bool drumsPedalActionsAndSession()
+{
+    GigConfig c; c.blockSize = 97; c.discontinuity = false; c.drums = true;
+    GigRig r ("drums_pedal_actions_and_session", c);
+    drumSetup (r, 1, drums::StartMode::OnPedal);
+    r.guitar.silence();
+    r.trackOutput = true;
+    r.run (300);
+    const auto act = [&r] (PedalActionId id) { r.ctl->onPedalAction ({ id, 0 }, PedalGesture::Tap, 0); };
+
+    act (PedalActionId::DrumsFill);                          // not running: playFill is a no-op
+    r.run (50);
+    r.expectTrue (! r.eng.getDrums().control().running.load(), "a fill request alone does not start drums");
+    act (PedalActionId::DrumsStartStop);
+    r.run (3000);
+    r.expectTrue (r.eng.getDrums().control().running.load(), "DrumsStartStop starts the drums");
+    r.expectTrue (! r.outNonZero.empty(), "drums audible");
+
+    const int64_t BAR = r.ctl->publishedShape.barSamples();
+    const int64_t start = r.outNonZero.front();
+    r.run (0.2 * (double) BAR / kMs);
+    const int64_t nextBar = start + ((r.pos - start) / BAR + 1) * BAR;
+    act (PedalActionId::DrumsFill);
+    r.run (2.0 * (double) BAR / kMs);
+    const auto g = gigGroove();
+    const auto onsets = onsetsOf (r.outNonZero);
+    r.expectTrue (std::find (onsets.begin(), onsets.end(), nextBar + drums::tickToSample (240, BAR, g.barTicks())) != onsets.end(),
+                  "DrumsFill replaces the next bar with the fill (tom hit present)");
+
+    // A session carrying no drums: running drums stop, the groove no longer owns the tempo mode.
+    session::SessionModel m;
+    r.ctl->applyLoadedSession (m, {});
+    r.run (3.0 * (double) BAR / kMs);
+    r.expectTrue (! r.ctl->drumsHaveGroove, "session without drums clears the groove");
+    r.expectTrue (! r.eng.getDrums().control().running.load(), "session without drums stops the running drums");
+    act (PedalActionId::DrumsStartStop);                     // no groove: refuses to start
+    r.run (300);
+    r.expectTrue (! r.eng.getDrums().control().running.load(), "no groove: DrumsStartStop does not start");
+    r.expectSettled ("end of drums pedal actions");
+    return r.finish();
+}
+
+
 /** Slow 12/8 blues (4 dotted-quarter beats of 3 eighths, felt BPM 54): hats on all 12 eighths, kick on 1 and 3, snare on 2 and 4. */
 drums::Groove gigGroove12_8()
 {
@@ -1859,6 +1904,7 @@ const Scenario kScenarios[] = {
     S ("drums_tempo_lock",                    drumsTempoLock()),
     S ("drums_join_and_fill",                 drumsJoinAndFill()),
     S ("drums_12_8_count_in_fills",           drums12_8CountInFills()),
+    S ("drums_pedal_actions_and_session",     drumsPedalActionsAndSession()),
     S ("groups_exclusive_switching",        groupsExclusive (128)),
     S ("groups_rapid_toggle",               groupsRapidToggle()),
     S ("groups_exclusive_loop_end_cut",       groupsExclusiveMatrix ("groups_exclusive_loop_end_cut", groups::Outgoing::Cut, groups::Timing::LoopEnd, 256)),

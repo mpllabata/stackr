@@ -24,14 +24,6 @@ namespace
 
     constexpr int kButton = 52, kGap = 8, kTop0 = 16;
     constexpr int kMonogramH = 40, kMonogramGap = 14;
-
-    const Entry& entryFor (Page p)
-    {
-        for (auto& e : kTop)
-            if (e.page == p)
-                return e;
-        return kBottom;
-    }
 }
 
 //==============================================================================
