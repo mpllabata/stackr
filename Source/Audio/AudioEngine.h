@@ -192,6 +192,9 @@ private:
     bool    rtClockResync = false;     // masterLength changed: re-read the master playhead after the block
     int64_t rtIdleClock = 0;           // free-running click clock while nothing else defines the position
     void prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency);
+    /** One callback block of at most the prepared size (AUD-H1: the public callback chunks oversize blocks). */
+    void processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples);
+
     void renderClickTail (float* const* out, int numOutputChannels, int numSamples) noexcept;
     void renderClick (float* const* out, int numOutputChannels, int numSamples,
                       int64_t masterLen, bool timelineRan, int64_t clockAtStart) noexcept;
