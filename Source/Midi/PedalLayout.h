@@ -103,6 +103,17 @@ public:
         momentary; Tap = record/play/overdub track N, Hold = clear, DoubleTap = stop. */
     static PedalLayout makeDefault();
 
+    /** APP-L12: what a first-time user starts with: DEFAULT_TRACKS buttons, none bound (they match no MIDI until the
+        user learns a pedal), with the default-style actions pre-assigned so learning is the only step. */
+    static PedalLayout makeUnbound();
+
+    /** APP-L12: the layout to start with given the saved "pedalLayout" setting ("" = never saved). A saved, valid layout
+        is returned unchanged; nothing saved (or unreadable) = makeUnbound(), so no CC 32-35 surprises. */
+    static PedalLayout initialFromSaved (const std::string& savedJson);
+
+    /** True when at least one button has a learned binding. */
+    bool anyBound() const noexcept;
+
     int numButtons() const noexcept { return (int) buttons.size(); }
     const PedalButtonConfig& button (int i) const { return buttons[(size_t) i]; }
     PedalButtonConfig& button (int i) { return buttons[(size_t) i]; }

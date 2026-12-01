@@ -9,7 +9,7 @@ MidiPedalController::MidiPedalController (juce::AudioDeviceManager& deviceManage
     : deviceManager (deviceManagerIn), listener (listenerIn), layout (std::move (layoutIn))
 {
     if (layout == nullptr)
-        layout = std::make_shared<const PedalLayout> (PedalLayout::makeDefault());
+        layout = std::make_shared<const PedalLayout> (PedalLayout::makeUnbound());
 
     for (int i = 0; i < PedalLayout::MAX_BUTTONS; ++i)
     {

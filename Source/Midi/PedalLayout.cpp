@@ -135,6 +135,29 @@ PedalLayout PedalLayout::makeDefault()
     return l;
 }
 
+PedalLayout PedalLayout::makeUnbound()
+{
+    PedalLayout l;
+    l.setNumButtons (DEFAULT_TRACKS);
+    return l;
+}
+
+PedalLayout PedalLayout::initialFromSaved (const std::string& savedJson)
+{
+    if (! savedJson.empty())
+        if (auto saved = fromJson (savedJson))
+            return *saved;
+    return makeUnbound();
+}
+
+bool PedalLayout::anyBound() const noexcept
+{
+    for (const auto& b : buttons)
+        if (b.bound)
+            return true;
+    return false;
+}
+
 void PedalLayout::setNumButtons (int n)
 {
     n = std::clamp (n, MIN_BUTTONS, MAX_BUTTONS);

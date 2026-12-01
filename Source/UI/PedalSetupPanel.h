@@ -67,7 +67,7 @@ private:
 
     juce::Label titleLabel, countLabel, statusLabel;
     juce::ComboBox countBox;
-    juce::TextButton resetButton { "Reset to default layout" };
+    juce::TextButton resetButton { "Use CC 32-35 preset" };
     juce::Label colBinding, colTap, colHold, colDouble;
     std::array<Row, PedalLayout::MAX_BUTTONS> rows;
 

@@ -61,7 +61,7 @@ PedalSetupPanel::PedalSetupPanel (MidiPedalController& controllerIn,
         layout = PedalLayout::makeDefault();
         commit();
         refreshRows();
-        setStatus ("Reset to the default layout (CC 32-35, channel 1).");
+        setStatus ("Loaded the CC 32-35 / channel 1 preset (4 buttons).");
     };
 
     for (int i = 0; i < PedalLayout::MAX_BUTTONS; ++i)
@@ -106,6 +106,9 @@ PedalSetupPanel::PedalSetupPanel (MidiPedalController& controllerIn,
     }
 
     refreshRows();
+    if (! layout.anyBound())   // APP-L12: explain the empty first-run state
+        setStatus ("No pedal set up yet. Press Learn on a button row, then press that footswitch on your pedal. "
+                   "Or use the CC 32-35 preset if your pedal sends those.");
     setSize (preferredWidth, preferredHeight());
 }
 
