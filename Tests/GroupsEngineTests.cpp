@@ -372,6 +372,12 @@ void oversizeBlockScenario()
     const float g = r.eng.getAudioState().inputGain.load();
     for (int i : { 0, 63, 64, 65, 127, 128, 200, big - 1 })
         assert (near (r.le (2).getLoopBuffer().getSample (0, i), 0.001f * (float) (i + 1) * g, 1e-5f));
+
+    // B1 leftover: the input meter shows the peak over ALL chunks of the oversize block, not just the last chunk.
+    BigBlock pk (big, false);
+    pk.in[10] = 0.8f;                            // loud hit in the first chunk, silence after
+    pk.run (r.eng);
+    assert (near (r.eng.getAudioState().inputPeakLevel.load(), 0.8f));
 }
 
 // AUD-M6: muting the last audible track must not change the monitored guitar level (the fallback used to apply the

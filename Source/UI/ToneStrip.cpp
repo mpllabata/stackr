@@ -134,10 +134,7 @@ ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
     switcher->onApplied = [this] (const Tone& tone, bool ok, double silentMs)
     {
         if (ok)
-        {
             scheduleSave();   // never synchronously: the pedal's next tone press queues behind it
-            juce::Logger::writeToLog ("Tone '" + tone.name + "' applied, silent " + juce::String (silentMs, 1) + " ms");
-        }
 
         if (! ok && ! switcher->hasPending() && switcher->getAppliedId().isNotEmpty())
             toneList.goToId (switcher->getAppliedId()); // the old sound is still playing: say so
@@ -552,54 +549,38 @@ void ToneStrip::showTonesMenu()
         if (self == nullptr || r == 0)
             return;
 
-        const auto idBefore = self->toneList.getCurrentId();
-
-        if ((r == 2) && self->switchInFlight())
+        if (r == 2 && self->switchInFlight())
         {
             self->showMessage ("Wait for the tone switch to finish before updating", true);
             return;
         }
 
+        // Tick / delete have their own methods (they also move the live sound and refresh the library views).
         if (r >= 100)
         {
             if (static_cast<size_t> (r - 100) < self->tones.size())
-            {
-                const auto& id = self->tones[(size_t) (r - 100)].id;
-                if (self->toneList.contains (id))
-                    self->toneList.remove (id);
-                else
-                    self->toneList.add (id);
-            }
+                self->toggleInActiveList (self->tones[(size_t) (r - 100)].id);
+            return;
         }
-        else if (r == 2 || r == 3)
+        if (r == 3)
         {
-            auto id = self->toneList.getCurrentId();
+            self->deleteTone (self->toneList.getCurrentId());
+            return;
+        }
+
+        if (r == 2)
+        {
+            const auto id = self->toneList.getCurrentId();
             for (auto& t : self->tones)
             {
                 if (t.id != id)
                     continue;
-
-                if (r == 2)
-                {
-                    t.preset = self->audioEngine.getInputPluginChain().savePreset (t.name);
-                    t.bypassed = self->bypassed;
-                    if (self->toneLibrary.save (t))
-                        self->switcher->setApplied (t.id);
-                    else
-                        self->showMessage ("Could not write the tone file for \"" + t.name + "\"", true);
-                }
+                t.preset = self->audioEngine.getInputPluginChain().savePreset (t.name);
+                t.bypassed = self->bypassed;
+                if (self->toneLibrary.save (t))
+                    self->switcher->setApplied (t.id);
                 else
-                {
-                    if (! self->toneLibrary.remove (id))
-                    {
-                        self->showMessage ("Could not delete the tone file for \"" + t.name + "\"", true);
-                        break;
-                    }
-                    self->toneList.remove (id);
-                    self->tones.erase (std::remove_if (self->tones.begin(), self->tones.end(),
-                                                       [&id] (const Tone& x) { return x.id == id; }),
-                                       self->tones.end());
-                }
+                    self->showMessage ("Could not write the tone file for \"" + t.name + "\"", true);
                 break;
             }
         }
@@ -607,13 +588,6 @@ void ToneStrip::showTonesMenu()
             self->switcher->quantizeToLoop = ! self->switcher->quantizeToLoop;
         else if (r == 5)
             self->toneList.wrap = ! self->toneList.wrap;
-
-        // The list's current tone changed without a pedal press (toggle/delete): make the sound follow so
-        // the label never shows a tone that isn't playing.
-        if (self->toneList.getCurrentId() != idBefore && self->toneList.size() > 0)
-            self->switcher->requestCurrent();
-        else if (self->toneList.size() == 0)
-            self->switcher->setApplied ({});
 
         self->afterToneRequest();
         self->notifyLibraryChanged();

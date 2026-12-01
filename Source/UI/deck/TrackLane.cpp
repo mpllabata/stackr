@@ -82,14 +82,6 @@ void TrackLane::setMuted (bool m)   { if (muted != m)   { muted = m;   repaint (
 void TrackLane::setSoloed (bool s)  { if (soloed != s)  { soloed = s;  repaint (soloRect.getSmallestIntegerContainer()); } }
 void TrackLane::setVolume (float v) { volume = v; }
 
-void TrackLane::setMultiplierVisible (bool editable)
-{
-    if (multEditable == editable)
-        return;
-    multEditable = editable;
-    repaint (multRect.getSmallestIntegerContainer());
-}
-
 void TrackLane::setMultiplier (int m)
 {
     if (multiplier == m)
@@ -489,10 +481,9 @@ void TrackLane::paint (juce::Graphics& g)
     }
 
     // ---- multiplier
-    if (clip.intersects (multRect) && (state != LoopState::Empty || multEditable))
+    if (clip.intersects (multRect) && state != LoopState::Empty)
     {
-        const bool clickable = multEditable && state == LoopState::Empty;
-        g.setColour (a (clickable ? (hot == Hot::Mult ? th::fgPrimary : th::fgTertiary) : th::fgSecondary));
+        g.setColour (a (th::fgSecondary));
         g.setFont (multFont);
         g.drawText (multText, multRect.toNearestInt(), juce::Justification::centredRight, false);
     }
@@ -530,7 +521,6 @@ TrackLane::Hot TrackLane::hitTest (juce::Point<int> pt) const
     if (circleRect.contains (p)) return Hot::Circle;
     if (muteRect.contains (p))   return Hot::Mute;
     if (soloRect.contains (p))   return Hot::Solo;
-    if (multEditable && state == LoopState::Empty && multRect.contains (p)) return Hot::Mult;
     if (nameRect.getUnion (labelRect).contains (p)) return Hot::Name;
     return Hot::Body;
 }
@@ -548,14 +538,13 @@ void TrackLane::setHot (Hot h)
             case Hot::Circle: return circleRect.expanded (2.0f);
             case Hot::Mute:   return muteRect;
             case Hot::Solo:   return soloRect;
-            case Hot::Mult:   return multRect;
             case Hot::Name:   return nameRect;
             default:          return {};
         }
     };
     repaint (rectFor (old).getSmallestIntegerContainer());
     repaint (rectFor (h).getSmallestIntegerContainer());
-    const bool clickable = h == Hot::Circle || h == Hot::Mute || h == Hot::Solo || h == Hot::Mult;
+    const bool clickable = h == Hot::Circle || h == Hot::Mute || h == Hot::Solo;
     setMouseCursor (clickable ? juce::MouseCursor::PointingHandCursor : juce::MouseCursor::NormalCursor);
 }
 
@@ -621,7 +610,6 @@ void TrackLane::mouseUp (const juce::MouseEvent& e)
     {
         case Hot::Mute: if (onMuteToggled) onMuteToggled(); break;
         case Hot::Solo: if (onSoloToggled) onSoloToggled(); break;
-        case Hot::Mult: if (onMultiplierClicked) onMultiplierClicked(); break;
         default: break;
     }
 }
@@ -649,7 +637,6 @@ juce::String TrackLane::getTooltip()
             return {};
         case Hot::Mute: return muted ? "Unmute track" : "Mute track";
         case Hot::Solo: return soloed ? "Unsolo track" : "Solo track";
-        case Hot::Mult: return "Loop length multiplier (click to change)";
         case Hot::Name: return "Double-click to rename";
         case Hot::Body: return "Drag onto another block to move this track - right-click for more";
         default: return {};

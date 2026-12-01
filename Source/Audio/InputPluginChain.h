@@ -196,9 +196,6 @@ public:
     std::function<void (const juce::String& pluginName)> onPluginLoadBegin;
     std::function<void()> onPluginLoadEnd;
 
-    /** Silent time of the most recent switchToPreset(), ms (0 before any). */
-    double getLastSwitchSilentMs() const noexcept { return lastSwitchSilentMs.load (std::memory_order_relaxed); }
-
     //==========================================================================
     // Persistence -- serialise the whole chain (plugin descriptions + state blobs)
     // so the app can remember the sound across launches. All message-thread only.
@@ -279,7 +276,6 @@ private:
     // thread change plugin state without racing the plugin's processBlock.
     std::atomic<bool> graphIdle { false };
     std::atomic<bool> graphBusy { false }; // audio thread is inside graph.processBlock right now
-    std::atomic<double> lastSwitchSilentMs { 0.0 };
     float currentGain = 1.0f;
     float rampStepPerSample = 0.01f; // set in prepare()
     std::atomic<unsigned> loadGeneration { 0 };

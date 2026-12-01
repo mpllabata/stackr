@@ -90,9 +90,6 @@ public:
         n may exceed the prepared block size (processed in chunks). Skips the plugin entirely while idle. */
     void render (float* outL, float* outR, int n, float gain) noexcept;
 
-    /** True while the plugin is being run (events or tail). */
-    bool isProcessing() const noexcept { return awake || eventCount > 0 || offCount > 0; }
-
 private:
     struct Event { int offset; uint8_t status, d1, d2; };
     struct Off { int64_t at; uint8_t note; };

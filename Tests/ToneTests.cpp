@@ -417,7 +417,6 @@ void testChainSwitchInPlace()
     assert (discontinuities.load() == 0);         // gain moved only along the ramp
     assert (chain.getPublishedGain() == 1.0f);
     assert (res.silentMs >= 30.0 && res.silentMs < 150.0);   // 30 ms plugin load + ramps
-    assert (chain.getLastSwitchSilentMs() == res.silentMs);
     assert (((const char*) raw->state.getData())[0] == 14);
     std::printf ("  in-place switch silent time: %.1f ms (fake plugin load 30 ms)\n", res.silentMs);
 }

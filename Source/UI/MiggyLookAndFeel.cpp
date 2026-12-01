@@ -55,38 +55,6 @@ void MiggyLookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int wi
 }
 
 //==============================================================================
-void MiggyLookAndFeel::drawLinearSlider (juce::Graphics& g, int x, int y, int width, int height,
-                                         float sliderPos, float minSliderPos, float maxSliderPos,
-                                         const juce::Slider::SliderStyle style, juce::Slider& slider)
-{
-    if (style != juce::Slider::LinearVertical)
-    {
-        LookAndFeel_V4::drawLinearSlider (g, x, y, width, height, sliderPos,
-                                          minSliderPos, maxSliderPos, style, slider);
-        return;
-    }
-
-    // Vertical fader: a slim track with a filled portion below the thumb and a
-    // small horizontal cap thumb -- mixing-console vernacular, not a rotary knob.
-    const float trackW = 4.0f;
-    const float cx = static_cast<float> (x) + static_cast<float> (width) * 0.5f;
-    const auto trackBounds = juce::Rectangle<float> (cx - trackW * 0.5f, static_cast<float> (y),
-                                                      trackW, static_cast<float> (height));
-
-    g.setColour (miggy::theme::lineHairline);
-    g.fillRoundedRectangle (trackBounds, trackW * 0.5f);
-
-    g.setColour (miggy::theme::stateOverdub.withAlpha (0.85f));
-    auto filled = trackBounds.withTop (sliderPos);
-    g.fillRoundedRectangle (filled, trackW * 0.5f);
-
-    const float thumbW = static_cast<float> (width) * 0.7f;
-    const float thumbH = 6.0f;
-    g.setColour (miggy::theme::fgKnobIndicator);
-    g.fillRoundedRectangle (cx - thumbW * 0.5f, sliderPos - thumbH * 0.5f, thumbW, thumbH, 2.0f);
-}
-
-//==============================================================================
 void MiggyLookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button,
                                              const juce::Colour& /*backgroundColour*/,
                                              bool shouldDrawButtonAsHighlighted,

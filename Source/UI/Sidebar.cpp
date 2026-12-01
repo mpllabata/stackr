@@ -24,14 +24,6 @@ namespace
 
     constexpr int kButton = 52, kGap = 8, kTop0 = 16;
     constexpr int kMonogramH = 40, kMonogramGap = 14;
-
-    const Entry& entryFor (Page p)
-    {
-        for (auto& e : kTop)
-            if (e.page == p)
-                return e;
-        return kBottom;
-    }
 }
 
 //==============================================================================
@@ -102,15 +94,6 @@ Sidebar::Sidebar()
 }
 
 Sidebar::~Sidebar() = default;
-
-void Sidebar::setPageEnabled (Page p, bool enabled)
-{
-    auto& b = buttons[(size_t) p];
-    if (b == nullptr)
-        return;
-    b->setEnabled (enabled);
-    b->setTooltip (enabled ? juce::String (entryFor (p).tip) : juce::String (entryFor (p).tip) + " (coming soon)");
-}
 
 void Sidebar::setCurrentPage (Page p)
 {

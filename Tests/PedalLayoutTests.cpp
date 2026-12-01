@@ -58,19 +58,12 @@ int main()
             assert (actionIdFromString (actionIdToString (a.id)) == a.id);
         const auto cat = actionCatalog (4);
         assert (cat.front().id == PedalActionId::None);
-        assert (! pedalActionIsPlaceholder (PedalActionId::DrumsStartStop) && ! pedalActionIsPlaceholder (PedalActionId::TapTempo));
-        assert (! pedalActionIsPlaceholder (PedalActionId::DrumsFill));
         assert (actionIdFromString ("drums_fill") == PedalActionId::DrumsFill);
         assert (actionLabel ({ PedalActionId::DrumsFill, 0 }).find ("fill") != std::string::npos);
-        assert (! pedalActionIsPlaceholder (PedalActionId::NextSong) && ! pedalActionIsPlaceholder (PedalActionId::PrevSong));
-        assert (actionLabel ({ PedalActionId::DrumsStartStop, 0 }).find ("coming soon") == std::string::npos);
     }
 
     // --- Group actions (M12): not placeholders; the group index persists; old section names still load ---
     {
-        assert (! pedalActionIsPlaceholder (PedalActionId::SwitchGroup));
-        assert (! pedalActionIsPlaceholder (PedalActionId::NextStep));
-        assert (! pedalActionIsPlaceholder (PedalActionId::PrevStep));
         assert (actionLabel ({ PedalActionId::SwitchGroup, 1 }) == "Switch to group B");
         auto l = PedalLayout::makeDefault();
         l.button (0).setAction (PedalGesture::Tap, { PedalActionId::SwitchGroup, 2 });

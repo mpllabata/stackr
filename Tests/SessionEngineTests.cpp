@@ -17,7 +17,7 @@ struct Rig
 {
     TrackState ts;
     LoopEngine e { ts };
-    Rig() { e.prepare (SR, 256); }
+    Rig() { e.prepare (SR); }
 
     void process (const std::vector<float>& in, std::vector<float>& outL)
     {

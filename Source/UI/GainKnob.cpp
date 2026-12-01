@@ -18,7 +18,7 @@ GainKnob::GainKnob (const juce::String& labelText, std::atomic<float>* target)
     slider.setRange (0.0, 2.0, 0.01);
     slider.setValue (1.0, juce::dontSendNotification);
 
-    // Skew toward centre-feeling (linear is fine for Phase 1; skew in Phase 6)
+    // Skew so unity gain sits at the centre of the travel
     slider.setSkewFactorFromMidPoint (1.0);
 
     // Textbox styling (rotary fill/outline are rendered by MiggyLookAndFeel, not via colour IDs)

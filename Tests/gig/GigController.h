@@ -9,6 +9,12 @@
 //   helpers (applyGroupsConfig, switchToGroup, stepGroups, trackMayPlayNow, otherSetGroupRecording),
 //   the tempo helpers (publishTempoShape, onMasterChanged, applyTempoState) and the functional part of
 //   timerCallback (prepareEpoch reset, overdubEndedByAudio, publishTempoShape).
+// Drums: onPedalAction DrumsStartStop / DrumsFill (DrumController::toggleStartStop / playFill, as engine control
+//   requests), applyTempoState's "the drum clock owns the grid" forcing (drumsOwnTempo), and applyLoadedSession's drums
+//   handling (resolveDrums; a changed/removed groove stops the drums; fillEvery pushed to the engine).
+// NOT mirrored (UI only): thumbnails, track names/visibility, onGroupChangedLive (active-track follow), the Space-vs-
+//   settings persistence, tap-tempo (covered by TempoTests), and the groups UI refresh. The groove LIBRARY is not
+//   mirrored either: selectGroove() publishes a Groove object directly.
 // If you change any of those in MainComponent, change the mirror here too (CODEMAP.md section "Virtual gig").
 // Everything the mirror CALLS (LoopEngine, AudioEngine, GroupControl, TempoControl, PedalGestureRecognizer,
 // PedalLayout, PedalDoubleTapPlan, ToneSwitcher, SongController) is the real code.
@@ -432,7 +438,8 @@ public:
             case PedalActionId::PrevStep: stepGroups (-1); break;
             case PedalActionId::NextSong: if (onStepSong) onStepSong (+1); break;
             case PedalActionId::PrevSong: if (onStepSong) onStepSong (-1); break;
-            case PedalActionId::DrumsStartStop: break;
+            case PedalActionId::DrumsStartStop: drumsToggleStartStop(); break;
+            case PedalActionId::DrumsFill:      drumsPlayFill(); break;
             case PedalActionId::TapTempo: break;   // tap tempo is covered by TempoTests
         }
     }
@@ -711,11 +718,36 @@ public:
         }
         eng.getDrums().publishGroove (std::make_unique<drums::Groove> (g));
         drumsHaveGroove = true;
+        drumSettings.grooveId = g.id;
         return true;
+    }
+
+    /** mirror of DrumController::toggleStartStop (+ start()'s "needs a groove and a grid" refusals, without the notices). */
+    void drumsToggleStartStop()
+    {
+        auto& dc = eng.getDrums().control();
+        if (dc.running.load (std::memory_order_relaxed) || dc.armed.load (std::memory_order_relaxed))
+        {
+            dc.requestStop();
+            return;
+        }
+        if (! drumsHaveGroove || publishedShape.barSamples() <= 0)
+            return;
+        dc.stopAtLoopStart.store (false);
+        dc.requestStart (drums::StartKind::AtBoundary);
+    }
+
+    /** mirror of DrumController::playFill: only while a groove is running. */
+    void drumsPlayFill()
+    {
+        if (drumsHaveGroove && eng.getDrums().control().running.load (std::memory_order_relaxed))
+            eng.getDrums().control().requestFill();
     }
 
     void applyTempoState()
     {
+        if (drumsHaveGroove)
+            tempoState.mode = tempo::Mode::SetTempo;   // the drum clock owns the grid (MainComponent::drumsOwnTempo)
         tempoState.sanitise();
         auto& tc = eng.getTempo();
         const bool wasOn = tc.metronomeOn.load (std::memory_order_relaxed);
@@ -762,6 +794,7 @@ public:
     // ---- session load (applyLoadedSession) -----------------------------------------------
     void applyLoadedSession (const session::SessionModel& m, const std::array<bool, N>& /*installed*/)
     {
+        clearUndo.discard();
         for (int t = 0; t < N; ++t)
         {
             const auto& tm = m.tracks[(size_t) t];
@@ -800,8 +833,13 @@ public:
         {
             bool own = false;
             const auto ds = songapply::resolveDrums (m.drums, drumSettings, own);
+            // mirror of DrumController::applySettings (fromUser = false): a different / removed groove stops the drums
+            // (a song or session never carries running drums along) and the fill cadence is pushed to the engine.
+            if (ds.grooveId != drumSettings.grooveId || ! own)
+                eng.getDrums().control().requestStop();
             drumSettings = ds;
             drumsHaveGroove = own;
+            eng.getDrums().control().fillEvery.store (ds.fillEvery);
             bool invalid = false;
             applyGroupsConfig (songapply::resolveGroups (m.groups, groups::GroupsConfig::makeDefault(), invalid));
         }

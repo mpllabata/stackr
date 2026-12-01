@@ -9,9 +9,9 @@
     Written by the audio callback on the real-time thread (audio -> UI fields).
     Written by the message thread (UI -> audio fields).
 
-    All atomics use memory_order_relaxed: single-producer-single-consumer with
-    no ordering dependencies between fields, except loopState which uses
-    acquire/release to coordinate state transitions.
+    Independent value fields use memory_order_relaxed. Fields that publish or hand off other data use
+    acquire/release: loopState (state transitions), hasPendingPlayPos, armSerial and the align* fields,
+    discardOverdubRamp, holdArm and overdubEndedByAudio.
 
     One TrackState instance per track. AudioEngine holds an array of NUM_TRACKS.
 */
@@ -32,7 +32,8 @@ struct TrackState
     // =========================================================================
     // Audio thread -> UI
 
-    // Loop engine state (written by message thread via LoopEngine API; read by audio thread)
+    // Loop engine state: written by the message thread via the LoopEngine API (and by the audio thread
+    // for audio-side transitions such as an armed start firing); read by both. acquire/release.
     std::atomic<int> loopState { 0 };           // cast to LoopState enum
 
     // Playback position in samples (written by audio thread; read by UI for progress bar)

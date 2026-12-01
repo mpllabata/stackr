@@ -65,14 +65,11 @@ public:
     // Called from AudioEngine::audioDeviceAboutToStart -- allocates buffers. keepLoopContent (AUD-M5): when the sample rate
     // and buffer capacity are unchanged and the track holds a finished loop, the content is KEPT (the track is parked Stopped
     // at 0) and only history/ghost/declick are re-prepared. Returns true when content was kept. Device stopped, msg thread.
-    bool prepare (double sampleRate, int maxBufferSize, bool keepLoopContent = false);
-
-    // Called from AudioEngine::audioDeviceStopped
-    void releaseResources();
+    bool prepare (double sampleRate, bool keepLoopContent = false);
 
     // Called every audio callback -- processes numSamples from input,
     // writes to output, handles recording/playback/overdub based on state.
-    // REAL-TIME SAFE: zero alloc, zero locks (except SpinLock try-acquire during undo)
+    // REAL-TIME SAFE: zero alloc, never blocks (SpinLock try-acquire only)
     void processBlock (const float* input, float* const* outputChannelData,
                        int numOutputChannels, int numSamples,
                        float inputGain, float playbackGain, float monitorGain,

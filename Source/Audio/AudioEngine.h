@@ -203,8 +203,11 @@ private:
     bool    rtClockResync = false;     // masterLength changed: re-read the master playhead after the block
     int64_t rtIdleClock = 0;           // free-running click clock while nothing else defines the position
     void prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency, bool allowKeepLoops);
-    /** One callback block of at most the prepared size (AUD-H1: the public callback chunks oversize blocks). */
-    void processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples);
+    /** One callback block of at most the prepared size (AUD-H1: the public callback chunks oversize blocks).
+        peakAccum: when non-null the chunk's input peak is max-ed into it instead of being published, so an
+        oversize block publishes one peak over all its chunks. */
+    void processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples,
+                       float* peakAccum = nullptr);
 
     void renderClickTail (float* const* out, int numOutputChannels, int numSamples) noexcept;
     void renderClick (float* const* out, int numOutputChannels, int numSamples,
@@ -218,7 +221,6 @@ private:
 
     // Sizing reference for the prepared block (device blocks larger than this are chunked). Muted tracks no longer use it (AUD-L1).
     juce::AudioBuffer<float> scratchOutput;
-    float* scratchPtrs[2] = { nullptr, nullptr };
     std::atomic<double> lastPreparedSampleRate { 0.0 };
 
     // Tone Chain: pre-allocated buffers so processing it introduces no RT allocation.

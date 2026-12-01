@@ -68,12 +68,6 @@ void MainComponent::setupDeck()
             handleMainButtonTap (t);
         };
         lane.onSelect = [this, t] { if (activeTrack != t) setActiveTrack (t); grabKeyboardFocus(); };   // shortcuts keep working after a click
-        lane.onMultiplierClicked = [this, t]
-        {
-            const int m = trackMultiplier[t] == 1 ? 2 : (trackMultiplier[t] == 2 ? 4 : 1);
-            trackMultiplier[t] = m;
-            trackRows[t]->setMultiplier (m);
-        };
         lane.onRename = [this, t] { renameTrack (t); };
         lane.onContextMenu = [this, t] (juce::Point<int> p) { showTrackMenu (t, p); };
     }
@@ -500,12 +494,8 @@ void MainComponent::loadTrackNames()
 
 void MainComponent::saveTrackNames()
 {
-    if (auto* settings = audioEngine.getUserSettings())
-    {
-        juce::Array<juce::var> arr;
-        for (auto& n : trackNames)
-            arr.add (n);
-        settings->setValue ("trackNames", juce::JSON::toString (juce::var (arr), true));
-        settings->saveIfNeeded();
-    }
+    juce::Array<juce::var> arr;
+    for (auto& n : trackNames)
+        arr.add (n);
+    persistSetting ("trackNames", juce::JSON::toString (juce::var (arr), true));
 }

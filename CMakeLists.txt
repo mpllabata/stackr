@@ -100,11 +100,7 @@ target_sources(MiggyLoops PRIVATE
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
     Source/UI/InputMeterComponent.cpp
-    Source/UI/LoopTrackComponent.cpp
-    Source/UI/MainButton.cpp
     Source/UI/MiggyLookAndFeel.cpp
-    Source/UI/ReelPlayhead.cpp
-    Source/UI/TrackRowComponent.cpp
     Source/UI/ToneStrip.cpp
     Source/UI/PedalSetupPanel.cpp
     Source/UI/Sidebar.cpp
@@ -460,7 +456,7 @@ set(VIRTUAL_GIG_SCENARIOS
     rc_sync_early_late_1x_2x_3x rc_sync_with_latency_compensation
     long_loop_over_short_master_early long_loop_over_short_master_ontime long_loop_over_short_master_late
     count_in_first_loop count_in_first_loop_odd_block
-    drums_count_in_first_loop drums_count_in_first_loop_odd_block drums_plugin_count_in drums_plugin_count_in_odd_block drums_locked_fills drums_tempo_lock drums_join_and_fill drums_12_8_count_in_fills
+    drums_count_in_first_loop drums_count_in_first_loop_odd_block drums_plugin_count_in drums_plugin_count_in_odd_block drums_locked_fills drums_tempo_lock drums_join_and_fill drums_12_8_count_in_fills drums_pedal_actions_and_session
     groups_exclusive_switching groups_rapid_toggle
     groups_exclusive_loop_end_cut groups_exclusive_loop_end_fade groups_exclusive_loop_end_finish
     groups_exclusive_next_bar_cut groups_exclusive_next_bar_finish

@@ -1278,7 +1278,7 @@ void testLoopEngineGroupActions()
 {
     TrackState st;
     LoopEngine e (st);
-    e.prepare (SR, 512);
+    e.prepare (SR);
     e.setStopBehavior (LoopEngine::StopBehavior::ResumeFromPosition);
     recordConstantLoop (e, 4800, 1.0f);
     {

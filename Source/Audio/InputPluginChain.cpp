@@ -515,8 +515,6 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
     const auto finish = [this, t0] (SwitchResult r, const std::function<void (const SwitchResult&)>& cb)
     {
         r.silentMs = juce::Time::getMillisecondCounterHiRes() - t0 + muteRampSeconds * 1000.0;
-        if (r.ok)
-            lastSwitchSilentMs.store (r.silentMs, std::memory_order_relaxed);
         if (cb) cb (r);
     };
 
