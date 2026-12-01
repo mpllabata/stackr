@@ -29,6 +29,7 @@ public:
         boundary minus the mute ramp so the dip lands on it); no master loop -> applies immediately;
       - a switch is held (still pending, "queued") while backend.recordingActive(), then applied once the
         recording closes (the mute dip must never be captured into a loop);
+      - a switch that hangs is retried a bounded number of times by the watchdog, then given up on (onGaveUp);
       - a failed apply is reported and retried never (the requested tone still shows; status explains).
     Drive tick() from a message-thread timer while isBusy() or hasPending(). Message thread only.
 */
@@ -43,6 +44,8 @@ public:
     /** A switch that has not completed after this long is abandoned (its late completion is ignored), so a
         lost callback can never leave pedal tone switching dead. Reloads can take seconds: keep it generous. */
     double watchdogMs = 20000.0;
+    /** After this many watchdog expiries in a row (APP-L5) the switcher stops re-applying and reports onGaveUp once. */
+    int maxWatchdogRetries = 2;
     std::function<double()> clockMs = [] { return juce::Time::getMillisecondCounterHiRes(); };
 
     /** Pedal / UI entry points: move the requested position, then arm an apply. */
@@ -51,9 +54,11 @@ public:
     bool first() { return moved (list.first()); }
     bool goTo (int i) { return moved (list.goTo (i)); }
     /** Re-applies the current tone even if already applied (e.g. after Update/rename). */
-    void requestReapply() { appliedId = {}; pending = true; tick(); }
+    void requestReapply() { appliedId = {}; userRequested(); pending = true; tick(); }
     /** The list's current tone changed behind the switcher's back (menu edit): make the sound follow. */
-    void requestCurrent() { pending = true; tick(); }
+    void requestCurrent() { userRequested(); pending = true; tick(); }
+    /** True after the watchdog gave up on the requested tone (cleared by the next request or a successful apply). */
+    bool hasGivenUp() const noexcept { return gaveUp; }
 
     void tick();
 
@@ -68,19 +73,24 @@ public:
 
     /** Called after every apply attempt (message thread). */
     std::function<void (const Tone&, bool ok, double silentMs)> onApplied;
+    /** Called once when the watchdog gives up on `tone` (the plugin is not responding). */
+    std::function<void (const Tone&)> onGaveUp;
 
 private:
     bool moved (bool changed)
     {
-        if (changed) { pending = true; tick(); }
+        if (changed) { userRequested(); pending = true; tick(); }
         return changed;
     }
+
+    void userRequested() { watchdogRetries = 0; gaveUp = false; }
 
     ToneSwitchBackend& backend;
     ToneList& list;
     std::function<const Tone* (const juce::String&)> findTone;
 
-    bool busy = false, pending = false, deferred = false;
+    bool busy = false, pending = false, deferred = false, gaveUp = false;
+    int watchdogRetries = 0;
     unsigned epoch = 0;
     double busySinceMs = 0.0;
     double lastBoundaryMs = -1.0; // previous poll while armed; a rise means the boundary just wrapped

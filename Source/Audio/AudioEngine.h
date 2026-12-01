@@ -6,6 +6,7 @@
 #include "TrackState.h"
 #include "LoopEngine.h"
 #include "InputPluginChain.h"
+#include "ToneChainPlugins.h"
 #include "Groups.h"
 #include "TempoControl.h"
 #include "Metronome.h"
@@ -222,6 +223,7 @@ private:
     std::atomic<bool> toneChainEnabled { false };
     juce::AudioBuffer<float> toneChainOutput; // 2ch, chain's wet stereo output
     float* toneChainOutputPtrs[2] = { nullptr, nullptr };
+    tonechain::BypassCrossfade toneChainFade; // audio thread only: ramped bypass (PLG-M1)
     juce::AudioBuffer<float> toneChainMono;   // 1ch, L+R summed to feed the (mono) loop engines
 
     // RT-owned loopback measurement state. Cross-thread request/result lives in AudioState.

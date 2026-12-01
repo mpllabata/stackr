@@ -46,6 +46,21 @@ namespace pluginscan
     int runScanChild (const ScanArgs& args);
 
     //==========================================================================
+    /** How long one out-of-process probe may run before it is abandoned. Plugins that raise a licence/login
+        dialog (iLok, Native Access, ...) sit there until someone clicks, so keep it short enough that a scan
+        isn't stuck for minutes but long enough for a cold first load of a big plugin. (PLG-M7) */
+    inline constexpr int licenceDialogWaitMs = 40000;
+
+    /** CPU architectures found in a bundle's main executable. */
+    enum Arch : int { archUnknown = 0, archArm64 = 1, archX86_64 = 2 };
+    /** Bitmask of Arch for a Mach-O file (thin or universal); 0 if it is not one. */
+    int machOArchitectures (const juce::File& binary);
+    /** Architectures of a .component/.vst3 bundle (its first file in Contents/MacOS); 0 if unknown. */
+    int bundleArchitectures (const juce::File& bundle);
+    /** True when the bundle is known to contain Intel code only and the host is arm64: it can never load in-process. */
+    bool isIntelOnlyForHost (const juce::File& bundle, bool hostIsArm64);
+
+    //==========================================================================
     /** Persisted list of plugins that crashed / hung / failed the out-of-process probe. Thread-safe. */
     class Blacklist
     {
@@ -77,8 +92,10 @@ namespace pluginscan
     {
         bool ok = false;               // child exited cleanly with a valid result
         bool timedOut = false;
-        bool crashed = false;          // died/produced nothing (signal, hang, garbage): blacklist-worthy.
-                                       // !ok && !timedOut && !crashed => transient (not persisted).
+        bool crashed = false;          // died/produced nothing (signal, garbage): blacklist-worthy.
+        bool intelOnly = false;        // Intel-only plugin in an arm64 host: not a crash, never probed, never blacklisted.
+                                       // A timeout (timedOut) is its own class: usually a licence dialog, not a crash.
+                                       // !ok && !timedOut && !crashed && !intelOnly => transient (not persisted).
         juce::String error;
         juce::OwnedArray<juce::PluginDescription> types;
     };
@@ -92,8 +109,15 @@ namespace pluginscan
         /** Default builder relaunches this executable. Tests inject their own. */
         explicit ChildScanner (CommandBuilder builder = {});
 
+        /** `hostIsArm64` is injectable for tests; the default is this build's architecture. */
         ScanOutcome scan (const ScanArgs& args, int timeoutMs,
-                          const std::atomic<bool>* cancel = nullptr) const;
+                          const std::atomic<bool>* cancel = nullptr,
+                          bool hostIsArm64 = kHostIsArm64) const;
+#if defined (__arm64__) || defined (__aarch64__)
+        static constexpr bool kHostIsArm64 = true;
+#else
+        static constexpr bool kHostIsArm64 = false;
+#endif
 
         static juce::StringArray defaultCommand (const ScanArgs& args);
 
@@ -144,7 +168,7 @@ namespace pluginscan
         juce::KnownPluginList& knownList;
         Blacklist& blacklist;
         ChildScanner scanner;
-        int timeoutMs = 120000;   // generous: a cold first scan of a big plugin can be slow
+        int timeoutMs = licenceDialogWaitMs;
         std::atomic<bool> busy { false };
         std::unique_ptr<Job> job;
         std::atomic<bool> cancelFlag { false };

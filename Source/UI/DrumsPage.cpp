@@ -1,4 +1,5 @@
 #include "DrumsPage.h"
+#include "../Audio/PluginIdentity.h"
 #include "CreditsView.h"
 #include "Theme.h"
 
@@ -826,15 +827,17 @@ void DrumsPage::refreshSource()
 {
     const bool sel = ctl.instrumentSelected();
     const auto name = ctl.instrumentName();
+    const auto savedId = ctl.instrumentId();
     instruments = ctl.availableInstruments();
     pluginBox.clear (juce::dontSendNotification);
     int selected = 0;
     for (size_t i = 0; i < instruments.size(); ++i)
     {
         pluginBox.addItem (instruments[i].name + " (" + instruments[i].pluginFormatName + ")", (int) i + 1);
-        if (name.isNotEmpty() && instruments[i].name == name)
-            selected = (int) i + 1;
     }
+    // APP-L15: by identifier -- the AU and the VST3 of one plug-in share a display name.
+    if (const int idx = plugin_identity::indexOfId (instruments, savedId); idx >= 0)
+        selected = idx + 1;
     if (selected > 0)
         pluginBox.setSelectedId (selected, juce::dontSendNotification);
     else if (name.isNotEmpty())

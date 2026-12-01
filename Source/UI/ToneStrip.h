@@ -4,6 +4,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include "../Audio/AudioEngine.h"
+#include "../Audio/ToneChainPlugins.h"
 #include "../Tone/ToneLibrary.h"
 #include "../Tone/ToneList.h"
 #include "../Tone/ToneSwitcher.h"
@@ -14,15 +15,19 @@
 
 //==============================================================================
 /**
-    ToneStrip -- slim row hosting Guitar Rig 7 in the InputPluginChain.
+    ToneStrip -- slim row hosting ONE guitar plugin (any scanned AU/VST3 effect; Guitar Rig 7 is a quick pick)
+    in the InputPluginChain.
 
-    [ Load Guitar Rig 7 | <name> ] [Open] [Bypass] [x] <status message>
+    [ Choose plugin... | <name> ] [Open] [Bypass] [x] <status message>
 
-    Message thread only. Probes GR7 by file in a child process (crash-safe, see PluginScan.h), keeps the
+    Message thread only. Plugins are probed in a child process (crash-safe, see PluginScan.h), keeps the
     plugin editor in a separate window, drives AudioEngine::setToneChainEnabled
     and persists the chain state in the app settings:
       "toneChainState"    base64 of InputPluginChain::saveState()
       "toneChainBypassed" bool
+      "toneChainPluginId" PluginDescription::createIdentifierString() of the plugin (settings from before the
+                          picker have only the state blob: the id is derived from it on first start)
+      "toneChainLoading"  crash-guard marker, present only while the plugin loads/restores (PLG-H2)
       "toneListState"     ToneList::serialise() (active tone list + position)
       "toneQuantize", "toneWrap" bool
     Tones (M5): snapshots of the whole chain, one file each in ~/Library/Application Support/Stackr/Tones;
@@ -97,6 +102,10 @@ private:
     void restoreToneSettings();
     const Tone* findTone (const juce::String& id) const;
 
+    void showPicker();
+    void chooseEffect (const juce::PluginDescription& description);
+    void scanThen (std::function<void()> next);
+    void persistKnownPlugins();
     void loadGuitarRig();
     void probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index,
                         const juce::String& lastError);
@@ -107,6 +116,7 @@ private:
     void closeEditor();
     void setBypassed (bool shouldBypass);
     void restoreFromSettings();
+    void holdSavedChain (const juce::String& pluginName, const juce::String& why);
     void saveToSettings();
     /** Debounced (2 s idle) saveToSettings(); the tone-apply path uses this so it never blocks the message thread. */
     void scheduleSave();
@@ -123,7 +133,7 @@ private:
 
     AudioEngine& audioEngine;
 
-    juce::TextButton loadButton { "Load Guitar Rig 7" };
+    juce::TextButton loadButton { "Choose plugin..." };
     juce::TextButton openButton { "Open" };
     juce::TextButton removeButton { juce::String::fromUTF8 ("\xC3\x97") };
     juce::TextButton retryButton { "Retry" };   // shown only when the plugin was blacklisted
@@ -132,6 +142,7 @@ private:
     juce::TextButton tonesButton { "Tones" };
     juce::Label messageLabel;
 
+    tonechain::LoadGuard guard { nullptr };
     ToneLibrary toneLibrary { ToneLibrary::defaultFolder() };
     std::vector<Tone> tones;
     ToneList toneList;
@@ -143,6 +154,12 @@ private:
     std::unique_ptr<EditorWindow> editorWindow;
     bool loading = false;
     bool bypassed = false;
+    bool scanning = false;
+    // PLG-M4/H2: the saved chain could not be loaded (plugin missing, blocked, or the last launch died loading it).
+    // It stays in the settings, untouched, until the user removes it or loads something else.
+    bool heldSaved = false;
+    juce::String heldName;
+    juce::String lastPickedFile;   // fileOrIdentifier of the last picked plugin (for Retry after a scanner block)
 
     JUCE_DECLARE_WEAK_REFERENCEABLE (ToneStrip)
 

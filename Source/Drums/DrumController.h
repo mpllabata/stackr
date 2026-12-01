@@ -129,6 +129,8 @@ public:
     void useBuiltInKit();
     void usePluginAgain();                                                    ///< re-select the chosen plugin (after the built-in kit)
     void chooseInstrument (const juce::PluginDescription& d);
+    /** createIdentifierString() of the chosen plugin ("" when none): the stable way to find it in a list (APP-L15). */
+    juce::String instrumentId() const;
     juce::String instrumentName() const;                                      ///< "" when none chosen
     const juce::String& instrumentStatus() const noexcept { return instrumentMessage; }   ///< "" ok / loading / error text
     bool instrumentLoading() const noexcept { return instrumentLoadingNow; }

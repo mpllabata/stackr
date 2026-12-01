@@ -203,6 +203,14 @@ public:
     void restoreStateAsync (const void* data, size_t size,
                             std::function<void (int loaded, int skipped)> done = {});
 
+    /** Main buses only (PLG-M2: sidechain/aux buses are never fed, so they are disabled) and a layout negotiated for
+        the plugin (PLG-H3): stereo/stereo, then mono/mono, mono/stereo, stereo/mono; else the plugin's own default.
+        Message thread, before the plugin is prepared. Public so tests can check what a plugin ends up with. */
+    static void configureBuses (juce::AudioProcessor& processor);
+
+    /** Name of the first plugin in `preset` that cannot be loaded now (blacklisted or no longer installed); "" if all can. */
+    juce::String firstUnavailablePlugin (const Preset& preset) const;
+
     //==========================================================================
     // Test hooks (message thread). Insert an in-process processor at the end of the chain.
     NodeID addProcessorForTesting (std::unique_ptr<juce::AudioProcessor> processor);

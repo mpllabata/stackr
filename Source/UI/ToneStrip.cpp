@@ -2,14 +2,24 @@
 
 namespace
 {
-    const char* const keyState    = "toneChainState";
-    const char* const keyBypassed = "toneChainBypassed";
+    using tonechain::keyState;
+    using tonechain::keyBypassed;
     const char* const keyToneList = "toneListState";
     const char* const keyQuantize = "toneQuantize";
     const char* const keyWrap     = "toneWrap";
 
-    const char* const gr7Component = "/Library/Audio/Plug-Ins/Components/Guitar Rig 7.component";
-    const char* const gr7Vst3      = "/Library/Audio/Plug-Ins/VST3/Guitar Rig 7.vst3";
+    // Where Guitar Rig 7 (Pro and Player both install under this name) lives when it has not been scanned yet.
+    const char* const gr7Paths[] = { "/Library/Audio/Plug-Ins/Components/Guitar Rig 7.component",
+                                     "/Library/Audio/Plug-Ins/VST3/Guitar Rig 7.vst3",
+                                     "~/Library/Audio/Plug-Ins/Components/Guitar Rig 7.component",
+                                     "~/Library/Audio/Plug-Ins/VST3/Guitar Rig 7.vst3" };
+
+    juce::File gr7File (const juce::String& path)
+    {
+        return path.startsWith ("~/")
+                 ? juce::File::getSpecialLocation (juce::File::userHomeDirectory).getChildFile (path.substring (2))
+                 : juce::File (path);
+    }
 
     /** Prefer an audio effect, then a music effect, never an instrument. */
     const juce::PluginDescription* pickEffect (const juce::OwnedArray<juce::PluginDescription>& types)
@@ -109,6 +119,11 @@ private:
 //==============================================================================
 ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
 {
+    guard = tonechain::LoadGuard (audioEngine.getUserSettings());
+    if (auto* settings = audioEngine.getUserSettings(); settings != nullptr && audioEngine.getInputPluginChain().getKnownPlugins().getNumTypes() == 0)
+        if (auto xml = juce::parseXML (settings->getValue ("drumKnownPlugins")))   // one scan result shared with the drums page
+            audioEngine.getInputPluginChain().restoreKnownPlugins (*xml);
+
     backend = std::make_unique<ChainBackend> (audioEngine, this);
     audioEngine.getInputPluginChain().onBeforeTeardown = [this] { closeEditor(); }; // editor must not outlive its plugin
     switcher = std::make_unique<ToneSwitcher> (*backend, toneList,
@@ -124,8 +139,18 @@ ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
         if (! ok && ! switcher->hasPending() && switcher->getAppliedId().isNotEmpty())
             toneList.goToId (switcher->getAppliedId()); // the old sound is still playing: say so
 
-        showMessage (ok ? juce::String() : "Tone '" + tone.name + "' could not be applied", ! ok);
+        // A tone made with another plugin: say which one is missing instead of a bare failure.
+        const auto missing = ok ? juce::String() : audioEngine.getInputPluginChain().firstUnavailablePlugin (tone.preset);
+        showMessage (ok ? juce::String()
+                        : missing.isNotEmpty() ? "Tone '" + tone.name + "' needs " + missing + ", which is not available"
+                                               : "Tone '" + tone.name + "' could not be applied", ! ok);
         messageLabel.setTooltip (ok ? "Last tone switch was silent for " + juce::String (silentMs, 0) + " ms" : juce::String());
+        refresh();
+    };
+
+    switcher->onGaveUp = [this] (const Tone& tone)   // APP-L5: one clear message, no endless retry/toast loop
+    {
+        showMessage ("Tone '" + tone.name + "' did not apply: the plugin is not responding. Press the pedal to try again", true);
         refresh();
     };
 
@@ -152,7 +177,7 @@ ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
     messageLabel.setMinimumHorizontalScale (0.8f);
     addAndMakeVisible (messageLabel);
 
-    loadButton.onClick   = [this] { loadGuitarRig(); };
+    loadButton.onClick   = [this] { showPicker(); };
     openButton.onClick   = [this] { openEditor(); };
     removeButton.onClick = [this] { removePlugin(); };
     bypassButton.onClick = [this] { setBypassed (bypassButton.getToggleState()); };
@@ -220,14 +245,18 @@ void ToneStrip::refresh()
 
     if (loading)
         loadButton.setButtonText ("Loading...");
+    else if (scanning)
+        loadButton.setButtonText ("Scanning...");
     else if (loaded)
-        loadButton.setButtonText (getPlugin() != nullptr ? getPlugin()->getName() : juce::String ("Guitar Rig 7"));
+        loadButton.setButtonText (getPlugin() != nullptr ? getPlugin()->getName() : juce::String ("Plugin"));
+    else if (heldSaved)
+        loadButton.setButtonText ("missing: " + heldName);
     else
-        loadButton.setButtonText ("Load Guitar Rig 7");
+        loadButton.setButtonText ("Choose plugin...");
 
-    loadButton.setEnabled (! loading && ! loaded);
+    loadButton.setEnabled (! loading && ! scanning && ! loaded);
     openButton.setEnabled (loaded);
-    removeButton.setEnabled (loaded && ! loading);
+    removeButton.setEnabled ((loaded || heldSaved) && ! loading);
     bypassButton.setEnabled (loaded);
     bypassButton.setToggleState (bypassed, juce::dontSendNotification);
     saveToneButton.setEnabled (loaded && ! loading);
@@ -616,38 +645,165 @@ void ToneStrip::restoreToneSettings()
 }
 
 //==============================================================================
+// Plugin picker (B4: PLG-H1 / APP-H3). Offers every scanned, non-blacklisted AU/VST3 EFFECT; Guitar Rig 7 stays a
+// quick pick. The first time (empty list) it scans in the child-process scanner, then opens the menu.
+void ToneStrip::showPicker()
+{
+    if (loading || scanning || hasPlugin())
+        return;
+
+    auto& chain = audioEngine.getInputPluginChain();
+    const auto effects = tonechain::pickableEffects (chain.getKnownPlugins(), chain.getBlacklist());
+
+    bool gr7OnDisk = false;
+    for (auto* path : gr7Paths)
+        gr7OnDisk = gr7OnDisk || gr7File (path).exists();
+
+    if (effects.empty() && ! gr7OnDisk)
+    {
+        scanThen ([this] { showPicker(); });
+        return;
+    }
+
+    constexpr int idGr7 = 1, idRescan = 2, idFirstPlugin = 100;
+    juce::PopupMenu menu;
+    const auto* gr7 = tonechain::findGuitarRig (effects);
+
+    if (gr7 != nullptr || gr7OnDisk)
+        menu.addItem (idGr7, "Guitar Rig 7  (quick pick)");
+    if (! effects.empty())
+    {
+        if (gr7 != nullptr || gr7OnDisk)
+            menu.addSeparator();
+        for (size_t i = 0; i < effects.size(); ++i)
+            menu.addItem (idFirstPlugin + (int) i, effects[i].name + "  (" + effects[i].pluginFormatName + ")");
+        menu.addSeparator();
+    }
+    menu.addItem (idRescan, "Rescan plugins...");
+
+    juce::WeakReference<ToneStrip> weakSelf (this);
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (loadButton),
+        [weakSelf, effects, idGr7, idRescan, idFirstPlugin] (int result)
+        {
+            auto* self = weakSelf.get();
+            if (self == nullptr || result == 0)
+                return;
+
+            if (result == idRescan)
+                self->scanThen ([weakSelf] { if (auto* s2 = weakSelf.get()) s2->showPicker(); });
+            else if (result == idGr7)
+            {
+                if (const auto* d = tonechain::findGuitarRig (effects))
+                    self->chooseEffect (*d);
+                else
+                    self->loadGuitarRig();
+            }
+            else if (result >= idFirstPlugin && (size_t) (result - idFirstPlugin) < effects.size())
+                self->chooseEffect (effects[(size_t) (result - idFirstPlugin)]);
+        });
+}
+
+void ToneStrip::scanThen (std::function<void()> next)
+{
+    if (scanning)
+        return;
+
+    scanning = true;
+    showMessage ("Scanning plugins (safe mode)...", false);
+    refresh();
+
+    juce::WeakReference<ToneStrip> weakSelf (this);
+    audioEngine.getInputPluginChain().scanForPluginsAsync (false,
+        [weakSelf] (const juce::String& current)
+        {
+            if (auto* self = weakSelf.get())
+                self->showMessage ("Scanning " + juce::File (current).getFileNameWithoutExtension() + "...", false);
+        },
+        [weakSelf, next = std::move (next)] (int added, int skipped)
+        {
+            auto* self = weakSelf.get();
+            if (self == nullptr)
+                return;
+
+            self->scanning = false;
+            self->persistKnownPlugins();
+            self->showMessage (juce::String (added) + " plugin(s) found" + (skipped > 0 ? ", " + juce::String (skipped)
+                                   + " skipped (blocked, timed out waiting for a licence dialog, or Intel-only)" : juce::String()), false);
+            self->refresh();
+            if (next)
+                next();
+        });
+}
+
+void ToneStrip::persistKnownPlugins()
+{
+    if (auto* settings = audioEngine.getUserSettings())
+        if (auto xml = audioEngine.getInputPluginChain().knownPluginsToXml())
+        {
+            settings->setValue ("drumKnownPlugins", xml->toString (juce::XmlElement::TextFormat().singleLine().withoutHeader()));
+            settings->saveIfNeeded();
+        }
+}
+
+void ToneStrip::chooseEffect (const juce::PluginDescription& description)
+{
+    if (loading || hasPlugin())
+        return;
+
+    auto& blacklist = audioEngine.getInputPluginChain().getBlacklist();
+    lastPickedFile = description.fileOrIdentifier;
+
+    if (blacklist.contains (description.fileOrIdentifier))
+    {
+        showMessage (description.name + " crashed or timed out in the plugin scanner and is blocked - press Retry to try again", true);
+        retryButton.setVisible (true);
+        resized();
+        return;
+    }
+
+    loading = true;
+    showMessage ("Loading " + description.name + " (" + description.pluginFormatName + ")...", false);
+    refresh();
+    loadProbed (description);
+}
+
+// Guitar Rig 7 that has not been scanned yet: probe its bundle in a child process, then load it like any pick.
 void ToneStrip::loadGuitarRig()
 {
     if (loading || hasPlugin())
         return;
 
-    juce::File file (gr7Component);
-    if (! file.exists())
-        file = juce::File (gr7Vst3);
+    auto& blacklist = audioEngine.getInputPluginChain().getBlacklist();
 
-    if (! file.exists())
+    // Candidates in preference order; blacklisted ones (crashed/hung the scanner) are skipped.
+    std::vector<juce::File> candidates;
+    bool any = false;
+    for (auto* path : gr7Paths)
+    {
+        const auto f = gr7File (path);
+        if (! f.exists())
+            continue;
+        any = true;
+        if (! blacklist.contains (f.getFullPathName()))
+            candidates.push_back (f);
+    }
+
+    if (! any)
     {
         showMessage ("Guitar Rig 7 not found in /Library/Audio/Plug-Ins (Components or VST3)", true);
         return;
     }
 
-    auto& chain = audioEngine.getInputPluginChain();
-    auto& blacklist = chain.getBlacklist();
-
-    // Candidates in preference order; blacklisted ones (crashed/hung the scanner) are skipped.
-    std::vector<juce::File> candidates;
-    for (auto* path : { gr7Component, gr7Vst3 })
-        if (juce::File (path).exists() && ! blacklist.contains (juce::File (path).getFullPathName()))
-            candidates.emplace_back (path);
-
     if (candidates.empty())
     {
+        lastPickedFile = gr7File (gr7Paths[0]).getFullPathName();
         showMessage ("Guitar Rig 7 crashed the plugin scanner and is blocked - press Retry to try again", true);
         retryButton.setVisible (true);
         resized();
         return;
     }
 
+    lastPickedFile = candidates.front().getFullPathName();
     loading = true;
     showMessage ("Scanning Guitar Rig 7 (safe mode)...", false);
     refresh();
@@ -698,21 +854,25 @@ void ToneStrip::loadProbed (const juce::PluginDescription& probed)
 {
     auto& chain = audioEngine.getInputPluginChain();
     juce::WeakReference<ToneStrip> weakSelf (this);
-    chain.addPluginAsync (probed, [weakSelf] (InputPluginChain::NodeID id, const juce::String& error)
+    const auto name = probed.name;
+    guard.arm (name);   // PLG-H2: removed once the plugin is up; a crash in between is caught at the next start
+    chain.addPluginAsync (probed, [weakSelf, name] (InputPluginChain::NodeID id, const juce::String& error)
     {
         auto* self = weakSelf.get();
         if (self == nullptr)
             return;
 
+        self->guard.disarm();
         self->loading = false;
 
         if (id.uid == 0)
         {
-            self->showMessage ("Could not load Guitar Rig 7: " + error, true);
+            self->showMessage ("Could not load " + name + ": " + error, true);
         }
         else
         {
             self->bypassed = false;
+            self->heldSaved = false;
             self->audioEngine.setToneChainEnabled (true);
             self->showMessage ({}, false);
             self->saveToSettings();
@@ -725,16 +885,32 @@ void ToneStrip::loadProbed (const juce::PluginDescription& probed)
 void ToneStrip::retryScan()
 {
     auto& blacklist = audioEngine.getInputPluginChain().getBlacklist();
-    blacklist.remove (juce::File (gr7Component).getFullPathName());
-    blacklist.remove (juce::File (gr7Vst3).getFullPathName());
+    if (lastPickedFile.isNotEmpty())
+        blacklist.remove (lastPickedFile);
+    for (auto* path : gr7Paths)
+        blacklist.remove (gr7File (path).getFullPathName());
+
     retryButton.setVisible (false);
     resized();
-    loadGuitarRig();
+
+    if (heldSaved)   // the saved chain is still in the settings: try to restore it again
+    {
+        heldSaved = false;
+        restoreFromSettings();
+        return;
+    }
+    showPicker();
 }
 
 //==============================================================================
 void ToneStrip::removePlugin()
 {
+    if (switchInFlight())   // APP-L4: a tone switch is mid-mute / mid-load; removing the plugin now would race it
+    {
+        showMessage ("A tone switch is in progress - try again in a moment", true);
+        return;
+    }
+
     closeEditor(); // the editor must die before its processor
 
     auto& chain = audioEngine.getInputPluginChain();
@@ -743,7 +919,12 @@ void ToneStrip::removePlugin()
     for (auto id : chain.getChainOrder())
         chain.removePlugin (id);
 
+    // The user asked for this: now (and only now) the saved chain may be dropped from the settings.
+    heldSaved = false;
+    heldName = {};
     bypassed = false;
+    retryButton.setVisible (false);
+    resized();
     showMessage ({}, false);
     saveToSettings();
     refresh();
@@ -818,19 +999,32 @@ void ToneStrip::saveToSettings()
     if (settings == nullptr)
         return;
 
-    if (hasPlugin())
+    const bool has = hasPlugin();
+    juce::MemoryBlock block;
+    juce::String id;
+    if (has)
     {
-        const auto block = audioEngine.getInputPluginChain().saveState();
-        settings->setValue (keyState, block.toBase64Encoding());
-        settings->setValue (keyBypassed, bypassed);
-    }
-    else
-    {
-        settings->removeValue (keyState);
-        settings->removeValue (keyBypassed);
+        block = audioEngine.getInputPluginChain().saveState();
+        if (auto* instance = dynamic_cast<juce::AudioPluginInstance*> (getPlugin()))
+            id = tonechain::pluginId (instance->getPluginDescription());
+        heldSaved = false;
     }
 
-    settings->saveIfNeeded();
+    // PLG-M4: with no plugin loaded because it is missing/blocked, the saved chain stays exactly as it was.
+    tonechain::saveChain (*settings, has, block, id, bypassed, heldSaved);
+}
+
+// The saved chain could not be loaded: keep it in the settings, show why, offer Retry / x (forget).
+void ToneStrip::holdSavedChain (const juce::String& pluginName, const juce::String& why)
+{
+    heldSaved = true;
+    heldName = pluginName.isEmpty() ? juce::String ("plugin") : pluginName;
+    bypassed = false;
+    audioEngine.setToneChainEnabled (false);
+    showMessage (why, true);
+    retryButton.setVisible (true);
+    resized();
+    refresh();
 }
 
 void ToneStrip::restoreFromSettings()
@@ -838,6 +1032,9 @@ void ToneStrip::restoreFromSettings()
     auto* settings = audioEngine.getUserSettings();
     if (settings == nullptr)
         return;
+
+    // PLG-H2: if the previous launch ended while the plugin was loading, do not load it again automatically.
+    const auto crashedWhileLoading = tonechain::LoadGuard::takeStale (*settings);
 
     const auto encoded = settings->getValue (keyState);
     if (encoded.isEmpty())
@@ -847,36 +1044,50 @@ void ToneStrip::restoreFromSettings()
     if (! block.fromBase64Encoding (encoded) || block.getSize() == 0)
         return;
 
+    tonechain::savedPluginId (*settings);   // migration: settings from before the picker get their plugin id now
+    const auto savedName = tonechain::savedPluginName (*settings);
+
+    if (crashedWhileLoading.isNotEmpty())
+    {
+        holdSavedChain (savedName.isNotEmpty() ? savedName : crashedWhileLoading,
+                        "Stackr closed while loading " + crashedWhileLoading
+                            + ": tone chain bypassed. Retry to load it, or x to remove it");
+        return;
+    }
+
     bypassed = settings->getBoolValue (keyBypassed, false);
     loading = true;
     showMessage ("Restoring tone chain...", false);
     refresh();
 
+    guard.arm (savedName);
     juce::WeakReference<ToneStrip> weakSelf (this);
     audioEngine.getInputPluginChain().restoreStateAsync (block.getData(), block.getSize(),
-        [weakSelf] (int loaded, int)
+        [weakSelf, savedName] (int loaded, int)
         {
             auto* self = weakSelf.get();
             if (self == nullptr)
                 return;
 
+            self->guard.disarm();
             self->loading = false;
             self->audioEngine.setToneChainEnabled (loaded > 0 && ! self->bypassed);
-            auto& bl = self->audioEngine.getInputPluginChain().getBlacklist();
-            const bool blocked = loaded == 0 && (bl.contains (juce::File (gr7Component).getFullPathName())
-                                                 || bl.contains (juce::File (gr7Vst3).getFullPathName()));
-            self->showMessage (loaded > 0 ? juce::String()
-                               : blocked ? juce::String ("Saved plugin is blocked (it crashed the scanner) - press Retry")
-                                         : juce::String ("Saved plugin not found"),
-                               loaded == 0);
-            if (blocked)
+
+            if (loaded > 0)
             {
-                self->retryButton.setVisible (true);
-                self->resized();
+                self->heldSaved = false;
+                self->showMessage ({}, false);
+                self->refresh();
+                return;
             }
-            if (loaded == 0)
-                self->bypassed = false;
-            self->refresh();
+
+            auto& bl = self->audioEngine.getInputPluginChain().getBlacklist();
+            const auto preset = tonechain::savedPreset (*self->audioEngine.getUserSettings());
+            const bool blocked = ! preset.slots.empty() && bl.contains (preset.slots.front().description.fileOrIdentifier);
+            self->lastPickedFile = preset.slots.empty() ? juce::String() : preset.slots.front().description.fileOrIdentifier;
+            self->holdSavedChain (savedName,
+                                  blocked ? "missing: " + savedName + " is blocked (it crashed or timed out in the scanner) - Retry"
+                                          : "missing: " + savedName + " (saved chain kept) - install or authorise it, then Retry");
         });
 }
 

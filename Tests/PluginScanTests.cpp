@@ -6,6 +6,7 @@
 
 #include <cassert>
 #include <cstdio>
+#include <vector>
 
 using namespace pluginscan;
 
@@ -156,12 +157,81 @@ void testChildScanner()
     ChildScanner hang ([] (const ScanArgs&) { return juce::StringArray { "/bin/sleep", "30" }; });
     const auto t0 = juce::Time::getMillisecondCounter();
     auto to = hang.scan ({ "VST3", "/x", {} }, 300);
-    assert (to.timedOut && to.crashed && ! to.ok);
+    // PLG-M7: a timeout is its own class (usually a licence dialog), NOT a crash.
+    assert (to.timedOut && ! to.crashed && ! to.intelOnly && ! to.ok);
+    assert (to.error.containsIgnoreCase ("timed out") && ! to.error.containsIgnoreCase ("crash"));
     assert (juce::Time::getMillisecondCounter() - t0 < 5000);
 
     // Missing executable.
     ChildScanner none ([] (const ScanArgs&) { return juce::StringArray { "stackr-no-such-exe" }; });
     assert (! none.scan ({ "VST3", "/x", {} }, 2000).ok);
+}
+
+// Writes a minimal Mach-O header: thin (cputype) or universal (list of cputypes).
+juce::File makeBundle (const juce::String& ext, const std::vector<unsigned>& cpuTypes, bool universal)
+{
+    auto bundle = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("StackrArch", ext, false);
+    auto exe = bundle.getChildFile ("Contents/MacOS/" + bundle.getFileNameWithoutExtension());
+    exe.getParentDirectory().createDirectory();
+
+    juce::MemoryBlock mb;
+    const auto be = [&mb] (unsigned v) { for (int sh = 24; sh >= 0; sh -= 8) { char c = (char) ((v >> sh) & 0xff); mb.append (&c, 1); } };
+    const auto le = [&mb] (unsigned v) { for (int sh = 0; sh <= 24; sh += 8) { char c = (char) ((v >> sh) & 0xff); mb.append (&c, 1); } };
+
+    if (universal)
+    {
+        be (0xCAFEBABEu);
+        be ((unsigned) cpuTypes.size());
+        for (auto t : cpuTypes) { be (t); be (0); be (0x1000); be (0x1000); be (14); }
+    }
+    else
+    {
+        le (0xFEEDFACFu);
+        le (cpuTypes.front());
+        for (int i = 0; i < 6; ++i) le (0);
+    }
+    exe.replaceWithData (mb.getData(), mb.getSize());
+    return bundle;
+}
+
+// PLG-M7: Intel-only plug-ins in an arm64 host are reported as such (never spawned, never "crashed").
+void testIntelOnlyClassification()
+{
+    const unsigned arm = 0x0100000Cu, x86 = 0x01000007u;
+    auto intel = makeBundle (".vst3", { x86 }, false);
+    auto arm1  = makeBundle (".vst3", { arm }, false);
+    auto uni   = makeBundle (".component", { x86, arm }, true);
+
+    assert (machOArchitectures (intel.getChildFile ("Contents/MacOS/" + intel.getFileNameWithoutExtension())) == archX86_64);
+    assert (bundleArchitectures (intel) == archX86_64);
+    assert (bundleArchitectures (arm1) == archArm64);
+    assert (bundleArchitectures (uni) == (archArm64 | archX86_64));
+    assert (bundleArchitectures (juce::File ("/definitely/not/here.vst3")) == archUnknown);
+
+    assert (isIntelOnlyForHost (intel, true));
+    assert (! isIntelOnlyForHost (intel, false));   // an Intel host runs it natively
+    assert (! isIntelOnlyForHost (arm1, true));
+    assert (! isIntelOnlyForHost (uni, true));      // universal has an arm64 slice
+
+    int launches = 0;
+    ChildScanner scanner ([&launches] (const ScanArgs&) { ++launches; return juce::StringArray { "/usr/bin/true" }; });
+    auto o = scanner.scan ({ "VST3", intel.getFullPathName(), {} }, 5000, nullptr, true);
+    assert (! o.ok && o.intelOnly && ! o.crashed && ! o.timedOut && launches == 0);
+    assert (o.error.containsIgnoreCase ("intel"));
+
+    // Arm64 / unknown bundles still go to the child.
+    scanner.scan ({ "VST3", arm1.getFullPathName(), {} }, 5000, nullptr, true);
+    assert (launches == 1);
+
+    // Crash vs timeout vs intel are three distinct classes.
+    ChildScanner crash ([] (const ScanArgs&) { return juce::StringArray { "/bin/sh", "-c", "kill -SEGV $$" }; });
+    auto c = crash.scan ({ "VST3", "/x", {} }, 20000);
+    assert (c.crashed && ! c.timedOut && ! c.intelOnly);
+
+    // The licence-dialog wait is a sane, named constant.
+    assert (licenceDialogWaitMs >= 10000 && licenceDialogWaitMs <= 60000);
+
+    for (auto& f : { intel, arm1, uni }) f.deleteRecursively();
 }
 
 void pump (const bool& flag, int maxMs)
@@ -295,6 +365,7 @@ int main (int argc, char** argv)
     testResultRoundTrip();
     testBlacklist();
     testChildScanner();
+    testIntelOnlyClassification();
     testScannerBlacklistsFailure();
 
     std::printf ("PluginScanTests: all checks passed\n");

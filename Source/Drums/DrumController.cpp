@@ -458,6 +458,12 @@ void DrumController::saveKnownPlugins()
     props->saveIfNeeded();
 }
 
+juce::String DrumController::instrumentId() const
+{
+    juce::PluginDescription d;
+    return parseDescription (current.instrument.pluginXml, d) ? d.createIdentifierString() : juce::String();
+}
+
 juce::String DrumController::instrumentName() const
 {
     juce::PluginDescription d;

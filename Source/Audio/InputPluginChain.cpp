@@ -177,10 +177,53 @@ void InputPluginChain::scanFileAsync (const juce::File& file,
 }
 
 //==============================================================================
+void InputPluginChain::configureBuses (juce::AudioProcessor& p)
+{
+    using Set = juce::AudioChannelSet;
+
+    const auto mainSetFor = [] (int channels) { return channels == 1 ? Set::mono() : Set::stereo(); };
+
+    auto layoutFor = [&] (int inCh, int outCh)
+    {
+        auto layout = p.getBusesLayout();
+        // Aux/sidechain buses: off. Nothing ever feeds them and a plugin that auto-detects a sidechain would gate on silence.
+        for (int i = 1; i < layout.inputBuses.size(); ++i)  layout.inputBuses.getReference (i)  = Set::disabled();
+        for (int i = 1; i < layout.outputBuses.size(); ++i) layout.outputBuses.getReference (i) = Set::disabled();
+        if (layout.inputBuses.size() > 0)  layout.inputBuses.getReference (0)  = mainSetFor (inCh);
+        if (layout.outputBuses.size() > 0) layout.outputBuses.getReference (0) = mainSetFor (outCh);
+        return layout;
+    };
+
+    // The plugin's default main layout may be perfectly fine as it is (e.g. a surround-only unit): only
+    // fall back to it if none of the candidates is accepted.
+    static constexpr int candidates[][2] = { { 2, 2 }, { 1, 1 }, { 1, 2 }, { 2, 1 } };
+    for (const auto& c : candidates)
+    {
+        auto layout = layoutFor (c[0], c[1]);
+        if (p.checkBusesLayoutSupported (layout) && p.setBusesLayout (layout))
+            return;
+    }
+
+    // Keep the default main layout but still switch the aux buses off when allowed.
+    auto layout = p.getBusesLayout();
+    for (int i = 1; i < layout.inputBuses.size(); ++i)  layout.inputBuses.getReference (i)  = Set::disabled();
+    for (int i = 1; i < layout.outputBuses.size(); ++i) layout.outputBuses.getReference (i) = Set::disabled();
+    if (p.checkBusesLayoutSupported (layout))
+        p.setBusesLayout (layout);
+}
+
+juce::String InputPluginChain::firstUnavailablePlugin (const Preset& preset) const
+{
+    for (const auto& slot : preset.slots)
+        if (blacklist.contains (slot.description.fileOrIdentifier) || ! formatManager.doesPluginStillExist (slot.description))
+            return slot.description.name;
+    return {};
+}
+
 InputPluginChain::NodeID InputPluginChain::adoptInstance (std::unique_ptr<juce::AudioPluginInstance> instance,
                                                           const PluginSlotState& slot)
 {
-    instance->enableAllBuses();
+    configureBuses (*instance);
 
     if (slot.state.getSize() > 0)
         instance->setStateInformation (slot.state.getData(), (int) slot.state.getSize());
@@ -323,18 +366,33 @@ void InputPluginChain::connectChainInOrder()
     for (const auto& connection : graph.getConnections())
         graph.removeConnection (connection, UK::none);
 
+    // Channel counts differ between plugins (PLG-H3): a mono output feeds BOTH channels of the next stage, and a mono
+    // input takes channel 0 only (the guitar is dual-mono, so summing L+R would add 6 dB). Stereo to stereo as before.
+    const auto channelsOf = [this] (NodeID id, bool inputs)
+    {
+        if (auto* proc = getProcessorForNode (id))
+            return inputs ? proc->getTotalNumInputChannels() : proc->getTotalNumOutputChannels();
+        return 2;
+    };
+
+    const auto connect = [&] (NodeID from, int fromChannels, NodeID to, int toChannels)
+    {
+        for (int ch = 0; ch < juce::jmin (2, toChannels); ++ch)
+            if (fromChannels > 0)
+                graph.addConnection ({ { from, juce::jmin (ch, fromChannels - 1) }, { to, ch } }, UK::none);
+    };
+
     NodeID previous = audioInNodeId;
+    int previousOut = 2;
 
     for (auto nodeId : orderedPluginNodes)
     {
-        for (int ch = 0; ch < 2; ++ch)
-            graph.addConnection ({ { previous, ch }, { nodeId, ch } }, UK::none);
-
+        connect (previous, previousOut, nodeId, channelsOf (nodeId, true));
         previous = nodeId;
+        previousOut = channelsOf (nodeId, false);
     }
 
-    for (int ch = 0; ch < 2; ++ch)
-        graph.addConnection ({ { previous, ch }, { audioOutNodeId, ch } }, UK::none);
+    connect (previous, previousOut, audioOutNodeId, 2);
 
     graph.removeIllegalConnections (UK::none);
     graph.rebuild();
@@ -457,18 +515,15 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
     {
         // Don't tear the working chain down for a tone that can't load: check availability first.
         int unavailable = 0;
-        juce::String firstMissing;
         for (const auto& slot : preset.slots)
             if (blacklist.contains (slot.description.fileOrIdentifier) || ! formatManager.doesPluginStillExist (slot.description))
-            {
-                if (unavailable++ == 0) firstMissing = slot.description.name;
-            }
+                ++unavailable;
 
         if (unavailable > 0)
         {
             SwitchResult r;
             r.skipped = unavailable;
-            r.error = "plugin unavailable: " + firstMissing;
+            r.error = "plugin unavailable: " + firstUnavailablePlugin (preset);
             finish (r, done);
             return;
         }
