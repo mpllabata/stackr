@@ -2,6 +2,8 @@
 #include "../Source/Audio/ClearUndo.h"
 #include "../Source/Audio/ThumbnailFeed.h"
 #include "../Source/Audio/SampleSanitize.h"
+#include "../Source/Audio/OutputSafety.h"
+#include "../Source/Audio/RcSync.h"
 
 #include <algorithm>
 #include <cassert>
@@ -341,6 +343,11 @@ int main()
             assert (nearlyEqual (engine.getLoopBuffer().getSample (0, i), 0.5f));
 
         StereoOutput out (N);
+        // AUD-L1: a gain change ramps across the block, so the first block after 0 -> 0.5 is half way at its midpoint;
+        // settle one block, then the gain is exact.
+        engine.processBlock (nullptr, out.ptrs, 2, N, 1.0f, /*playbackGain*/0.5f, 0.0f);
+        assert (nearlyEqual (out.left[500], 0.125f, 1e-3f));
+        out.fill (0.0f);   // engines add into the output
         engine.processBlock (nullptr, out.ptrs, 2, N, 1.0f, /*playbackGain*/0.5f, 0.0f);
         assert (nearlyEqual (out.left[500], 0.25f));
         assert (nearlyEqual (out.right[500], 0.25f));
@@ -348,6 +355,8 @@ int main()
         assert (nearlyEqual (engine.getLoopBuffer().getSample (0, 500), 0.5f));
 
         StereoOutput zeroOut (N);
+        engine.processBlock (nullptr, zeroOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.0f, 0.0f);   // ramps 0.5 -> 0 over this block
+        zeroOut.fill (0.0f);
         engine.processBlock (nullptr, zeroOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.0f, 0.0f);
         assert (nearlyEqual (zeroOut.left[500], 0.0f));
 
@@ -356,6 +365,8 @@ int main()
         settleOverdubRamp (engine); // 240 samples; position advances, wrap-safe below
         std::vector<float> od ((size_t) N, 0.0f);
         StereoOutput odOut (N);
+        engine.processBlock (od.data(), odOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.5f, 0.0f);   // 0 -> 0.5 ramp
+        odOut.fill (0.0f);
         engine.processBlock (od.data(), odOut.ptrs, 2, N, 1.0f, /*playbackGain*/0.5f, 0.0f);
         assert (nearlyEqual (odOut.left[500], 0.25f));
     }
@@ -1185,6 +1196,243 @@ int main()
         assert (r.from == 480 && r.count == 480);
         r = thumbfeed::next (false, 960, last);
         assert (r.count == 0);
+    }
+
+
+    //==========================================================================
+    // B5 (timing accuracy)
+    //==========================================================================
+    {
+        // Helper: a playing loop of `len` samples of `value`, playhead advanced past the head/declick fades.
+        auto makeLoop = [] (TrackState& st, LoopEngine& e, int len, float value)
+        {
+            (void) st;
+            e.prepare (48000.0, 512);
+            e.startRecording();
+            std::vector<float> base ((size_t) len, value);
+            StereoOutput o (len);
+            e.processBlock (base.data(), o.ptrs, 2, len, 1.0f, 1.0f, 0.0f);
+            e.stopRecordingAndPlay();
+        };
+        auto runTo = [] (TrackState& st, LoopEngine& e, int64_t targetPos, float gain, const MasterTimeline& tl)
+        {
+            std::vector<float> z (50, 0.0f);
+            StereoOutput o (50);
+            int guard = 0;
+            while (st.playbackPos.load() != targetPos && guard++ < 100000)
+                e.processBlock (z.data(), o.ptrs, 2, 50, 1.0f, gain, 0.0f, tl);
+        };
+
+        // ---- AUD-M3: overdub input is written `overdubShift` samples behind the playhead (wraps, ramps). ----
+        {
+            const int L = 1000, R = 30;
+            MasterTimeline tl;
+            tl.overdubShift = R;
+            TrackState st; LoopEngine e (st);
+            makeLoop (st, e, L, 0.0f);
+            e.startOverdub();
+            runTo (st, e, 0, 1.0f, tl);                    // playhead at the loop start; ramp-in settles (zeros in)
+            // settle the punch-in envelope with a stretch of silence, then land exactly on position 0 again
+            {
+                std::vector<float> z (250, 0.0f); StereoOutput o (250);
+                e.processBlock (z.data(), o.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl);
+            }
+            runTo (st, e, 0, 1.0f, tl);
+            assert (st.playbackPos.load() == 0);
+
+            std::vector<float> ramp (100);
+            for (int i = 0; i < 100; ++i) ramp[(size_t) i] = static_cast<float> (i + 1);
+            StereoOutput o (100);
+            e.processBlock (ramp.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl);
+            const float* d = e.getLoopBuffer().getReadPointer (0);
+            // input sample k heard at playhead position k belongs at position k - R (mod L): the block wraps the seam.
+            for (int k = 0; k < 100; ++k)
+                assert (nearlyEqual (d[((k - R) % L + L) % L], static_cast<float> (k + 1)));
+            // and nothing landed unshifted
+            assert (nearlyEqual (d[R + 100], 0.0f));
+
+            // Impulse lands R earlier than where it was played; without compensation it would be R late.
+            TrackState st2; LoopEngine e2 (st2);
+            makeLoop (st2, e2, L, 0.0f);
+            e2.startOverdub();
+            runTo (st2, e2, 0, 1.0f, MasterTimeline{});
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e2.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f); }
+            runTo (st2, e2, 500, 1.0f, MasterTimeline{});
+            std::vector<float> imp (100, 0.0f); imp[10] = 1.0f;
+            StereoOutput o2 (100);
+            e2.processBlock (imp.data(), o2.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, MasterTimeline{});
+            assert (nearlyEqual (e2.getLoopBuffer().getSample (0, 510), 1.0f));       // shift 0: the old, late behaviour
+            TrackState st3; LoopEngine e3 (st3);
+            makeLoop (st3, e3, L, 0.0f);
+            e3.startOverdub();
+            runTo (st3, e3, 0, 1.0f, tl);
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e3.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl); }
+            runTo (st3, e3, 500, 1.0f, tl);
+            StereoOutput o3 (100);
+            e3.processBlock (imp.data(), o3.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl);
+            assert (nearlyEqual (e3.getLoopBuffer().getSample (0, 510 - R), 1.0f));  // compensated: lines up with what was heard
+            assert (nearlyEqual (e3.getLoopBuffer().getSample (0, 510), 0.0f));
+        }
+
+        // AUD-M3: punch-in and punch-out ramps stay continuous when the write position is shifted (including across the wrap).
+        {
+            const int L = 1000, R = 30;
+            MasterTimeline tl; tl.overdubShift = R;
+            TrackState st; LoopEngine e (st);
+            makeLoop (st, e, L, 0.0f);
+            runTo (st, e, 900, 1.0f, tl);                  // start the overdub close to the seam so the shifted write wraps
+            e.startOverdub();
+            std::vector<float> ones (100, 1.0f);
+            StereoOutput o (100);
+            for (int b = 0; b < 5; ++b)
+                e.processBlock (ones.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl);
+            e.stopOverdub();
+            for (int b = 0; b < 5; ++b)
+                e.processBlock (ones.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl);
+            const float* d = e.getLoopBuffer().getReadPointer (0);
+            float maxStep = 0.0f, peak = 0.0f;
+            for (int i = 0; i < L; ++i)
+            {
+                maxStep = std::max (maxStep, std::fabs (d[i] - d[(i + 1) % L]));
+                peak = std::max (peak, d[i]);
+            }
+            assert (maxStep < 2.0f / 240.0f);              // ramp slope is 1/240 per sample: no step anywhere, incl. the seam
+            assert (peak > 0.99f && peak < 1.001f);        // a full-level layer in the middle
+            // the layer started R samples before where the playhead was when the overdub began (900 - R = 870)
+            assert (d[869] == 0.0f && d[871] > 0.0f);
+        }
+
+        // AUD-M3: undoing an overdub in progress does not fade the live input into the output (a shifted overdub never put it there).
+        {
+            const int L = 1000, R = 30;
+            MasterTimeline tl; tl.overdubShift = R;
+            TrackState st; LoopEngine e (st);
+            makeLoop (st, e, L, 0.0f);
+            runTo (st, e, 100, 1.0f, tl);
+            e.startOverdub();
+            std::vector<float> ones (100, 1.0f);
+            StereoOutput o (100);
+            e.processBlock (ones.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl);
+            e.undoOverdub();
+            StereoOutput o2 (100);
+            e.processBlock (ones.data(), o2.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl);
+            for (int i = 0; i < 100; ++i)
+                assert (std::fabs (o2.left[(size_t) i]) < 0.01f);
+        }
+
+        // ---- AUD-L1: mute / unmute and volume changes ramp across the block (no step, no zipper). ----
+        {
+            const int L = 20000;
+            MasterTimeline tl;
+            TrackState st; LoopEngine e (st);
+            makeLoop (st, e, L, 0.5f);
+            runTo (st, e, 2000, 1.0f, tl);                 // well past the head fade; gain 1 is the steady state
+            auto step = [&] (int n, float gain)
+            {
+                StereoOutput o (n);
+                e.processBlock (nullptr, o.ptrs, 2, n, 1.0f, gain, 0.0f, tl);
+                return o.left;
+            };
+            auto maxDiff = [] (const std::vector<float>& a)
+            {
+                float m = 0.0f;
+                for (size_t i = 1; i < a.size(); ++i) m = std::max (m, std::fabs (a[i] - a[i - 1]));
+                return m;
+            };
+            auto steady = step (480, 1.0f);
+            auto muting = step (480, 0.0f);                // mute toggle
+            assert (std::fabs (muting.front() - steady.back()) < 0.005f);   // no step at the block boundary (old: 0.5)
+            assert (maxDiff (muting) < 0.005f);
+            assert (muting.back() < 0.002f);               // fully muted by the end of the block
+            auto muted = step (480, 0.0f);
+            assert (maxDiff (muted) == 0.0f && muted[100] == 0.0f);
+            auto unmuting = step (480, 1.0f);              // unmute
+            assert (std::fabs (unmuting.front()) < 0.005f && maxDiff (unmuting) < 0.005f);
+            assert (std::fabs (unmuting.back() - 0.5f) < 0.002f);
+            // Volume automation: 0.1 steps per 100-sample block would be a 0.05 step per boundary without smoothing.
+            std::vector<float> all;
+            for (float g : { 1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.7f, 0.9f })
+            {
+                auto b = step (100, g);
+                all.insert (all.end(), b.begin(), b.end());
+            }
+            assert (maxDiff (all) < 0.002f);
+        }
+
+        // AUD-L1: the first block of a fresh engine snaps to its gain (no fade-in from 0). Must fail without the snap.
+        {
+            TrackState st; LoopEngine e (st);
+            e.prepare (48000.0, 512);
+            std::vector<float> loop (20000, 0.5f);
+            assert (e.installLoop (loop.data(), 20000, nullptr, 0));
+            e.resume();
+            StereoOutput o (512);
+            e.processBlock (nullptr, o.ptrs, 2, 512, 1.0f, 0.8f, 0.0f);   // the very first block this engine ever processes
+            assert (nearlyEqual (o.left[400], 0.4f, 1e-4f));               // snapped: without it ~0.31 (ramp 0 -> 0.8)
+        }
+
+        // AUD-M3: the overdub shift is latched when the overdub starts; a changed timeline value mid-overdub moves nothing.
+        {
+            const int L = 1000;
+            MasterTimeline tl30; tl30.overdubShift = 30;
+            MasterTimeline tl100; tl100.overdubShift = 100;
+            TrackState st; LoopEngine e (st);
+            makeLoop (st, e, L, 0.0f);
+            e.startOverdub();
+            runTo (st, e, 0, 1.0f, tl30);
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl30); }
+            runTo (st, e, 500, 1.0f, tl30);
+            std::vector<float> imp (100, 0.0f); imp[10] = 1.0f;
+            StereoOutput o (100);
+            e.processBlock (imp.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl100);   // latency estimate jumped to 100 mid-overdub
+            assert (nearlyEqual (e.getLoopBuffer().getSample (0, 510 - 30), 1.0f)); // still the latched 30
+            assert (nearlyEqual (e.getLoopBuffer().getSample (0, 510 - 100), 0.0f));
+            e.stopOverdub();
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl100); }
+            e.startOverdub();                                                        // the next overdub uses the new value
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl100); }
+            runTo (st, e, 500, 1.0f, tl100);
+            StereoOutput o2 (100);
+            e.processBlock (imp.data(), o2.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl100);
+            assert (nearlyEqual (e.getLoopBuffer().getSample (0, 510 - 100), 1.0f));
+        }
+    }
+
+    // ---- AUD-L8: the output ceiling is transparent below the knee and never exceeds 0 dBFS above it. ----
+    {
+        for (float x : { 0.0f, 0.1f, -0.5f, 0.89f, -0.89f })
+            assert (outputsafety::softCeiling (x) == x);               // bit-exact below ~ -1 dBFS
+        float prev = 0.0f;
+        for (int i = 0; i <= 4000; ++i)                                // monotonic, continuous, bounded
+        {
+            const float x = static_cast<float> (i) * 0.005f;           // up to 20x full scale
+            const float y = outputsafety::softCeiling (x);
+            assert (y <= 1.0f && y >= prev && y - prev < 0.006f);
+            assert (outputsafety::softCeiling (-x) == -y);
+            prev = y;
+        }
+        assert (outputsafety::softCeiling (std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+        assert (std::fabs (outputsafety::softCeiling (std::numeric_limits<float>::infinity())) <= 1.0f);
+        // Four hot tracks summed: previously hard-clipped at the DAC, now bounded.
+        float buf[3] = { 4 * 0.6f, -4 * 0.9f, 0.5f };
+        float* ch[1] = { buf };
+        outputsafety::apply (ch, 1, 3);
+        assert (buf[0] <= 1.0f && buf[1] >= -1.0f && buf[2] == 0.5f);
+    }
+
+    // ---- AUD-M7: tone-chain latency joins the compensation (clamped to MAX_COMP_MS). ----
+    {
+        const double sr = 48000.0;
+        assert (rcsync::compensationSamples (-1, 10.0, sr) == 480);
+        assert (rcsync::compensationSamples (-1, 10.0, sr, 96) == 480 + 96);
+        assert (rcsync::compensationSamples (300, 10.0, sr, 96) == 300 + 96);       // measured loopback + plugin
+        {   // each component is clamped on its own: a huge plugin latency keeps the device part, and vice versa
+            const int64_t cap = (int64_t) (sr * rcsync::MAX_COMP_MS / 1000.0);
+            assert (rcsync::compensationSamples (-1, 10.0, sr, 100000) == 480 + cap);
+            assert (rcsync::compensationSamples (-1, 90.0, sr, 96) == cap + 96);
+            assert (rcsync::compensationSamples (100000, 10.0, sr, 100000) == 2 * cap);
+        }
+        assert (rcsync::compensationSamples (-1, 10.0, sr, -5) == 480);
     }
 
     std::printf ("LoopEngineTests: all checks passed\n");

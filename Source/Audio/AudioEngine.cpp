@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "OutputSafety.h"
 #include "ChannelSelect.h"
 #include "SampleSanitize.h"
 
@@ -240,23 +241,49 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
     // numSamples > prepared size (device misbehaving) falls back to the raw input.
     // PLG-M1: bypass is a short crossfade raw <-> chain (the chain keeps running while the fade is audible), so
     // toggling it mid-play neither clicks nor chops a tail; fully bypassed = the raw input untouched.
-    const bool wantChain = toneChainEnabled.load (std::memory_order_relaxed);
+    const bool wantChain = toneChainEnabled.load (std::memory_order_acquire);
 
-    if (toneChainFade.needsChain (wantChain)
-        && numSamples <= toneChainMono.getNumSamples()
-        && numSamples <= toneChainOutput.getNumSamples())
+    // B5: the chain's reported latency delays everything recorded through it. It joins the loop compensation only
+    // while the chain is in the signal path (bypassed = raw input, no extra delay), and the dry leg of the bypass
+    // crossfade is delayed by the same amount so the two legs do not comb against each other.
+    const bool chainBlockFits = numSamples <= toneChainMono.getNumSamples()
+                                && numSamples <= toneChainOutput.getNumSamples();
+    const int64_t chainLatency = (wantChain && chainBlockFits)
+        ? (int64_t) audioState.toneChainLatencySamples.load (std::memory_order_relaxed) : 0;
+    if (chainBlockFits)
+        toneChainDryDelay.push (input, numSamples);
+
+    const bool runChain = toneChainFade.needsChain (wantChain);
+    if (chainBlockFits && (runChain || toneChainFade.isAligning()))
     {
-        inputPluginChain->processBlock (input, toneChainOutputPtrs, numSamples);
-
         auto* mono = toneChainMono.getWritePointer (0);
-        juce::FloatVectorOperations::copy (mono, toneChainOutputPtrs[0], numSamples);
-        juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
-        juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
-        flushNonFinite (mono, numSamples);   // AUD-L7: a misbehaving hosted plugin must not write NaN/Inf into a loop
-        toneChainFade.apply (input, mono, numSamples, wantChain);
+        if (runChain)
+        {
+            if (! toneChainRanLastBlock)
+            {
+                // A freshly reset plugin outputs nothing real for its latency: run it that long BEFORE the fade-in starts
+                // (the dry path stays raw meanwhile), or the first real samples would step in at a fraction of full level.
+                // (A device restart with the chain on starts fully wet: no priming.)
+                toneChainPrime = toneChainFade.getMix() > 0.0f ? 0
+                    : std::min (audioState.toneChainLatencySamples.load (std::memory_order_relaxed), 24000);
+            }
+            inputPluginChain->processBlock (input, toneChainOutputPtrs, numSamples);
+            juce::FloatVectorOperations::copy (mono, toneChainOutputPtrs[0], numSamples);
+            juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
+            juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
+            flushNonFinite (mono, numSamples);   // AUD-L7: a misbehaving hosted plugin must not write NaN/Inf into a loop
+        }
+        auto* dry = toneChainDry.getWritePointer (0);
+        toneChainDryDelay.read (dry, numSamples, audioState.toneChainLatencySamples.load (std::memory_order_relaxed));
+        // The dry leg is the latency-delayed raw input while the chain is (fading) in, and fades back to raw after the
+        // chain has faded out (second ramp): no waveform step at either end of a bypass toggle.
+        toneChainFade.applyAligned (input, dry, runChain ? mono : nullptr, mono, numSamples, wantChain && toneChainPrime <= 0);
+        toneChainPrime = std::max (0, toneChainPrime - numSamples);
 
         loopInput = mono;
     }
+    toneChainRanLastBlock = runChain && chainBlockFits;
+    toneChainIdle.store (! toneChainRanLastBlock, std::memory_order_release);
 
     // Clear all output channels -- engines add to output (do not overwrite)
     for (int ch = 0; ch < numOutputChannels; ++ch)
@@ -264,9 +291,6 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
         if (outputChannelData[ch] != nullptr)
             juce::FloatVectorOperations::clear (outputChannelData[ch], numSamples);
     }
-
-    // Clear the scratch buffer (receives muted/solo-suppressed track output)
-    scratchOutput.clear();
 
     // Solo detection pass: if any track is soloed, only soloed tracks contribute audio
     bool anySoloed = false;
@@ -346,7 +370,8 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
                 rtCountInRemaining = shape.barSamples() * bars;
                 rtCountInComp = rcsync::compensationSamples (audioState.measuredLatencySamples.load (std::memory_order_relaxed),
                                                              audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
-                                                             audioState.currentSampleRate.load (std::memory_order_relaxed));
+                                                             audioState.currentSampleRate.load (std::memory_order_relaxed),
+                                                             chainLatency);
                 if (drumEngine.isRunning())
                 {
                     // Drums already playing: they ARE the count-in. Start the loop on their next downbeat
@@ -389,11 +414,10 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
     }
 
     const double sampleRateNow = audioState.currentSampleRate.load (std::memory_order_relaxed);
-    const int64_t compensation = masterLen > 0
-        ? rcsync::compensationSamples (audioState.measuredLatencySamples.load (std::memory_order_relaxed),
-                                       audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
-                                       sampleRateNow)
-        : 0;
+    const int64_t fullCompensation = rcsync::compensationSamples (audioState.measuredLatencySamples.load (std::memory_order_relaxed),
+                                                                  audioState.roundTripLatencyMs.load (std::memory_order_relaxed),
+                                                                  sampleRateNow, chainLatency);
+    const int64_t compensation = masterLen > 0 ? fullCompensation : 0;
 
     const auto makeTimeline = [&] (int64_t clockOffset)
     {
@@ -404,6 +428,7 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
             rtClock = 0;
         tl.clock = rtClock + (tl.running ? clockOffset : 0);
         tl.compensationSamples = rtCountInActive ? rtCountInComp : compensation;
+        tl.overdubShift = fullCompensation;   // AUD-M3
         tl.forcedStartIn = rtCountInActive && rtCountInRemaining >= clockOffset ? rtCountInRemaining - clockOffset : -1;
         return tl;
     };
@@ -442,8 +467,6 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
     const auto runTracks = [&] (int offset, int count, const MasterTimeline& timeline)
     {
         float* offOut[kMaxCh] = {};
-        float* offScratch[2] = { scratchPtrs[0] != nullptr ? scratchPtrs[0] + offset : nullptr,
-                                 scratchPtrs[1] != nullptr ? scratchPtrs[1] + offset : nullptr };
         // Unsplit block: use the device's own channel array (any channel count). A split part
         // (offset > 0) needs offset pointers; runBlockWithEvents only splits when <= kMaxCh channels.
         const int nCh = offset == 0 ? numOutputChannels : std::min (numOutputChannels, kMaxCh);
@@ -464,17 +487,17 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
             // If no track is soloed: contribute unless muted.
             const bool contributes = soloed || (!muted && !anySoloed);
 
-            float* const* outBufs = contributes ? mainOut : offScratch;
+            // AUD-L1: every track writes straight to the main output; mute/solo is a gain target of 0 that the
+            // track ramps to across the block (with the volume), instead of a hard switch to a scratch buffer.
+            const float trackGain = contributes ? vol : 0.0f;
 
             // First contributing track gets real monitoring; all others get 0
             const float thisMonitorGain = (contributes && !monitorDone) ? monitorGainValue : 0.0f;
             if (contributes && !monitorDone)
                 monitorDone = true;
 
-            // Muted/suppressed tracks write to the 2-channel scratch buffer: never pass it more channels.
-            const int trackCh = contributes ? nCh : std::min (nCh, 2);
-            loopEngines[t]->processBlock (offInput, outBufs, trackCh,
-                                          count, inputGainValue, vol, thisMonitorGain, timeline);
+            loopEngines[t]->processBlock (offInput, mainOut, nCh,
+                                          count, inputGainValue, trackGain, thisMonitorGain, timeline);
         }
 
         // If NO track contributed (all muted, no solo), add input monitoring manually
@@ -534,6 +557,10 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
 
     // Drums (M14): added to the OUTPUT after every track consumed the input -- never recorded.
     drumEngine.render (outputChannelData, std::min (numOutputChannels, 2), numSamples);
+
+    // AUD-L8: everything is summed now (tracks + overdubs + click + drums): soft-limit before the device, below the
+    // knee untouched. After this, only the latency-measurement pulse (own level) is added.
+    outputsafety::apply (outputChannelData, numOutputChannels, numSamples);
 
     handleLatencyMeasurement (input, outputChannelData, numOutputChannels, numSamples);
 
@@ -802,6 +829,8 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     toneChainOutputPtrs[0] = toneChainOutput.getWritePointer (0);
     toneChainOutputPtrs[1] = toneChainOutput.getWritePointer (1);
     toneChainMono.setSize (1, bufferSize);
+    toneChainDry.setSize (1, bufferSize);
+    toneChainDryDelay.prepare ((int) (sampleRate * 0.5), bufferSize);   // 500 ms: far above any sane plugin latency (compensation is capped at 40 ms); more is clamped
     inputPluginChain->prepare (sampleRate, bufferSize);
     toneChainFade.prepare (sampleRate, toneChainEnabled.load (std::memory_order_relaxed));
 
@@ -822,6 +851,25 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);
     audioState.loopsKeptOnPrepare.store (anyKept, std::memory_order_relaxed);
     audioState.prepareEpoch.fetch_add (1, std::memory_order_release);
+}
+
+//==============================================================================
+void AudioEngine::setToneChainEnabled (bool enabled)
+{
+    // Stale delay/reverb content from before the bypass must not fade back in. Plugin reset() is not RT-safe (VST3
+    // reset re-activates the component), so it runs here on the message thread -- only while the audio thread is not
+    // running the chain (it stays idle until the flag below turns on). Enabling mid fade-out needs no reset.
+    if (enabled && ! toneChainEnabled.load (std::memory_order_relaxed)
+        && toneChainIdle.load (std::memory_order_acquire))
+        inputPluginChain->resetPlugins();
+
+    refreshToneChainLatency();   // publish BEFORE the flag: the audio thread never sees "enabled" with a stale latency
+    toneChainEnabled.store (enabled, std::memory_order_release);
+}
+
+void AudioEngine::refreshToneChainLatency()
+{
+    audioState.toneChainLatencySamples.store (std::max (0, inputPluginChain->getLatencySamples()), std::memory_order_relaxed);
 }
 
 //==============================================================================

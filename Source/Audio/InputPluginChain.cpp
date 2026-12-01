@@ -344,6 +344,15 @@ juce::AudioProcessor* InputPluginChain::getProcessorForNode (NodeID nodeId) cons
     return nullptr;
 }
 
+int InputPluginChain::getLatencySamples() const noexcept
+{
+    int total = 0;
+    for (auto id : orderedPluginNodes)
+        if (auto* p = getProcessorForNode (id))
+            total += std::max (0, p->getLatencySamples());
+    return total;
+}
+
 //==============================================================================
 void InputPluginChain::removeAllPluginNodes()
 {

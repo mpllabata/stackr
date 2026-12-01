@@ -177,6 +177,13 @@ public:
     void render (float* const* out, int nCh, int numSamples) noexcept;
     void applyBusSettings (float level) noexcept;
 
+    /** AUD-L11: what is added to the output for one bus sample. DrumBus::process already soft-clips (so a processed
+        sample passes through untouched, not clipped a second time); bypass skips the bus and needs its own single clip. */
+    static float busToOutput (float busSample, bool busBypassed) noexcept
+    {
+        return busBypassed ? DrumBus::softClip (busSample) : busSample;
+    }
+
     bool isRunning() const noexcept { return main.isRunning(); }
     /** Samples until the next downbeat of the song's drums (0 when not running). */
     int64_t samplesToNextBar() const noexcept

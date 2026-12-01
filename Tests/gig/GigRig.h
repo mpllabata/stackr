@@ -8,6 +8,7 @@
 
 #include "../../Source/Session/SessionIO.h"
 #include "../../Source/Songs/SongController.h"
+#include "../../Source/Audio/OutputSafety.h"
 #include "../../Source/Tone/Tone.h"
 #include "../../Source/Tone/ToneList.h"
 #include "../../Source/Tone/ToneSwitcher.h"
@@ -856,7 +857,11 @@ private:
             }
         }
 
-        // (b) dropout + exact output model --------------------------------------------------------------
+        // (b) dropout + exact output model
+        // B5: the model needs no extra terms for the gain ramps (AUD-L1) or the overdub shift (AUD-M3). The gig only sets
+        // volume / mute / solo at setup and on session load (tracks are then not steady for a while), so steady blocks have
+        // gain == target. Overdubbing tracks are never "steady", and a finished overdub is modelled from the loop buffer
+        // itself (x.pre), which already contains the shifted layer. Only the output ceiling (AUD-L8) applies below.
         if (cfg.exactModel && ! cfg.tones && ! eng.getTempo().metronomeOn.load() && ! countInPossible() && ! drumsOn())
         {
             bool model = true, any = false;
@@ -892,6 +897,7 @@ private:
             }
             if (model && any)
             {
+                for (int i = 0; i < n; ++i) e[(size_t) i] = outputsafety::softCeiling (e[(size_t) i]);   // AUD-L8: the output ceiling
                 ++covExact;
                 for (int t = 0; t < NT; ++t)
                     contribution += std::string (" [t") + std::to_string (t + 1) + " " + stateName (w[(size_t) t].before) + ">" + stateName (w[(size_t) t].after) + "]";

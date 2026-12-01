@@ -166,12 +166,13 @@ void firstLoopScenario (int64_t recordLength, int64_t expectedBars)
     r.eng.setMasterLength (len, 0);
     r.eng.getTrackState (0).volume.store (0.0f);   // keep the loop out of the output so only clicks are visible
 
+    r.run (333, 333);                              // AUD-L1: the volume ramps to 0 across a block; let it finish before listening for clicks
     r.onsets.clear();
     const int64_t afterStop = r.pos;
     r.run (3 * len, 333);
 
     // Playhead continuity: the loop continues from recordedSamples % length.
-    const int64_t expectPos = (recorded + 3 * len) % len;
+    const int64_t expectPos = (recorded + 333 + 3 * len) % len;
     assert (r.eng.getTrackState (0).playbackPos.load() == expectPos);
 
     // Click stays on the beat lattice anchored at the recording start, with no gap or double beat.
@@ -316,12 +317,12 @@ int main()
         r.run (BAR + 480 + 700, 512);
         const int64_t recorded = r.eng.getTrackState (0).recordPos.load();
         assert (recorded == r.pos - (press + BAR + 480));              // started 480 samples after the downbeat
+        r.eng.getTrackState (0).volume.store (0.0f);   // AUD-L1: volume ramps, so silence the track while it still records
         r.run (BAR * 24 / 10, 512);
         auto& le = r.eng.getLoopEngine (0);
         le.stopRecordingToGrid (BAR, 64);
         r.eng.setMasterLength (le.getLoopLengthSamples(), 0);
         le.captureSnapshotAfterGridStop();
-        r.eng.getTrackState (0).volume.store (0.0f);
         const int64_t R = r.eng.getTrackState (0).recordPos.load();
         const int64_t len = le.getLoopLengthSamples();
         assert (len == 3 * BAR);
@@ -347,9 +348,9 @@ int main()
         setSetTempo (r, true);
         r.run (5000, 512);
         r.eng.getLoopEngine (0).startRecording();
+        r.eng.getTrackState (0).volume.store (0.0f);   // AUD-L1: volume ramps, so silence the track while it still records
         r.run (BAR * 2 + 7777, 512);
         r.eng.getLoopEngine (0).stopRecordingToGrid (BAR, 64);
-        r.eng.getTrackState (0).volume.store (0.0f);
         r.onsets.clear();
         r.block (512);                                   // master not published yet
         assert (r.onsets.empty());

@@ -167,6 +167,7 @@ namespace tonechain
         {
             step = (float) (1.0 / juce::jmax (1.0, fadeSeconds * sampleRate));
             mix = startWet ? 1.0f : 0.0f;   // a device restart with the chain on must not fade in from raw
+            align = mix;
         }
 
         /** True while the chain must run: wanted, or still audible in the fade-out. */
@@ -187,10 +188,81 @@ namespace tonechain
             }
         }
 
+        /** True while the dry leg is not (yet / any more) the raw input: the delay-aligned dry leg is still faded in. */
+        bool isAligning() const noexcept { return align > 0.0f; }
+
+        /** B5: like apply(), but the dry leg is the raw input blended towards `delayedDry` (raw delayed by the chain latency)
+            by a second, equally short ramp: delayedDry is used from the moment the chain starts fading in until the
+            chain has faded out, then fades back to raw. Output is out[i] = mix*wet[i] + (1-mix)*dryLeg[i]; no step at
+            either end (the P-sample jump between delayed and raw dry is crossfaded instead). `wet` may be null while
+            the chain is not running (mix == 0) and may alias `out`. raw / delayedDry may be null (= silence). */
+        void applyAligned (const float* raw, const float* delayedDry, const float* wet, float* out, int n, bool wantWet) noexcept
+        {
+            const float target = wantWet ? 1.0f : 0.0f;
+            for (int i = 0; i < n; ++i)
+            {
+                if (mix < target)      mix = juce::jmin (target, mix + step);
+                else if (mix > target) mix = juce::jmax (target, mix - step);
+
+                const float alignTarget = (wantWet || mix > 0.0f) ? 1.0f : 0.0f;
+                if (align < alignTarget)      align = juce::jmin (alignTarget, align + step);
+                else if (align > alignTarget) align = juce::jmax (alignTarget, align - step);
+
+                const float r = raw != nullptr ? raw[i] : 0.0f;
+                const float d = delayedDry != nullptr ? delayedDry[i] : 0.0f;
+                const float dry = r + align * (d - r);
+                out[i] = wet != nullptr ? mix * wet[i] + (1.0f - mix) * dry : dry;
+            }
+        }
+
         float getMix() const noexcept { return mix; }
 
     private:
         float mix = 0.0f;
+        float align = 0.0f;
         float step = 0.01f;
+    };
+
+    //==========================================================================
+    /** Delays the raw (dry) guitar by the chain's reported latency while the bypass crossfade is audible (up to the ring size set in prepare(); a larger delay is clamped), so the dry and
+        wet legs of the fade are time-aligned (no comb filtering; B5). The ring is fed every block, so it already holds
+        history when a fade starts. Audio thread only; allocation only in prepare(). */
+    class DryDelay
+    {
+    public:
+        void prepare (int maxDelaySamples, int maxBlock)
+        {
+            ring.assign ((size_t) (juce::jmax (0, maxDelaySamples) + juce::jmax (1, maxBlock) + 1), 0.0f);
+            write = 0;
+        }
+
+        /** Appends n input samples (null = silence). */
+        void push (const float* in, int n) noexcept
+        {
+            const int size = (int) ring.size();
+            for (int i = 0; i < n && size > 0; ++i)
+            {
+                ring[(size_t) write] = in != nullptr ? in[i] : 0.0f;
+                if (++write == size) write = 0;
+            }
+        }
+
+        /** After push(in, n): dst[i] = in[i] delayed by `delay` samples (clamped to what the ring can hold). */
+        void read (float* dst, int n, int delay) const noexcept
+        {
+            const int size = (int) ring.size();
+            if (size <= n) { for (int i = 0; i < n; ++i) dst[i] = 0.0f; return; }
+            const int d = juce::jlimit (0, size - n - 1, delay);
+            int idx = ((write - n - d) % size + size) % size;
+            for (int i = 0; i < n; ++i)
+            {
+                dst[i] = ring[(size_t) idx];
+                if (++idx == size) idx = 0;
+            }
+        }
+
+    private:
+        std::vector<float> ring;
+        int write = 0;
     };
 }

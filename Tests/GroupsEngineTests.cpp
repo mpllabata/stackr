@@ -5,10 +5,13 @@
 //  - an overdub in progress when a change is queued is not cut mid-layer
 #include "../Source/Audio/AudioEngine.h"
 #include "../Source/Audio/SampleSanitize.h"
+#include "../Source/Audio/OutputSafety.h"
+#include "../Source/Audio/ToneChainPlugins.h"
 
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -36,6 +39,7 @@ struct Rig
     int bs;
     int64_t pos = 0;                 // absolute sample index of the next block
     float inputValue = 0.0f;
+    std::function<float (int64_t)> inputFn;   // optional: input sample as a function of the absolute sample index
     std::vector<float> in, outL, outR;
     std::vector<float> outputAll;    // left output, every sample
 
@@ -61,7 +65,7 @@ struct Rig
 
     void block()
     {
-        for (int i = 0; i < bs; ++i) in[(size_t) i] = inputValue;
+        for (int i = 0; i < bs; ++i) in[(size_t) i] = inputFn ? inputFn (pos + i) : inputValue;
         const float* ins[1] = { in.data() };
         float* outs[2] = { outL.data(), outR.data() };
         eng.audioDeviceIOCallbackWithContext (ins, 1, outs, 2, bs, {});
@@ -346,6 +350,7 @@ void oversizeBlockScenario()
     r.inputValue = 0.0f;
     r.run (3000);                                // seam fade-in of both loops is over
     r.eng.getTrackState (0).muted.store (true);
+    r.run (bs);                                  // AUD-L1: the mute ramps out across one block
 
     const int64_t p1 = r.playPos (1), p0 = r.playPos (0);
     BigBlock b (big, false);
@@ -457,6 +462,301 @@ void clockResyncStoppedMasterScenario()
     r.eng.setMasterLength (r.M, 0);
 }
 
+
+//==============================================================================
+// B5: latency compensation of overdubs and tone-chain latency.
+
+/** A hosted plugin that delays its input by `latency` samples and REPORTS that latency (amp sim with oversampling, lookahead...). */
+class DelayPlugin : public juce::AudioProcessor
+{
+public:
+    explicit DelayPlugin (int latency) : AudioProcessor (BusesProperties()
+                                                             .withInput  ("in",  juce::AudioChannelSet::stereo(), true)
+                                                             .withOutput ("out", juce::AudioChannelSet::stereo(), true)),
+                                         delay (latency)
+    {
+        setLatencySamples (latency);
+        ring.assign (2, std::vector<float> ((size_t) delay + 1, 0.0f));
+    }
+    const juce::String getName() const override { return "TestDelay"; }
+    void prepareToPlay (double, int) override { reset(); }
+    void reset() override { for (auto& r : ring) std::fill (r.begin(), r.end(), 0.0f); }
+    void releaseResources() override {}
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+    {
+        for (int ch = 0; ch < std::min (2, b.getNumChannels()); ++ch)
+        {
+            auto& r = ring[(size_t) ch];
+            auto& w = writePos[ch];
+            for (int i = 0; i < b.getNumSamples(); ++i)
+            {
+                r[(size_t) w] = b.getSample (ch, i);
+                w = (w + 1) % (int) r.size();
+                b.setSample (ch, i, r[(size_t) w]);     // the oldest sample in the ring = delay samples ago
+            }
+        }
+    }
+    double getTailLengthSeconds() const override { return 0.0; }
+    bool acceptsMidi() const override { return false; }
+    bool producesMidi() const override { return false; }
+    juce::AudioProcessorEditor* createEditor() override { return nullptr; }
+    bool hasEditor() const override { return false; }
+    int getNumPrograms() override { return 1; }
+    int getCurrentProgram() override { return 0; }
+    void setCurrentProgram (int) override {}
+    const juce::String getProgramName (int) override { return {}; }
+    void changeProgramName (int, const juce::String&) override {}
+    void getStateInformation (juce::MemoryBlock&) override {}
+    void setStateInformation (const void*, int) override {}
+
+private:
+    int delay;
+    std::vector<std::vector<float>> ring;
+    int writePos[2] = { 0, 0 };
+};
+
+void clearChain (AudioEngine& eng)
+{
+    auto& chain = eng.getInputPluginChain();
+    eng.setToneChainEnabled (false);
+    for (auto id : chain.getChainOrder())
+        chain.removePlugin (id);
+    eng.refreshToneChainLatency();
+}
+
+/** Puts a P-sample delay plugin in the chain. Returns after the chain's own gain ramp has settled. */
+void addDelayPlugin (Rig& r, int P)
+{
+    r.eng.getInputPluginChain().addProcessorForTesting (std::make_unique<DelayPlugin> (P));
+    r.eng.getInputPluginChain().setTargetGainForTesting (1.0f);
+}
+
+/** Overdub scenario: the player hears the loop at output time and answers one round trip R later; the answer arrives
+    at the loop input P samples later still when the tone chain is on. It must land where it was played. */
+void overdubAlignmentScenario (int R, int P, bool chainOn, bool wrapCase)
+{
+    const int bs = 256;
+    Rig r (bs);
+    clearChain (r.eng);
+    if (P > 0) addDelayPlugin (r, P);
+    r.eng.getAudioState().roundTripLatencyMs.store (1000.0 * R / SR);
+    r.eng.setToneChainEnabled (chainOn);
+    r.recordMaster (0, masterBlocks (bs), 0.0f);
+    r.run (4 * bs);
+    r.le (0).startOverdub();
+    r.run (8 * bs);                                           // punch-in ramp settles
+
+    // Wait for the playhead to be where we want it (mid loop, or just after the seam so the landing wraps).
+    const int64_t want = wrapCase ? 40 : r.M / 2;
+    int guard = 0;
+    while ((r.playPos (0) < want - bs || r.playPos (0) >= want) && guard++ < 100000) r.block();
+    const int64_t blockStart = r.pos, p0 = r.playPos (0);
+    const int idx = 20;
+    r.inputFn = [&] (int64_t x) { return x == blockStart + idx ? 1.0f : 0.0f; };
+    const int64_t heardPos = (p0 + idx) % r.M;                // loop position audible when the impulse was played
+    r.run (4 * bs);
+    r.inputFn = nullptr;
+    r.le (0).stopOverdub();
+    r.run (2 * bs);
+
+    const float* d = r.le (0).getLoopBuffer().getReadPointer (0);
+    int64_t peakAt = 0;
+    for (int64_t i = 0; i < r.M; ++i)
+        if (std::fabs (d[i]) > std::fabs (d[peakAt])) peakAt = i;
+    const int64_t expected = ((heardPos - R) % r.M + r.M) % r.M;
+    if (std::llabs (peakAt - expected) > 1)
+        std::printf ("overdub R %d P %d chain %d wrap %d: landed %lld expected %lld (uncompensated would be %lld)\n", R, P, (int) chainOn,
+                     (int) wrapCase, (long long) peakAt, (long long) expected, (long long) ((heardPos + (chainOn ? P : 0)) % r.M));
+    assert (std::llabs (peakAt - expected) <= 1);             // AUD-M3 / AUD-M7
+    assert (std::fabs (d[peakAt]) > 0.5f);
+    clearChain (r.eng);
+}
+
+/** AUD-M7: a synced new track records the chain-delayed signal; it must start P later so the content lines up. The loop's
+    first usable sample decodes (via the ramp input) to the input-time it was played at. */
+int64_t syncedStartInputTime (int R, int P, bool chainOn)
+{
+    const int bs = 256;
+    Rig r (bs);
+    clearChain (r.eng);
+    if (P > 0) addDelayPlugin (r, P);
+    r.eng.getAudioState().roundTripLatencyMs.store (1000.0 * R / SR);
+    r.eng.setToneChainEnabled (chainOn);
+    r.inputFn = [] (int64_t x) { return 1.0e-6f * (float) x; };
+    r.recordMaster (0, masterBlocks (bs), 0.0f);              // (recordMaster sets inputValue; inputFn wins)
+    r.recordSynced (1, 1, 0.0f);
+    const float* d = r.le (1).getLoopBuffer().getReadPointer (0);
+    const int k = 2000;                                       // past the seam fade
+    const int64_t decoded = std::llround (d[k] / 1.0e-6f);    // the input-time sample that ended up at loop index k
+    clearChain (r.eng);
+    return decoded - k;                                       // input time at loop index 0 (as heard on the player's side)
+}
+
+void syncedStartIncludesChainScenario()
+{
+    const int R = 480, P = 96;
+    const auto off = syncedStartInputTime (R, P, false);
+    const auto on  = syncedStartInputTime (R, P, true);
+    const auto bare = syncedStartInputTime (R, 0, false);
+    // The chain delays the recorded signal by P, so the start moves P later: the CONTENT lines up (input-time start equal).
+    // Old code: on == off - P (the loop would be P late against the click and drums).
+    if (on != off) std::printf ("synced start: chain on %lld, off %lld, bare %lld\n", (long long) on, (long long) off, (long long) bare);
+    assert (on == off);
+    assert (off == bare);
+}
+
+// AUD-L1: muting / unmuting a playing track at full level does not click (old: a hard step of the loop level).
+void muteNoStepScenario (int bs)
+{
+    Rig r (bs);
+    clearChain (r.eng);
+    r.recordMaster (0, masterBlocks (bs), 0.5f);
+    r.inputValue = 0.0f;
+    r.run (r.M / 4);
+    r.outputAll.clear();
+    r.run (4 * bs);
+    r.eng.getTrackState (0).muted.store (true);
+    r.run (4 * bs);
+    r.eng.getTrackState (0).muted.store (false);
+    r.run (4 * bs);
+    // Also a solo toggle on another (empty) track mutes this one.
+    r.eng.getTrackState (2).soloed.store (true);
+    r.run (4 * bs);
+    r.eng.getTrackState (2).soloed.store (false);
+    r.run (4 * bs);
+    float maxStep = 0.0f, minLevel = 1.0f;
+    for (size_t i = 1; i < r.outputAll.size(); ++i)
+    {
+        maxStep = std::max (maxStep, std::fabs (r.outputAll[i] - r.outputAll[i - 1]));
+        minLevel = std::min (minLevel, std::fabs (r.outputAll[i]));
+    }
+    assert (maxStep < 0.01f);                                 // 0.5 / bs per sample at most
+    assert (minLevel < 0.001f);                               // it really did reach silence
+    r.eng.getTrackState (0).muted.store (false);
+}
+
+// AUD-L1: dragging the volume has no step at block boundaries.
+void volumeNoZipperScenario (int bs)
+{
+    Rig r (bs);
+    clearChain (r.eng);
+    r.recordMaster (0, masterBlocks (bs), 0.5f);
+    r.inputValue = 0.0f;
+    r.run (r.M / 4);
+    r.outputAll.clear();
+    for (int i = 0; i < 20; ++i)
+    {
+        r.eng.getTrackState (0).volume.store (1.0f - 0.04f * (float) i);
+        r.run (bs);
+    }
+    float maxStep = 0.0f;
+    for (size_t i = 1; i < r.outputAll.size(); ++i)
+        maxStep = std::max (maxStep, std::fabs (r.outputAll[i] - r.outputAll[i - 1]));
+    assert (maxStep < 0.002f);                                // old: 0.5 * 0.04 = 0.02 at every block boundary
+    r.eng.getTrackState (0).volume.store (1.0f);
+}
+
+// AUD-L8: four hot tracks no longer exceed 0 dBFS; a quiet mix is bit-for-bit what the tracks add up to.
+void outputCeilingScenario()
+{
+    const int bs = 256;
+    Rig r (bs);
+    clearChain (r.eng);
+    r.recordMaster (3, masterBlocks (bs), 0.6f);
+    r.recordSynced (0, 1, 0.6f);
+    r.recordSynced (1, 1, 0.6f);
+    r.recordSynced (2, 1, 0.6f);
+    r.inputValue = 0.0f;
+    r.run (r.M / 4);
+    r.outputAll.clear();
+    r.run (r.M / 2);
+    float peak = 0.0f;
+    for (float v : r.outputAll) peak = std::max (peak, std::fabs (v));
+    assert (peak <= 1.0f);                                    // 2.4 unlimited
+    assert (peak > 0.97f);                                    // ...and it is a ceiling, not a mute
+    assert (std::fabs (r.outputAll[r.outputAll.size() / 2] - outputsafety::softCeiling (2.4f)) < 1.0e-4f);
+    // Quiet again: unchanged
+    for (int t = 0; t < 3; ++t) r.eng.getTrackState (t).muted.store (true);
+    r.run (4 * bs);
+    r.outputAll.clear();
+    r.run (2 * bs);
+    assert (std::fabs (r.outputAll[100] - 0.6f) < 1.0e-5f);   // one track, below the knee: exact
+    for (int t = 0; t < 3; ++t) r.eng.getTrackState (t).muted.store (false);
+}
+
+// AUD-M7: the published latency follows the chain (load / change), and DryDelay aligns the dry leg of the bypass fade.
+void chainLatencyPublishScenario()
+{
+    Rig r (256);
+    clearChain (r.eng);
+    assert (r.eng.getAudioState().toneChainLatencySamples.load() == 0);
+    auto* plug = new DelayPlugin (96);
+    r.eng.getInputPluginChain().addProcessorForTesting (std::unique_ptr<juce::AudioProcessor> (plug));
+    r.eng.setToneChainEnabled (true);                         // enabling republishes
+    assert (r.eng.getAudioState().toneChainLatencySamples.load() == 96);
+    plug->setLatencySamples (200);                            // the plugin changes its latency (a UI poll republishes)
+    r.eng.refreshToneChainLatency();
+    assert (r.eng.getAudioState().toneChainLatencySamples.load() == 200);
+    clearChain (r.eng);
+    assert (r.eng.getAudioState().toneChainLatencySamples.load() == 0);
+
+    tonechain::DryDelay dd;
+    dd.prepare (1000, 64);
+    std::vector<float> a (64), out (64);
+    int64_t t = 0;
+    for (int blk = 0; blk < 5; ++blk)
+    {
+        for (int i = 0; i < 64; ++i) a[(size_t) i] = (float) (t + i + 1);
+        dd.push (a.data(), 64);
+        dd.read (out.data(), 64, 100);
+        for (int i = 0; i < 64; ++i)
+        {
+            const int64_t src = t + i - 100;
+            assert (out[(size_t) i] == (src >= 0 ? (float) (src + 1) : 0.0f));
+        }
+        t += 64;
+    }
+}
+
+// Bypass toggles with a latency-reporting plugin (P > 0): the signal reaching the loop has no waveform step anywhere in the
+// transition (the P-sample jump between delayed and raw dry is crossfaded; a short comb is fine, a step is not).
+void bypassToggleNoStepScenario (int P)
+{
+    const int bs = 256;
+    Rig r (bs);
+    clearChain (r.eng);
+    addDelayPlugin (r, P);
+    r.eng.setToneChainEnabled (true);
+    r.inputFn = [] (int64_t x) { return 0.5f * std::sin (2.0f * 3.14159265f * 100.0f * (float) x / 48000.0f); };   // max slope 0.0065 / sample
+    r.run (40 * bs);                                          // chain settled, fully wet
+    r.le (0).startRecording();
+    r.run (10 * bs);
+    r.eng.setToneChainEnabled (false);                        // wet -> bypass
+    r.run (20 * bs);
+    r.eng.setToneChainEnabled (true);                         // bypass -> wet
+    r.run (20 * bs);
+    r.le (0).stopRecordingAndPlay();
+    const int64_t len = r.le (0).getLoopLengthSamples();
+    const float* d = r.le (0).getLoopBuffer().getReadPointer (0);
+    float maxStep = 0.0f;
+    int64_t at = 0;
+    for (int64_t i = 400; i + 400 < len; ++i)                 // skip the record/seam fades
+        if (std::fabs (d[i + 1] - d[i]) > maxStep) { maxStep = std::fabs (d[i + 1] - d[i]); at = i; }
+    if (maxStep >= 0.02f) std::printf ("at %lld len %lld\n", (long long) at, (long long) len);
+    if (maxStep >= 0.02f) std::printf ("bypass toggle P %d: max step %f\n", P, maxStep);
+    assert (maxStep < 0.02f);                                 // old: the P-sample jump = 0.0065 * P (0.3 - 0.6)
+    clearChain (r.eng);
+}
+
+// AUD-L11: the drum bus soft-clips itself; the engine must not clip a bus sample a second time.
+void drumBusSingleClipScenario()
+{
+    const float x = 0.9f;                                     // above the 0.8 knee: softClip changes it
+    assert (drums::DrumBus::softClip (x) != x);
+    assert (drums::DrumEngine::busToOutput (x, false) == x);                    // processed by the bus already
+    assert (drums::DrumEngine::busToOutput (x, true) == drums::DrumBus::softClip (x)); // bypass: the engine's single stage
+}
+
 int main()
 {
     juce::ScopedJuceInitialiser_GUI juceInit;
@@ -486,6 +786,29 @@ int main()
     std::fprintf (stderr, "nan from plugin ok\n");
     clockResyncStoppedMasterScenario();
     std::fprintf (stderr, "clock resync ok\n");
+    for (bool wrap : { false, true })
+    {
+        overdubAlignmentScenario (480, 0, false, wrap);
+        overdubAlignmentScenario (480, 96, true, wrap);       // R + chain latency
+        overdubAlignmentScenario (480, 96, false, wrap);      // chain bypassed: only R
+        overdubAlignmentScenario (0, 0, false, wrap);         // no latency: unchanged behaviour
+    }
+    std::fprintf (stderr, "overdub alignment ok\n");
+    syncedStartIncludesChainScenario();
+    std::fprintf (stderr, "synced start with chain latency ok\n");
+    for (int bs : { 128, 256, 480 })
+    {
+        muteNoStepScenario (bs);
+        volumeNoZipperScenario (bs);
+    }
+    std::fprintf (stderr, "mute/volume ramps ok\n");
+    outputCeilingScenario();
+    std::fprintf (stderr, "output ceiling ok\n");
+    chainLatencyPublishScenario();
+    bypassToggleNoStepScenario (96);
+    bypassToggleNoStepScenario (480);
+    drumBusSingleClipScenario();
+    std::fprintf (stderr, "chain latency publish / drum single clip ok\n");
     enginePtr().reset();   // before the JUCE initialiser goes away
     std::puts ("GroupsEngineTests passed");
     return 0;

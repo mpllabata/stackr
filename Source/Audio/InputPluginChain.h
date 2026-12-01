@@ -65,6 +65,11 @@ public:
     */
     void processBlock (const float* inputMono, float* const* outputStereo, int numSamples) noexcept;
 
+    /** Clears the plugins' internal state (delay lines, reverb tails, filters). Audio thread, between blocks: the engine
+        calls it right before the chain starts running again after being bypassed, so stale audio from before the bypass
+        is not played back into the fade-in (PLG-M1 (a)). */
+    void resetPlugins() noexcept { graph.reset(); }
+
     //==========================================================================
     // Plugin discovery -- message thread only. Probing happens in a CHILD PROCESS (PluginScan.h);
     // a plugin that crashes/hangs/fails the probe is blacklisted and never offered or loaded.
@@ -105,8 +110,10 @@ public:
     void addPluginAsync (const juce::PluginDescription& description,
                          std::function<void (NodeID, const juce::String& error)> done);
 
-    /** Latency the chain adds (plugins' reported latency through the graph), in samples. Message thread. */
-    int getLatencySamples() const noexcept { return graph.getLatencySamples(); }
+    /** Latency the chain adds, in samples: the plugins' CURRENT reported latencies summed (the chain is serial). Read from
+        the plugins rather than the graph, which only refreshes its figure on a topology change, so a plugin that changes
+        its latency later (oversampling switch, model change) is seen. Message thread. */
+    int getLatencySamples() const noexcept;
 
     /** 1-based reorder within the visible chain (excludes the fixed I/O nodes). */
     void moveUp (NodeID nodeId);

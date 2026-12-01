@@ -18,6 +18,7 @@ struct MasterTimeline
     int64_t clock = 0;               ///< samples since the timeline started, at the START of this block
     bool    running = false;         ///< false = nothing is playing; clock is parked at 0
     int64_t compensationSamples = 0; ///< round-trip latency to shift a synced recording start by
+    int64_t overdubShift = 0;        ///< same latency (incl. tone-chain latency), always published: an overdub writes this far behind the playhead (AUD-M3)
     int64_t forcedStartIn = -1;      ///< >= 0: a count-in is running; an Armed track starts exactly this many samples after the START of this block (M8)
 
     bool isActive() const noexcept { return masterLength > 0; }
@@ -47,14 +48,17 @@ inline int64_t graceSamples (double sampleRate) noexcept
     return static_cast<int64_t> (sampleRate * GRACE_MS / 1000.0);
 }
 
-/** Latency to compensate: a loopback measurement if there is one, else the
-    device estimate; clamped to [0, MAX_COMP_MS]. */
-inline int64_t compensationSamples (int64_t measuredSamples, double estimatedMs, double sampleRate) noexcept
+/** Latency to compensate: a loopback measurement if there is one, else the device estimate, plus the latency of the
+    hosted tone chain while it is in the signal path (AUD-M7: the loopback measures the raw input, the plugin delays the
+    recorded signal on top of that). Each component is clamped to [0, MAX_COMP_MS] SEPARATELY, so a huge plugin latency
+    never swallows the device part (and a bad device estimate never swallows the plugin part). */
+inline int64_t compensationSamples (int64_t measuredSamples, double estimatedMs, double sampleRate,
+                                    int64_t pluginLatencySamples = 0) noexcept
 {
-    const auto raw = measuredSamples > 0 ? measuredSamples
-                                         : static_cast<int64_t> (estimatedMs * sampleRate / 1000.0);
+    const auto device = measuredSamples > 0 ? measuredSamples
+                                            : static_cast<int64_t> (estimatedMs * sampleRate / 1000.0);
     const auto cap = static_cast<int64_t> (sampleRate * MAX_COMP_MS / 1000.0);
-    return std::clamp<int64_t> (raw, 0, cap);
+    return std::clamp<int64_t> (device, 0, cap) + std::clamp<int64_t> (pluginLatencySamples, 0, cap);
 }
 
 /** Where a queued record start lands, in samples relative to the START of the

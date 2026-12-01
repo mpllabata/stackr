@@ -99,6 +99,9 @@ bool LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/, bool keepLoo
     declickSamples     = juce::jmax (1, juce::roundToInt (sampleRate * DECLICK_MS / 1000.0));
     ghost.prepare (declickSamples, 16384);   // fade + room for the audio thread to start it a few blocks late
     overdubEnvelope    = 0.0f;
+    gainKnown = false;   // AUD-L1: the first block after a (re)start snaps to its gain
+    wasOverdubbing = false;
+    overdubShift = 0;
     lastProcessedState = LoopState::Empty;
 
     if (keep)
@@ -139,6 +142,14 @@ void LoopEngine::processBlock (const float* input,
     ghost.activate (currentPlayPos);
     const int ghostBefore = ghost.remaining();
 
+    // AUD-L1: smoothed output gain for this block (see gainFrom/gainTo). Tracked in every state, so a ramp never
+    // lingers into the block where playback starts.
+    gainFrom  = gainKnown ? gainLast : playbackGain;
+    gainTo    = playbackGain;
+    gainLast  = playbackGain;
+    gainKnown = true;
+    gainBlock = std::max (numSamples, 1);
+
     // Check for pending position update from message thread (resume/clear).
     // This must be checked before we use currentPlayPos.
     if (trackState.hasPendingPlayPos.load (std::memory_order_acquire))
@@ -168,6 +179,13 @@ void LoopEngine::processBlock (const float* input,
     // stores (loopLength, pendingPlayPos, etc.) are visible.
     const auto state = static_cast<LoopState> (
         trackState.loopState.load (std::memory_order_acquire));
+
+    // AUD-M3: where overdub input lands relative to the playhead. Latched when the overdub starts (a latency poll or a
+    // bypass toggle mid-overdub must not move the write head); the next overdub picks up the new value. The punch-out
+    // ramp keeps the latched value.
+    if (state == LoopState::Overdubbing && ! wasOverdubbing)
+        overdubShift = loopLengthSamples > 0 ? std::max<int64_t> (timeline.overdubShift, 0) % loopLengthSamples : 0;
+    wasOverdubbing = state == LoopState::Overdubbing;
 
     // RC sync: rejoin the master timeline. Consumed only once the state is Playing/Overdubbing
     // (the flag is set before the state store), at the very block where playback begins.
@@ -333,7 +351,8 @@ void LoopEngine::processBlock (const float* input,
 
     // Declick: a fade-out tail with nothing playing underneath (stop, clear) -- the playing path consumed its own.
     if (ghost.active() && ghost.remaining() == ghostBefore)
-        ghost.apply (outputChannelData, numOutputChannels, 0, numSamples, nullptr, playbackGain, input, inputGain);
+        ghost.apply (outputChannelData, numOutputChannels, 0, numSamples, nullptr, playbackGain,
+                     overdubShift == 0 ? input : nullptr, inputGain);   // AUD-M3: see mixLoopSection
 
     mixMonitorInput (input, outputChannelData, numOutputChannels, numSamples, monitorGain);
 
@@ -460,14 +479,18 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
         // loop, ramped in on punch-in. If an overdub just ended, ramp it out over a
         // few ms instead of stepping (only when we hold the swap lock, as we write loopBuf).
         if (overdub)
-            mixOverdubInput (loopWrite + currentPlayPos, input != nullptr ? input + outOffset : nullptr,
-                             chunk, inputGain, 1.0f);
+            mixOverdubShifted (loopWrite, currentPlayPos, input != nullptr ? input + outOffset : nullptr,
+                               chunk, inputGain, 1.0f);
         else if (overdubEnvelope > 0.0f && canWriteLoop)
-            mixOverdubInput (loopWrite + currentPlayPos, input != nullptr ? input + outOffset : nullptr,
-                             chunk, inputGain, 0.0f);
+            mixOverdubShifted (loopWrite, currentPlayPos, input != nullptr ? input + outOffset : nullptr,
+                               chunk, inputGain, 0.0f);
 
         const bool fading = sectionGain != sectionTarget;
         const bool wrapRamp = wrapFade > 0 && currentPlayPos + chunk > loopLengthSamples - wrapFade;
+        // AUD-L1: playback gain ramps from gainFrom to gainTo across the whole block; sample i of this chunk is block sample outOffset + i.
+        const bool gainRamp = gainFrom != gainTo;
+        const float gStep = gainRamp ? (gainTo - gainFrom) / static_cast<float> (gainBlock) : 0.0f;
+        const float gBase = gainFrom + gStep * static_cast<float> (outOffset + 1);
         for (int ch = 0; ch < numOutputChannels; ++ch)
         {
             if (outputChannelData[ch] == nullptr)
@@ -489,10 +512,10 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
                     }
                     const int64_t left = loopLengthSamples - (currentPlayPos + i);
                     const float w = left >= wrapFade ? 1.0f : static_cast<float> (left) / static_cast<float> (wrapFade);
-                    out[i] += src[i] * playbackGain * g * w;
+                    out[i] += src[i] * (gainRamp ? gBase + gStep * static_cast<float> (i) : playbackGain) * g * w;
                 }
             }
-            else if (! fading)
+            else if (! fading && ! gainRamp)
             {
                 juce::FloatVectorOperations::addWithMultiply (
                     outputChannelData[ch] + outOffset,
@@ -502,16 +525,19 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
             }
             else
             {
-                // Section switch fade: linear per-sample gain ramp (click-free in/out).
+                // Section switch fade and/or volume/mute ramp: linear per-sample gain (click-free in/out).
                 float*       out = outputChannelData[ch] + outOffset;
                 const float* src = loopData + currentPlayPos;
                 const float  dir = sectionTarget > sectionGain ? sectionStep : -sectionStep;
                 float g = sectionGain;
                 for (int i = 0; i < chunk; ++i)
                 {
-                    g += dir;
-                    g = dir > 0.0f ? std::min (g, sectionTarget) : std::max (g, sectionTarget);
-                    out[i] += src[i] * playbackGain * g;
+                    if (fading)
+                    {
+                        g += dir;
+                        g = dir > 0.0f ? std::min (g, sectionTarget) : std::max (g, sectionTarget);
+                    }
+                    out[i] += src[i] * (gainRamp ? gBase + gStep * static_cast<float> (i) : playbackGain) * g;
                 }
             }
         }
@@ -525,7 +551,7 @@ void LoopEngine::mixLoopSection (const float* input, float* const* outputChannel
 
         if (ghost.active())
             ghost.apply (outputChannelData, numOutputChannels, outOffset, chunk, loopData + currentPlayPos, playbackGain,
-                         input != nullptr ? input + outOffset : nullptr, inputGain);
+                         input != nullptr && overdubShift == 0 ? input + outOffset : nullptr, inputGain);   // AUD-M3: a shifted overdub never put the live input into the output
 
         currentPlayPos += chunk;
         outOffset      += chunk;
@@ -691,6 +717,24 @@ void LoopEngine::applySeamFades()
         data[i] *= g;
         data[audibleEnd - 1 - i] *= g;
     }
+}
+
+// REAL-TIME SAFE. AUD-M3: the player plays against what they HEAR, and the input arrives one round-trip latency after
+// the loop sample that was audible when they played it, so the input belongs `overdubShift` samples behind the playhead
+// (the same shift synced recordings get). The envelope (punch in/out ramp) runs in write order, so it stays continuous
+// across the wrap split.
+void LoopEngine::mixOverdubShifted (float* loopWrite, int64_t playPos, const float* src, int numSamples,
+                                    float inputGain, float targetEnvelope)
+{
+    if (numSamples <= 0 || loopLengthSamples <= 0)
+        return;
+    int64_t w = playPos - overdubShift;
+    if (w < 0)
+        w += loopLengthSamples;
+    const int first = static_cast<int> (std::min<int64_t> (numSamples, loopLengthSamples - w));
+    mixOverdubInput (loopWrite + w, src, first, inputGain, targetEnvelope);
+    if (first < numSamples)
+        mixOverdubInput (loopWrite, src != nullptr ? src + first : nullptr, numSamples - first, inputGain, targetEnvelope);
 }
 
 // REAL-TIME SAFE. Adds src * inputGain into dest while moving overdubEnvelope
