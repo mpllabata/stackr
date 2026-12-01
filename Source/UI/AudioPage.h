@@ -2,6 +2,7 @@
 
 #include "BufferSizeSelector.h"
 #include "DeviceSelector.h"
+#include "ChannelSelector.h"
 
 //==============================================================================
 /** AudioPage -- hosts the device / buffer-size selectors and the latency measure button (owned by
@@ -9,13 +10,19 @@
 class AudioPage final : public juce::Component
 {
 public:
-    AudioPage (DeviceSelector& devices, BufferSizeSelector& buffer, juce::TextButton& measure);
+    AudioPage (DeviceSelector& devices, ChannelSelector& channels, BufferSizeSelector& buffer, juce::TextButton& measure);
+
+    /** APP-M6: show (non-empty) or hide (empty) the "microphone access is off" row with its System Settings button. */
+    void setMicBlockedMessage (const juce::String& message);
 
     void resized() override;
     void paint (juce::Graphics& g) override;
 
 private:
     DeviceSelector& deviceSelector;
+    ChannelSelector& channelSelector;
+    juce::Label micLabel;
+    juce::TextButton micButton { "Open System Settings" };
     BufferSizeSelector& bufferSelector;
     juce::TextButton& measureButton;
     juce::Label title, bufferLabel, hint;

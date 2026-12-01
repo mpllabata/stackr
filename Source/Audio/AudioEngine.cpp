@@ -1,4 +1,5 @@
 #include "AudioEngine.h"
+#include "ChannelSelect.h"
 #include "SampleSanitize.h"
 
 static_assert (AudioEngine::NUM_TRACKS == groups::MAX_TRACKS, "groups assume 4 tracks");
@@ -76,6 +77,9 @@ AudioEngine::AudioEngine()
     options.osxLibrarySubFolder = "Application Support";
     options.millisecondsBeforeSaving = 500; // GainKnob values persist via setValue()
     appProperties.setStorageParameters (options);
+    // Decided BEFORE anything can write a key (gain knobs setValue() during startup): did a settings file exist already?
+    if (auto* s = appProperties.getUserSettings())
+        existingInstall = s->getFile().existsAsFile();
 
     // Create 4 LoopEngine instances, each bound to its own TrackState
     for (int t = 0; t < NUM_TRACKS; ++t)
@@ -137,13 +141,14 @@ void AudioEngine::initialise()
 
     // initialise(numInputChannels, numOutputChannels, savedState, selectDefaultDeviceOnFailure)
     // 1 input channel (guitar mono), 2 output channels (stereo monitoring)
+    // APP-H2: the saved XML carries the user's input/output channel picks (absent in older settings = first input, outs 1/2).
+    // A failure is non-fatal (continue with no device) but is kept so the UI can tell the user (takeDeviceError).
     juce::String initError = deviceManager.initialise (1, 2, savedXml.get(), true);
 
     if (initError.isNotEmpty())
-    {
-        // Non-fatal: device may not be connected. Continue with no device.
-        // Error will be reflected via deviceConnected == false.
-    }
+        deviceError = initError;
+
+    sanitiseChannelSetup();
 
     // Determine initial connection state
     auto* currentDevice = deviceManager.getCurrentAudioDevice();
@@ -867,11 +872,28 @@ void AudioEngine::changeListenerCallback (juce::ChangeBroadcaster* /*source*/)
             std::memory_order_relaxed);
     }
 
+    sanitiseChannelSetup();
     updateDeviceConnectedFlag();
     handleDeviceListChange();
 
     // Persist user picks immediately (non-built-in only; see saveDeviceState).
     saveDeviceState();
+}
+
+// A saved pick beyond the device's channel count (other interface in the same slot, hot-plug) would leave zero active
+// inputs = silence while the UI shows "Input 1". Re-apply a valid setup (message thread).
+void AudioEngine::sanitiseChannelSetup()
+{
+    auto* device = deviceManager.getCurrentAudioDevice();
+    if (device == nullptr)
+        return;
+    auto setup = deviceManager.getAudioDeviceSetup();
+    if (channelselect::clampToDevice (setup, device->getInputChannelNames().size(), device->getOutputChannelNames().size()))
+    {
+        const auto err = deviceManager.setAudioDeviceSetup (setup, true);
+        if (err.isNotEmpty())
+            deviceError = err;
+    }
 }
 
 //==============================================================================
@@ -889,8 +911,9 @@ bool AudioEngine::currentDeviceIsBuiltIn() const
 
 void AudioEngine::updateDeviceConnectedFlag()
 {
-    const bool connected = deviceManager.getCurrentAudioDevice() != nullptr
-                        && ! currentDeviceIsBuiltIn();
+    // APP-M6: "connected" = a device is open and streaming. The built-in mic/speakers count (audio is running); whether
+    // it is a guitar interface only matters for hot-plug recovery (currentDeviceIsBuiltIn), not for the UI.
+    const bool connected = deviceManager.getCurrentAudioDevice() != nullptr;
     audioState.deviceConnected.store (connected, std::memory_order_relaxed);
 }
 
@@ -949,7 +972,9 @@ void AudioEngine::handleDeviceListChange()
         return;
 
     const juce::ScopedValueSetter<bool> guard (reopeningPreferred, true);
-    deviceManager.initialise (1, 2, savedXml.get(), true);
+    const auto reopenError = deviceManager.initialise (1, 2, savedXml.get(), true);
+    if (reopenError.isNotEmpty())
+        deviceError = reopenError;
     updateDeviceConnectedFlag();
 }
 

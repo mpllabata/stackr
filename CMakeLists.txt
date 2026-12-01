@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.25)
 project(MiggyLoops VERSION 0.1.0)
+enable_language(OBJCXX)   # MicPermission.mm (APP-M6)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -47,7 +48,9 @@ juce_add_binary_data(StackrToneGuides
 
 target_compile_definitions(MiggyLoops PRIVATE
     STACKR_HAS_TONEGUIDE_DATA=1
-    STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums"
+    # APP-L13: the source-tree drum fallback is Debug-only; Release/RelWithDebInfo bundles carry no absolute source path.
+    $<$<CONFIG:Debug>:STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums">
+    $<$<NOT:$<CONFIG:Debug>>:STACKR_RELEASE_BUILD=1>
     JUCE_PLUGINHOST_VST3=1
     JUCE_PLUGINHOST_AU=1
     JUCE_USE_CURL=0
@@ -91,6 +94,8 @@ target_sources(MiggyLoops PRIVATE
     Source/Songs/SongLibrary.cpp
     Source/Songs/SongController.cpp
     Source/UI/DeviceSelector.cpp
+    Source/UI/ChannelSelector.cpp
+    Source/Audio/MicPermission.mm
     Source/UI/GroupsPage.cpp
     Source/UI/BufferSizeSelector.cpp
     Source/UI/GainKnob.cpp
@@ -146,6 +151,7 @@ target_link_libraries(MiggyLoops PRIVATE
     juce::juce_gui_extra
     juce::juce_recommended_config_flags
     juce::juce_recommended_warning_flags
+    "-framework AVFoundation"
 )
 
 # Disable Xcode's automatic code signing (Finder xattr conflicts).
@@ -623,6 +629,50 @@ if(APPLE)
     target_link_libraries(ProtectLoopsTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME ProtectLoopsTests COMMAND ProtectLoopsTests)
+
+# B3 "works on anyone's setup": channel picker -> real AudioEngine records the chosen input, mic-permission decision,
+# unbound first-run pedal layout, release drum-asset path (compiled WITH STACKR_RELEASE_BUILD on purpose).
+add_executable(NewcomerTests
+    Tests/NewcomerTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Groups.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumBus.cpp
+    Source/Drums/DrumInstrument.cpp
+    Source/Drums/DrumNoteMap.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumPattern.cpp
+    Source/Drums/DrumSettings.cpp
+    Source/Drums/DrumLibrary.cpp
+    Source/Midi/PedalLayout.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(NewcomerTests PRIVATE
+    STACKR_DRUMS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/Assets/Drums"
+    STACKR_RELEASE_BUILD=1
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+    JUCE_APPLICATION_VERSION_STRING="0.0.0-test"
+)
+target_compile_options(NewcomerTests PRIVATE -UNDEBUG)
+target_include_directories(NewcomerTests PRIVATE Source Source/Audio Source/Midi)
+target_link_libraries(NewcomerTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_audio_processors juce::juce_core
+    juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(NewcomerTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME NewcomerTests COMMAND NewcomerTests)
 
 # Drums through a hosted instrument plugin (M17): note map, instrument source scheduling, latency compensation, settings.
 add_executable(DrumPluginTests

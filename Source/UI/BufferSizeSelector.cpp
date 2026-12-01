@@ -32,7 +32,9 @@ BufferSizeSelector::BufferSizeSelector()
 
         auto setup = deviceManager->getAudioDeviceSetup();
         setup.bufferSize = bufSize;
-        deviceManager->setAudioDeviceSetup (setup, true);
+        const auto err = deviceManager->setAudioDeviceSetup (setup, true);
+        if (err.isNotEmpty() && onError != nullptr)
+            onError ("Could not change the buffer size: " + err);
     };
 
     addAndMakeVisible (combo);

@@ -37,13 +37,24 @@ namespace
 
 DrumLibrary::DrumLibrary (juce::File assetsRoot) : rootDir (std::move (assetsRoot)) {}
 
-juce::File DrumLibrary::findAssetsRoot()
+juce::File DrumLibrary::resolveAssetsRoot (const juce::File& appFile, const juce::String& devFallbackDir)
 {
-    const auto app = juce::File::getSpecialLocation (juce::File::currentApplicationFile);
-    const auto bundled = app.getChildFile ("Contents/Resources/Drums");
+    const auto bundled = appFile.getChildFile ("Contents/Resources/Drums");
     if (bundled.getChildFile ("Patterns/index.json").existsAsFile())
         return bundled;
-    return juce::File (juce::String (STACKR_DRUMS_DIR));
+    return devFallbackDir.isEmpty() ? juce::File() : juce::File (devFallbackDir);
+}
+
+juce::File DrumLibrary::findAssetsRoot()
+{
+    // APP-L13: the source-tree fallback only exists in Debug/dev builds (the app target defines STACKR_DRUMS_DIR for
+    // Debug only); a Release binary carries no absolute source path.
+#if defined(STACKR_DRUMS_DIR) && ! defined(STACKR_RELEASE_BUILD)
+    const juce::String devDir (STACKR_DRUMS_DIR);
+#else
+    const juce::String devDir;
+#endif
+    return resolveAssetsRoot (juce::File::getSpecialLocation (juce::File::currentApplicationFile), devDir);
 }
 
 bool DrumLibrary::reload (juce::String* error)

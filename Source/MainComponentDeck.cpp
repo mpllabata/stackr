@@ -15,6 +15,7 @@ namespace
     // STACKR_DEMO=1|2 (default OFF): installs synthetic loops into the REAL engine (same path as opening a
     // session) so screenshots show real waveforms and moving playheads without hardware. Only audio is
     // synthetic; every string and state on screen still comes from the real app state.
+#if JUCE_DEBUG   // APP-L10: demo/perf env hooks are Debug-only
     std::vector<float> synthLoop (int track, std::int64_t len, double sr)
     {
         std::vector<float> out ((size_t) len, 0.0f);
@@ -33,6 +34,7 @@ namespace
         }
         return out;
     }
+#endif
 }
 
 //==============================================================================
@@ -100,6 +102,7 @@ void MainComponent::setupDeck()
     playContainer.footer.onToneNameClicked = [this] { playContainer.setToneDrawerOpen (! playContainer.isToneDrawerOpen()); };
     playContainer.onFrame = [this] (double) { sampleDeckTransport(); };
 
+#if JUCE_DEBUG   // APP-L10: STACKR_DEMO installs synthetic loops into the real engine; never in a shipped build
     if (const char* d = std::getenv ("STACKR_DEMO"))
     {
         const int mode = juce::jmax (1, juce::String (d).getIntValue());
@@ -153,6 +156,7 @@ void MainComponent::setupDeck()
         };
         juce::MessageManager::callAsync ([attempt] { (*attempt) (25); });
     }
+#endif
 
     refreshDeckBlocks();
     updateDeckChrome();

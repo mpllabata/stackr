@@ -17,6 +17,9 @@ class BufferSizeSelector final : public juce::Component,
                                  public juce::ChangeListener
 {
 public:
+    /** APP-H2: setAudioDeviceSetup error for the user. */
+    std::function<void (const juce::String&)> onError;
+
     //==========================================================================
     BufferSizeSelector();
     ~BufferSizeSelector() override;

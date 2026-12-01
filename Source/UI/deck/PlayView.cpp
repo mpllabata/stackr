@@ -13,7 +13,9 @@ PlayView::PlayView()
     addAndMakeVisible (groups);
     addAndMakeVisible (header);
     addAndMakeVisible (footer);
+    #if JUCE_DEBUG   // APP-L10: the frame-cost probe env var is Debug-only
     Perf::enabled = std::getenv ("STACKR_PERF") != nullptr;
+#endif
 }
 
 PlayView::~PlayView() = default;
