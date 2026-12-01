@@ -6,7 +6,7 @@
 files, sourced from TONE3000). Two-gate rollout: Gate 1 proves the RT-safe engine works with a
 bare-bones loader UI; Gate 2 adds the real preset-selector UI.
 **Read alongside:** `CODEMAP.md` §5 (concurrency contract — this feature must not break it),
-`.planning/NAM-INTEGRATION.md` (original technical proposal this design formalizes and narrows).
+the NAM integration proposal (not published) (original technical proposal this design formalizes and narrows).
 **Project scope note:** `.planning/PROJECT.md`/ROADMAP.md currently describe v1 as "a pure looper
 without effects processing," with MIDI/tone-shaping work implied for later phases. This feature is
 a deliberate, explicit reorder — not a scope drift — decided directly with the project owner. The

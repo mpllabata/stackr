@@ -4,7 +4,7 @@
 **Status:** Approved design (brainstorm, including a browser mockup comparison). Next: implementation plan.
 **Scope:** Visual + interaction redesign of the 4-track looper window (Phase 6, pulled forward). Backend is a separate workstream (`backend/loop-engine-cleanup`); this is presentation only.
 **Read alongside:** `CODEMAP.md` (wiring, threading, the do-not-break concurrency contract).
-**Supersedes:** `docs/superpowers/specs/2026-06-01-ui-overhaul-design.md` ("Minimal Pro"). That direction's uncommitted implementation (`Theme.h`, `MiggyLookAndFeel.*`, `RingPlayhead.*`, `SetupStrip.*`, the rewritten `TrackRowComponent`/`MainComponent`) sits parked, uncommitted, in the main checkout. This spec was deliberately produced as a **fresh critical pass** — the prior direction was explicitly reopened for reinvention, not resumed. Treat the parked code as reference for what's already been explored, not a foundation.
+**Supersedes:** the earlier "Minimal Pro" spec (not published). That direction's uncommitted implementation (`Theme.h`, `MiggyLookAndFeel.*`, `RingPlayhead.*`, `SetupStrip.*`, the rewritten `TrackRowComponent`/`MainComponent`) sits parked, uncommitted, in the main checkout. This spec was deliberately produced as a **fresh critical pass** — the prior direction was explicitly reopened for reinvention, not resumed. Treat the parked code as reference for what's already been explored, not a foundation.
 
 This is the shared reference every engine builds against (the visual equivalent of CODEMAP). Decisions here were validated through an interactive browser mockup comparison; they are locked unless explicitly revised.
 

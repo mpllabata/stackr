@@ -1,6 +1,6 @@
 # M2 — Boss RC-style loop sync (design)
 
-Branch `mod/rc-sync`. Fixes the Timing gap in `.planning/FEATURE-VISION.md`: later loops had the
+Branch `mod/rc-sync`. Fixes the Timing gap in the feature vision notes (not published): later loops had the
 right length but started at the press, so their bar 1 was offset from the master's bar 1.
 
 ## Behaviour

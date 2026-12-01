@@ -5,17 +5,77 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  # Debug build with the Xcode generator (the one used for development), all test suites.
   build-and-test:
     runs-on: macos-14
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: xcode-debug
       - name: Configure
-        run: cmake -B build -G Xcode
-      - name: Build
-        run: cmake --build build --config Debug
+        run: |
+          cmake -B build -G Xcode \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+      - name: Build tests
+        run: cmake --build build --config Debug --target StackrTests -- -jobs 4
       - name: Test
-        working-directory: build
-        run: ctest -C Debug --output-on-failure
+        # Throwaway HOME so tests never read or write real settings.
+        run: |
+          export HOME="$(mktemp -d)"
+          ctest --test-dir build -C Debug --output-on-failure --timeout 300 -j3
+
+  # The same tests under AddressSanitizer + UndefinedBehaviorSanitizer (blocking),
+  # and ThreadSanitizer (informational, see below). ASan and TSan cannot be combined.
+  sanitizers:
+    name: ${{ matrix.name }}
+    runs-on: macos-14
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: asan-ubsan
+            flags: "-fsanitize=address,undefined -fno-sanitize-recover=undefined"
+            tests: "."
+            experimental: false
+          # TSan: JUCE and hosted plugins are not TSan-clean and the audio engine deliberately uses relaxed atomics
+          # plus a SpinLock, so only the engine-level suites are run, and failures do not block the build.
+          - name: tsan
+            flags: "-fsanitize=thread"
+            tests: "LoopEngine|GroupsEngine|TempoEngine|SessionEngine|VirtualGig"
+            experimental: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - name: Install Ninja
+        run: command -v ninja || brew install ninja
+      - uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ${{ matrix.name }}
+      - name: Configure
+        run: |
+          cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_C_FLAGS="${{ matrix.flags }} -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="${{ matrix.flags }} -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="${{ matrix.flags }}"
+      - name: Build tests
+        run: cmake --build build --target StackrTests
+      - name: Test
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+          TSAN_OPTIONS: halt_on_error=0
+        run: |
+          export HOME="$(mktemp -d)"
+          ctest --test-dir build --output-on-failure --timeout 900 -j3 -R '${{ matrix.tests }}'

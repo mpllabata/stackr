@@ -1,7 +1,6 @@
 # Miggy Loops — Code Map
 
-> **Purpose.** This is the canonical wiring reference for Miggy Loops. Any AI engine
-> (Codex, Claude, Gemini, Kimi) or human touching this codebase should read this FIRST
+> **Purpose.** This is the detailed wiring reference for Stackr (internal name Miggy Loops). Anyone touching this codebase should read this FIRST
 > to understand how the pieces connect, what runs on which thread, and which invariants
 > must never be broken. Keep it accurate: if you change wiring, update this file in the
 > same change.
@@ -23,15 +22,14 @@ volume/mute/solo, ultra-low-latency wet monitoring, and a single-button workflow
 - **Current status:** Phase 3 of 7 (audio/looping roadmap). Audio backend + functional multi-track
   UI exist. The Play screen is the "design A" deck (`Source/UI/deck/`: `TrackLane`, `GroupBlock`, `PlayView`; colours
   from `Theme.h`, popup/rotary styling from `MiggyLookAndFeel` — see §4). A CPU meter is still not built.
-- **Planning lives in** `.planning/` (GSD/tri workflow). Source of truth for roadmap/status:
-  `.planning/ROADMAP.md`, `.planning/STATE.md`, `.planning/PROJECT.md`, `.planning/REQUIREMENTS.md`.
+- **Roadmap:** see the Roadmap section of `README.md`; design notes live in `docs/superpowers/specs/` and `docs/design/`.
 
 ---
 
 ## 2. Build & run
 
 ```bash
-# Configure (Xcode generator — required; see decision log in STATE.md)
+# Configure (Xcode generator or Ninja; signing is generator-agnostic)
 cmake -B build -G Xcode
 
 # Build — use serial jobs (see build-service note below); -jobs 1 builds clean here
@@ -120,8 +118,8 @@ atomics each `processBlock`.
 **State-out path:** audio thread writes atomics in `AudioState` / `TrackState`; the UI `Timer`
 polls them at 60fps. There is **no triple buffer** — plain atomics only.
 
-> ⚠️ This is a *deliberate simplification* of the design in `.planning/research/ARCHITECTURE.md`,
-> which specifies an `AudioProcessorGraph` + per-track `AudioProcessor` nodes + SPSC command queues
+> ⚠️ This is a *deliberate simplification* of the original design,
+> which specified an `AudioProcessorGraph` + per-track `AudioProcessor` nodes + SPSC command queues
 > + triple-buffered state. The simpler design is fine for a v1 pure looper but will need revisiting
 > before plugin hosting (v2). See §7 Divergences.
 
@@ -144,7 +142,7 @@ polls them at 60fps. There is **no triple buffer** — plain atomics only.
 | `TrackState.h` | Per-track atomic comms struct (vol/mute/solo in; state/pos/loopLen/flags out; pending-pos handoff; RC sync flags). | shared | One per track. `loopState` uses acquire/release; everything else relaxed. |
 | `AudioState.h` | Device/monitoring-level atomics (peak, gains, estimated latency, loopback latency measurement request/status/result, sample rate, `sampleRateChanged`, buffer size, device connected, glitch flag). | shared | All relaxed. `prepareEpoch` (release-bumped by every `prepareAudio`, i.e. ANY device restart; the master clock always restarts) is compared by `MainComponent::timerCallback` (`lastPrepareEpoch`). **AUD-M5/APP-H1:** a restart at an UNCHANGED sample rate KEEPS finished loops (`LoopEngine::prepare(sr, bs, keep=true)`: same capacity, Playing/Overdubbing/Stopped -> parked Stopped at 0, buffers/undo/layers untouched; Empty/Armed/Recording tracks reset; master length survives) and sets `loopsKeptOnPrepare` -> notice "loops kept (stopped)"; a sample-rate change or first start clears everything (`clearAllTracks()` + notice). `prepareForTesting(sr, bs, keepLoops=false)` keeps the old full-reset behaviour for test rigs. `DeviceSelector` asks first (`hasLoops`) before a device switch while loops exist; a buffer-size change at the same rate needs no prompt. An Overdubbing track at a keep-restart gets `cancelOverdub` semantics (pre-overdub loop, no undo). `sampleRateChanged` is set by device callbacks and consumed by `MainComponent::timerCallback` via `exchange(false)` before clearing tracks on the message thread. |
 | `PluginScan.h/.cpp` | **B4:** a probe timeout (`licenceDialogWaitMs` = 40 s, usually a licence dialog) is `timedOut`, not `crashed`; Intel-only bundles in an arm64 host (`isIntelOnlyForHost`, Mach-O header check) are `intelOnly`, never spawned or blacklisted. `ToneSwitcher` watchdog gives up after `maxWatchdogRetries` (onGaveUp). Crash-safe plugin discovery. `ChildScanner` runs one probe by relaunching THIS executable (`ChildProcess`) with `--scan-plugin <format> <path> --scan-out <tmp.xml>`; parent polls with a timeout (120 s); only crash/hang blacklists, exit 3/4/5/255 are transient, kills on hang, parses `<STACKR_SCAN>` PluginDescription XML. `Scanner` (a `juce::Thread`) walks each format's default locations (skips already-known), probes each file in a child, adds results to the `KnownPluginList` via `MessageManager::callAsync`; failures/timeouts go to `Blacklist` (XML, persisted by `ToneStrip` at `~/Library/Application Support/Stackr/PluginBlacklist.xml`; `remove()`/`clear()` = retry). Child side = `runScanChild`, dispatched from `Source/Main.cpp` `initialise()` (message thread, since AudioUnit probing may need it) BEFORE any window/audio device exists; `moreThanOneInstanceAllowed()` returns true for scan args so the child isn't forwarded to the running app. Tests: `Tests/PluginScanTests.cpp` (args/result/blacklist, real child = the test exe, crash/hang/missing-exe stubs). | scan thread + msg (callbacks) | Probing never happens in-process; LOADING a chosen plugin still does (latency). Don't call `findAllTypesForFile` from the app process. |
-| `InputPluginChain.h/.cpp` | **B4:** `configureBuses()` enables the main buses only (sidechain/aux off) and negotiates stereo/stereo, mono/mono, mono/stereo, stereo/mono; `connectChainInOrder` feeds a mono output to both channels of the next stage (no -6 dB), a mono input takes ch 0; `firstUnavailablePlugin()` names a missing plugin for a tone. `AudioEngine::processChunk` crossfades raw <-> chain over 10 ms (`tonechain::BypassCrossfade`; the chain keeps running while fading out). Hosts an ordered chain of AU/VST3 plugins (`AudioPluginFormatManager` + `AudioProcessorGraph`) ahead of the 4 `LoopEngine`s — see `.planning/TONE-CHAIN-ARCHITECTURE.md`. `AudioEngine` owns one instance; disabled by default (`toneChainEnabled`, off until real-guitar-verified — Phase 8, 08-02). When enabled, `AudioEngine` feeds the chain's mono-summed (L+R)/2 wet output to every `LoopEngine::processBlock` as the loop input (inputGain/playbackGain/monitor unchanged); numSamples > prepared size falls back to the raw input. Persistence: `saveState()`/`restoreState()`/`restoreStateAsync()` (ValueTree → MemoryBlock of plugin descriptions + state blobs; missing plugins skipped). Tests: `Tests/InputPluginChainTests.cpp` (in-process stand-in plugin). | `processBlock` = RT; scan/addPlugin/removePlugin/loadPreset/save/restore = msg | **Deliberate exception to §5**: hosted third-party plugin code runs inside `processBlock` — Miggy Loops does not control its RT behavior (accepted, not a bug). Our own code there is allocation/lock/log-free, `ScopedNoDenormals`, chunks numSamples > prepared block, null input = silence. JUCE 8 graph rebuilds on the calling thread and swaps render sequences via a lock-free exchange (old sequence ref-holds nodes); we batch edits (`UpdateKind::none` + one `rebuild()`) so no half-wired topology is ever published. Mute-swap-unmute = atomic `targetGain` → audio-thread linear ramp → `publishedGain`; `rampAndWait` is bounded (≤200 ms, gives up after 40 ms if no audio callback). AUv3 must be created via `createPluginInstanceAsync` (`loadPresetAsync`/`restoreStateAsync`). Scanning is **out-of-process** (see `PluginScan.h/.cpp` row): `scanForPluginsAsync`/`scanFileAsync` (message-thread API, background thread inside) feed `knownPluginList`; blacklisted plugins are refused by `addPlugin*`/preset load. `findPluginTypesInFile` was removed (it probed in-process). |
+| `InputPluginChain.h/.cpp` | **B4:** `configureBuses()` enables the main buses only (sidechain/aux off) and negotiates stereo/stereo, mono/mono, mono/stereo, stereo/mono; `connectChainInOrder` feeds a mono output to both channels of the next stage (no -6 dB), a mono input takes ch 0; `firstUnavailablePlugin()` names a missing plugin for a tone. `AudioEngine::processChunk` crossfades raw <-> chain over 10 ms (`tonechain::BypassCrossfade`; the chain keeps running while fading out). Hosts an ordered chain of AU/VST3 plugins (`AudioPluginFormatManager` + `AudioProcessorGraph`) ahead of the 4 `LoopEngine`s — see `docs/design/tone-chain.md`. `AudioEngine` owns one instance; disabled by default (`toneChainEnabled`, off until real-guitar-verified — Phase 8, 08-02). When enabled, `AudioEngine` feeds the chain's mono-summed (L+R)/2 wet output to every `LoopEngine::processBlock` as the loop input (inputGain/playbackGain/monitor unchanged); numSamples > prepared size falls back to the raw input. Persistence: `saveState()`/`restoreState()`/`restoreStateAsync()` (ValueTree → MemoryBlock of plugin descriptions + state blobs; missing plugins skipped). Tests: `Tests/InputPluginChainTests.cpp` (in-process stand-in plugin). | `processBlock` = RT; scan/addPlugin/removePlugin/loadPreset/save/restore = msg | **Deliberate exception to §5**: hosted third-party plugin code runs inside `processBlock` — Miggy Loops does not control its RT behavior (accepted, not a bug). Our own code there is allocation/lock/log-free, `ScopedNoDenormals`, chunks numSamples > prepared block, null input = silence. JUCE 8 graph rebuilds on the calling thread and swaps render sequences via a lock-free exchange (old sequence ref-holds nodes); we batch edits (`UpdateKind::none` + one `rebuild()`) so no half-wired topology is ever published. Mute-swap-unmute = atomic `targetGain` → audio-thread linear ramp → `publishedGain`; `rampAndWait` is bounded (≤200 ms, gives up after 40 ms if no audio callback). AUv3 must be created via `createPluginInstanceAsync` (`loadPresetAsync`/`restoreStateAsync`). Scanning is **out-of-process** (see `PluginScan.h/.cpp` row): `scanForPluginsAsync`/`scanFileAsync` (message-thread API, background thread inside) feed `knownPluginList`; blacklisted plugins are refused by `addPlugin*`/preset load. `findPluginTypesInFile` was removed (it probed in-process). |
 
 **Tones (M5)** — `Source/Tone/` (message-thread only, spec `docs/superpowers/specs/2026-10-24-tone-snapshots-design.md`): `Tone.h` (id/name/bypassed + `InputPluginChain::Preset`), `ToneLibrary` (one `.stackrtone` XML file per tone in `~/Library/Application Support/Stackr/Tones`, atomic writes, corrupt files skipped + reported), `ToneList` (ordered ids + index, no wrap by default; the future per-Song object; persisted in settings `toneListState`), `ToneSwitcher` (sequencing: one apply at a time, last request wins, optional loop-boundary quantize via `ToneSwitchBackend`). Switches are held while any track is Armed/Recording, not Overdubbing (`ToneSwitchBackend::recordingActive`, strip shows "queued - recording") so the mute dip is never recorded; the settings save after a tone apply is debounced (2 s, `ToneStrip::scheduleSave`), never synchronous. `ToneStrip` owns all of them (+ `ChainBackend` adapter, 5 ms timer only while a switch is pending) and exposes `nextTone/prevTone/firstTone` for the pedal (`PedalActionId::NextTone/PrevTone/FirstTone`, dispatched in `MainComponent::onPedalAction`). Switching = `InputPluginChain::switchToPreset`: in-place fast path (mute ramp -> wait `graphIdle` -> `setStateInformation` -> unmute) when the plugins match, else `loadPresetAsync`. **Contract addition:** when `currentGain` and `targetGain` are both 0 the audio thread skips `graph.processBlock` and publishes `graphIdle` (release); the message thread may only change plugin state after seeing it. `AudioEngine::getMasterSamplesToBoundary()` (audio thread -> relaxed atomic, -1 = none) feeds quantize. Tests: `Tests/ToneTests.cpp`.
 
@@ -309,7 +307,7 @@ keep it that way.
    Loops does not control what that code does — this is accepted, not a bug to fix. Everything
    else about it still obeys the contract: topology changes are message-thread-only, the audio
    thread never mutates the graph, and preset switches use a single-writer/single-reader atomic
-   gain ramp instead of a lock. See `.planning/TONE-CHAIN-ARCHITECTURE.md` §5.
+   gain ramp instead of a lock. See `docs/design/tone-chain.md` §5.
 
 7. **Drums (M14):** `DrumEngine` is audio-thread code under rule 1 (no allocation/locks/IO; kits and grooves are preloaded
    immutable objects published through `RtHandoff`, whose retired objects are freed only by the message thread via
@@ -350,7 +348,7 @@ keep it that way.
 
 ## 7. Divergences from the documented architecture
 
-`.planning/research/ARCHITECTURE.md` is the aspirational design. The implementation differs:
+The original (aspirational) design differs from the implementation as follows:
 
 | Spec says | Implementation does | Why it matters |
 |-----------|---------------------|----------------|
@@ -446,5 +444,4 @@ per-track FX (deferred to v2).
 - **Drums:** `Source/Drums/*` (engine/sampler/player), `AudioEngine::renderClick` + count-in block (grid hook), `MainComponent::{setupDrums,setDrumTempo,handleMainButtonTap}` (record press path), `Source/UI/DrumsPage.*`, `tools/drums/*` (content pipeline), `Tests/Drum*Tests.cpp`. Drum plugin source (M17): `Source/Drums/DrumInstrument.*`, `DrumNoteMap.*`, `DrumController::{syncInstrument,loadInstrumentAsync}`.
 - **Tone guides (M19):** `Assets/ToneGuides/guides.json`, `Source/ToneGuides/*`, `Source/UI/ToneGuidesPage.*`, `Tests/ToneGuidesTests.cpp`; wiring in `MainComponent::setupDrums` (`toneGuidesPage`) and `showPage`.
 - **Sessions:** `Source/Session/*`, `LoopEngine::{captureForSave,installLoop,getContentRevision}`, `MainComponent::{setupSessions,applyLoadedSession}`.
-- **Adding a feature:** check `.planning/ROADMAP.md` for the phase, then the matching
-  `.planning/phases/NN-*/` for plans, context, and research.
+- **Adding a feature:** read the matching spec in `docs/superpowers/specs/` first.

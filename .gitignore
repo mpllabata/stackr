@@ -8,3 +8,14 @@ build/
 .claude/
 __pycache__/
 *.pyc
+
+# Private / internal working files (kept on disk, not published)
+CLAUDE.md
+AGENTS.md
+TESTING.md
+install-stackr.sh
+docs/superpowers/plans/
+docs/superpowers/HANDOFF-*.md
+
+build-release/
+dist/

@@ -5,7 +5,7 @@
 
 namespace
 {
-    // Mute-swap-unmute ramp time (TONE-CHAIN-ARCHITECTURE.md §5): long enough to be
+    // Mute-swap-unmute ramp time (docs/design/tone-chain.md §5): long enough to be
     // inaudible as a click, short enough that a preset switch doesn't feel laggy.
     constexpr double muteRampSeconds = 0.010;
     constexpr int    muteWaitTimeoutMs = 200;  // hard upper bound on the message-thread wait

@@ -32,7 +32,7 @@
       "toneQuantize", "toneWrap" bool
     Tones (M5): snapshots of the whole chain, one file each in ~/Library/Application Support/Stackr/Tones;
     switching goes through ToneSwitcher -> InputPluginChain::switchToPreset. See the M5 spec.
-    See CODEMAP.md (ToneStrip) and .planning/TONE-CHAIN-ARCHITECTURE.md section 7.
+    See CODEMAP.md (ToneStrip) and docs/design/tone-chain.md section 7.
 */
 class ToneStrip final : public juce::Component,
                          private juce::Timer
