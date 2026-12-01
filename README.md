@@ -48,9 +48,11 @@ plug-in chain, a MIDI foot-pedal workflow and a drum machine, built around a rea
 - **Sample-accurate loop sync.** Pure, unit-tested timing math ([`RcSync.h`](Source/Audio/RcSync.h)): starts land on
   the exact master-boundary sample, late presses are back-filled from a raw-input history ring, and round-trip plus
   plug-in latency is compensated.
-- **Crash-proof plug-in scanning.** Plug-ins are probed in a child process (the app re-launching itself); crashes,
-  hangs and Intel-only binaries are detected and blacklisted without ever loading untrusted code in the app
-  ([`PluginScan.h`](Source/Audio/PluginScan.h)).
+- **Crash-proof plug-in scanning.** Plug-ins are probed in a child process (the app re-launching itself), so a
+  plug-in that crashes during scanning never takes the app down: crashers are blacklisted, while hangs (e.g. licence
+  dialogs) and Intel-only binaries are reported and retried on the next scan
+  ([`PluginScan.h`](Source/Audio/PluginScan.h)). Loading and state restore of the chosen plug-in are guarded too: if
+  the app dies mid-load, the next launch starts without that plug-in and says which one it was.
 - **A virtual-gig test harness.** Whole performances are played through the real `AudioEngine` offline, and per-block
   checkers look for clicks, dropouts, drift and stuck states ([`Tests/gig/`](Tests/gig),
   [docs](docs/testing/virtual-gig.md)).
