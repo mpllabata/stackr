@@ -272,12 +272,23 @@ private:
     std::atomic<bool> seamFadesPending { false };
     void mixOverdubInput (float* dest, const float* src, int numSamples,
                           float inputGain, float targetEnvelope);
+    /** AUD-M3: mixOverdubInput into loop position `playPos - overdubShift` (mod length), split where that span wraps. */
+    void mixOverdubShifted (float* loopWrite, int64_t playPos, const float* src, int numSamples,
+                            float inputGain, float targetEnvelope);
     LoopState lastProcessedState = LoopState::Empty;
     int       declickSamples     = 240;
     DeclickGhost ghost;   // fades out what a stop/clear/undo/redo/cancel removes (see Declick.h)
     /** Message thread: snapshot the audio about to be removed, if a loop is sounding. True = publish() it afterwards. */
     bool captureGhostIfSounding();
     float     overdubEnvelope    = 0.0f;
+
+    // Per-track output gain smoothing (AUD-L1, audio thread only): the gain handed to processBlock (volume x the
+    // mute/solo contribution) ramps linearly from the previous block's value across the block, so a mute toggle or a
+    // volume drag never steps. gainFrom/gainTo/gainBlock describe the ramp of the block being processed.
+    float gainLast = 0.0f, gainFrom = 0.0f, gainTo = 0.0f;
+    bool  gainKnown = false;      // false until the first block: that one snaps to its target (no fade-in from 0)
+    int   gainBlock = 1;
+    int64_t overdubShift = 0;     // AUD-M3: this block's overdub write offset behind the playhead (round-trip latency), < loop length
 
     // RC sync (audio thread only, except buffers allocated in prepare()).
     // history = raw input of the most recent blocks while Empty/Armed, so a press just

@@ -193,4 +193,47 @@ namespace tonechain
         float mix = 0.0f;
         float step = 0.01f;
     };
+
+    //==========================================================================
+    /** Delays the raw (dry) guitar by the chain's reported latency while the bypass crossfade is audible, so the dry and
+        wet legs of the fade are time-aligned (no comb filtering; B5). The ring is fed every block, so it already holds
+        history when a fade starts. Audio thread only; allocation only in prepare(). */
+    class DryDelay
+    {
+    public:
+        void prepare (int maxDelaySamples, int maxBlock)
+        {
+            ring.assign ((size_t) (juce::jmax (0, maxDelaySamples) + juce::jmax (1, maxBlock) + 1), 0.0f);
+            write = 0;
+        }
+
+        /** Appends n input samples (null = silence). */
+        void push (const float* in, int n) noexcept
+        {
+            const int size = (int) ring.size();
+            for (int i = 0; i < n && size > 0; ++i)
+            {
+                ring[(size_t) write] = in != nullptr ? in[i] : 0.0f;
+                if (++write == size) write = 0;
+            }
+        }
+
+        /** After push(in, n): dst[i] = in[i] delayed by `delay` samples (clamped to what the ring can hold). */
+        void read (float* dst, int n, int delay) const noexcept
+        {
+            const int size = (int) ring.size();
+            if (size <= n) { for (int i = 0; i < n; ++i) dst[i] = 0.0f; return; }
+            const int d = juce::jlimit (0, size - n - 1, delay);
+            int idx = ((write - n - d) % size + size) % size;
+            for (int i = 0; i < n; ++i)
+            {
+                dst[i] = ring[(size_t) idx];
+                if (++idx == size) idx = 0;
+            }
+        }
+
+    private:
+        std::vector<float> ring;
+        int write = 0;
+    };
 }

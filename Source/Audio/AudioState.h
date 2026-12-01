@@ -65,6 +65,10 @@ struct AudioState
     std::atomic<int> latencyMeasureStatus { static_cast<int> (LatencyMeasureStatus::Idle) };
     std::atomic<int> measuredLatencySamples { -1 };
 
+    // Latency the hosted tone chain adds (samples). Message thread publishes it (AudioEngine::refreshToneChainLatency);
+    // the audio thread adds it to the loop compensation only while the chain is in the signal path (AUD-M7).
+    std::atomic<int> toneChainLatencySamples { 0 };
+
     // True when an audio device is active and streaming
     std::atomic<bool> deviceConnected { false };
 

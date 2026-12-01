@@ -9,8 +9,6 @@ namespace
 {
     constexpr int64_t kFollowTolerance = 4096;   // samples (~85 ms @ 48 kHz)
 
-    inline float softClip (float x) noexcept { return DrumBus::softClip (x); }
-
     inline int64_t floorMod (int64_t a, int64_t b) noexcept
     {
         const int64_t r = a % b;
@@ -371,14 +369,14 @@ void DrumEngine::render (float* const* out, int nCh, int n) noexcept
             {
                 for (int i = 0; i < n; ++i)
                 {
-                    if (out[0] != nullptr) out[0][i] += softClip (busL[(size_t) i]);
-                    out[1][i] += softClip (busR[(size_t) i]);
+                    if (out[0] != nullptr) out[0][i] += busToOutput (busL[(size_t) i], bypass);
+                    out[1][i] += busToOutput (busR[(size_t) i], bypass);
                 }
             }
             else if (out[0] != nullptr)
             {
                 for (int i = 0; i < n; ++i)
-                    out[0][i] += softClip (0.5f * (busL[(size_t) i] + busR[(size_t) i]));
+                    out[0][i] += busToOutput (0.5f * (busL[(size_t) i] + busR[(size_t) i]), bypass);
             }
         }
         else

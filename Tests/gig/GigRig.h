@@ -8,6 +8,7 @@
 
 #include "../../Source/Session/SessionIO.h"
 #include "../../Source/Songs/SongController.h"
+#include "../../Source/Audio/OutputSafety.h"
 #include "../../Source/Tone/Tone.h"
 #include "../../Source/Tone/ToneList.h"
 #include "../../Source/Tone/ToneSwitcher.h"
@@ -892,6 +893,7 @@ private:
             }
             if (model && any)
             {
+                for (int i = 0; i < n; ++i) e[(size_t) i] = outputsafety::softCeiling (e[(size_t) i]);   // AUD-L8: the output ceiling
                 ++covExact;
                 for (int t = 0; t < NT; ++t)
                     contribution += std::string (" [t") + std::to_string (t + 1) + " " + stateName (w[(size_t) t].before) + ">" + stateName (w[(size_t) t].after) + "]";

@@ -1543,6 +1543,7 @@ void MainComponent::timerCallback()
         audioState.measuredLatencySamples.load (std::memory_order_relaxed);
     const int latencyMeasureStatus =
         audioState.latencyMeasureStatus.load (std::memory_order_relaxed);
+    audioEngine.refreshToneChainLatency();   // AUD-M7: a plugin can change its reported latency at any time (also feeds the loop compensation)
     latencyDisplay.setLatency (displayLatencyMs + toneStrip->getChainLatencyMs(),
                                measuredLatencySamples,
                                latencyMeasureStatus,

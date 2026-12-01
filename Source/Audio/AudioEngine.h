@@ -131,7 +131,10 @@ public:
         verification (08-02) passes. Message-thread only.
     */
     InputPluginChain& getInputPluginChain() { return *inputPluginChain; }
-    void setToneChainEnabled (bool enabled) { toneChainEnabled.store (enabled, std::memory_order_relaxed); }
+    void setToneChainEnabled (bool enabled);   // also republishes the chain latency
+    /** Message thread: re-reads the chain's reported latency and publishes it for the loop compensation (AUD-M7).
+        Call after anything that can change it (plugin load/switch); cheap, so a periodic UI call is fine. */
+    void refreshToneChainLatency();
     bool isToneChainEnabled() const { return toneChainEnabled.load (std::memory_order_relaxed); }
 
     //==========================================================================
@@ -213,7 +216,7 @@ private:
     groups::GroupRuntime groupRuntime;     // audio thread only
     void executeGroupEvent (const groups::Event& e, int64_t clockAt, bool timelineActive) noexcept;
 
-    // Pre-allocated scratch buffer for muted/solo-suppressed tracks (avoids RT alloc)
+    // Sizing reference for the prepared block (device blocks larger than this are chunked). Muted tracks no longer use it (AUD-L1).
     juce::AudioBuffer<float> scratchOutput;
     float* scratchPtrs[2] = { nullptr, nullptr };
     std::atomic<double> lastPreparedSampleRate { 0.0 };
@@ -225,6 +228,8 @@ private:
     float* toneChainOutputPtrs[2] = { nullptr, nullptr };
     tonechain::BypassCrossfade toneChainFade; // audio thread only: ramped bypass (PLG-M1)
     juce::AudioBuffer<float> toneChainMono;   // 1ch, L+R summed to feed the (mono) loop engines
+    juce::AudioBuffer<float> toneChainDry;    // 1ch, raw input delayed by the chain latency (bypass fade, B5)
+    tonechain::DryDelay toneChainDryDelay;    // audio thread only
 
     // RT-owned loopback measurement state. Cross-thread request/result lives in AudioState.
     bool latencyMeasureActive = false;

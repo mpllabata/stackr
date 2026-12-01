@@ -105,8 +105,10 @@ public:
     void addPluginAsync (const juce::PluginDescription& description,
                          std::function<void (NodeID, const juce::String& error)> done);
 
-    /** Latency the chain adds (plugins' reported latency through the graph), in samples. Message thread. */
-    int getLatencySamples() const noexcept { return graph.getLatencySamples(); }
+    /** Latency the chain adds, in samples: the plugins' CURRENT reported latencies summed (the chain is serial). Read from
+        the plugins rather than the graph, which only refreshes its figure on a topology change, so a plugin that changes
+        its latency later (oversampling switch, model change) is seen. Message thread. */
+    int getLatencySamples() const noexcept;
 
     /** 1-based reorder within the visible chain (excludes the fixed I/O nodes). */
     void moveUp (NodeID nodeId);
