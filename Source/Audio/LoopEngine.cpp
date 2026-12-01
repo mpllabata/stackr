@@ -99,6 +99,9 @@ bool LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/, bool keepLoo
     declickSamples     = juce::jmax (1, juce::roundToInt (sampleRate * DECLICK_MS / 1000.0));
     ghost.prepare (declickSamples, 16384);   // fade + room for the audio thread to start it a few blocks late
     overdubEnvelope    = 0.0f;
+    gainKnown = false;   // AUD-L1: the first block after a (re)start snaps to its gain
+    wasOverdubbing = false;
+    overdubShift = 0;
     lastProcessedState = LoopState::Empty;
 
     if (keep)
@@ -146,8 +149,6 @@ void LoopEngine::processBlock (const float* input,
     gainLast  = playbackGain;
     gainKnown = true;
     gainBlock = std::max (numSamples, 1);
-    // AUD-M3: where this block's overdub input lands relative to the playhead.
-    overdubShift = loopLengthSamples > 0 ? std::max<int64_t> (timeline.overdubShift, 0) % loopLengthSamples : 0;
 
     // Check for pending position update from message thread (resume/clear).
     // This must be checked before we use currentPlayPos.
@@ -178,6 +179,13 @@ void LoopEngine::processBlock (const float* input,
     // stores (loopLength, pendingPlayPos, etc.) are visible.
     const auto state = static_cast<LoopState> (
         trackState.loopState.load (std::memory_order_acquire));
+
+    // AUD-M3: where overdub input lands relative to the playhead. Latched when the overdub starts (a latency poll or a
+    // bypass toggle mid-overdub must not move the write head); the next overdub picks up the new value. The punch-out
+    // ramp keeps the latched value.
+    if (state == LoopState::Overdubbing && ! wasOverdubbing)
+        overdubShift = loopLengthSamples > 0 ? std::max<int64_t> (timeline.overdubShift, 0) % loopLengthSamples : 0;
+    wasOverdubbing = state == LoopState::Overdubbing;
 
     // RC sync: rejoin the master timeline. Consumed only once the state is Playing/Overdubbing
     // (the flag is set before the state store), at the very block where playback begins.

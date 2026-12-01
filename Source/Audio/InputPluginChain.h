@@ -65,6 +65,11 @@ public:
     */
     void processBlock (const float* inputMono, float* const* outputStereo, int numSamples) noexcept;
 
+    /** Clears the plugins' internal state (delay lines, reverb tails, filters). Audio thread, between blocks: the engine
+        calls it right before the chain starts running again after being bypassed, so stale audio from before the bypass
+        is not played back into the fade-in (PLG-M1 (a)). */
+    void resetPlugins() noexcept { graph.reset(); }
+
     //==========================================================================
     // Plugin discovery -- message thread only. Probing happens in a CHILD PROCESS (PluginScan.h);
     // a plugin that crashes/hangs/fails the probe is blacklisted and never offered or loaded.

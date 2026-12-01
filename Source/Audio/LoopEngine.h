@@ -288,7 +288,8 @@ private:
     float gainLast = 0.0f, gainFrom = 0.0f, gainTo = 0.0f;
     bool  gainKnown = false;      // false until the first block: that one snaps to its target (no fade-in from 0)
     int   gainBlock = 1;
-    int64_t overdubShift = 0;     // AUD-M3: this block's overdub write offset behind the playhead (round-trip latency), < loop length
+    int64_t overdubShift = 0;     // AUD-M3: overdub write offset behind the playhead (round-trip latency), < loop length; LATCHED when an overdub starts
+    bool    wasOverdubbing = false;
 
     // RC sync (audio thread only, except buffers allocated in prepare()).
     // history = raw input of the most recent blocks while Empty/Armed, so a press just

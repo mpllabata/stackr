@@ -479,7 +479,8 @@ public:
         ring.assign (2, std::vector<float> ((size_t) delay + 1, 0.0f));
     }
     const juce::String getName() const override { return "TestDelay"; }
-    void prepareToPlay (double, int) override { for (auto& r : ring) std::fill (r.begin(), r.end(), 0.0f); }
+    void prepareToPlay (double, int) override { reset(); }
+    void reset() override { for (auto& r : ring) std::fill (r.begin(), r.end(), 0.0f); }
     void releaseResources() override {}
     void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
     {
@@ -717,6 +718,36 @@ void chainLatencyPublishScenario()
     }
 }
 
+// Bypass toggles with a latency-reporting plugin (P > 0): the signal reaching the loop has no waveform step anywhere in the
+// transition (the P-sample jump between delayed and raw dry is crossfaded; a short comb is fine, a step is not).
+void bypassToggleNoStepScenario (int P)
+{
+    const int bs = 256;
+    Rig r (bs);
+    clearChain (r.eng);
+    addDelayPlugin (r, P);
+    r.eng.setToneChainEnabled (true);
+    r.inputFn = [] (int64_t x) { return 0.5f * std::sin (2.0f * 3.14159265f * 100.0f * (float) x / 48000.0f); };   // max slope 0.0065 / sample
+    r.run (40 * bs);                                          // chain settled, fully wet
+    r.le (0).startRecording();
+    r.run (10 * bs);
+    r.eng.setToneChainEnabled (false);                        // wet -> bypass
+    r.run (20 * bs);
+    r.eng.setToneChainEnabled (true);                         // bypass -> wet
+    r.run (20 * bs);
+    r.le (0).stopRecordingAndPlay();
+    const int64_t len = r.le (0).getLoopLengthSamples();
+    const float* d = r.le (0).getLoopBuffer().getReadPointer (0);
+    float maxStep = 0.0f;
+    int64_t at = 0;
+    for (int64_t i = 400; i + 400 < len; ++i)                 // skip the record/seam fades
+        if (std::fabs (d[i + 1] - d[i]) > maxStep) { maxStep = std::fabs (d[i + 1] - d[i]); at = i; }
+    if (maxStep >= 0.02f) std::printf ("at %lld len %lld\n", (long long) at, (long long) len);
+    if (maxStep >= 0.02f) std::printf ("bypass toggle P %d: max step %f\n", P, maxStep);
+    assert (maxStep < 0.02f);                                 // old: the P-sample jump = 0.0065 * P (0.3 - 0.6)
+    clearChain (r.eng);
+}
+
 // AUD-L11: the drum bus soft-clips itself; the engine must not clip a bus sample a second time.
 void drumBusSingleClipScenario()
 {
@@ -774,6 +805,8 @@ int main()
     outputCeilingScenario();
     std::fprintf (stderr, "output ceiling ok\n");
     chainLatencyPublishScenario();
+    bypassToggleNoStepScenario (96);
+    bypassToggleNoStepScenario (480);
     drumBusSingleClipScenario();
     std::fprintf (stderr, "chain latency publish / drum single clip ok\n");
     enginePtr().reset();   // before the JUCE initialiser goes away

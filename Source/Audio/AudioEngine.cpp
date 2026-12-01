@@ -246,27 +246,44 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
     // B5: the chain's reported latency delays everything recorded through it. It joins the loop compensation only
     // while the chain is in the signal path (bypassed = raw input, no extra delay), and the dry leg of the bypass
     // crossfade is delayed by the same amount so the two legs do not comb against each other.
-    const int64_t chainLatency = wantChain ? (int64_t) audioState.toneChainLatencySamples.load (std::memory_order_relaxed) : 0;
     const bool chainBlockFits = numSamples <= toneChainMono.getNumSamples()
                                 && numSamples <= toneChainOutput.getNumSamples();
+    const int64_t chainLatency = (wantChain && chainBlockFits)
+        ? (int64_t) audioState.toneChainLatencySamples.load (std::memory_order_relaxed) : 0;
     if (chainBlockFits)
         toneChainDryDelay.push (input, numSamples);
 
-    if (toneChainFade.needsChain (wantChain) && chainBlockFits)
+    const bool runChain = toneChainFade.needsChain (wantChain);
+    if (chainBlockFits && (runChain || toneChainFade.isAligning()))
     {
-        inputPluginChain->processBlock (input, toneChainOutputPtrs, numSamples);
-
         auto* mono = toneChainMono.getWritePointer (0);
-        juce::FloatVectorOperations::copy (mono, toneChainOutputPtrs[0], numSamples);
-        juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
-        juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
-        flushNonFinite (mono, numSamples);   // AUD-L7: a misbehaving hosted plugin must not write NaN/Inf into a loop
+        if (runChain)
+        {
+            if (! toneChainRanLastBlock)
+            {
+                inputPluginChain->resetPlugins();   // stale delay/reverb content from before the bypass must not fade in
+                // A freshly reset plugin outputs nothing real for its latency: run it that long BEFORE the fade-in starts
+                // (the dry path stays raw meanwhile), or the first real samples would step in at a fraction of full level.
+                // (A device restart with the chain on starts fully wet: no priming.)
+                toneChainPrime = toneChainFade.getMix() > 0.0f ? 0
+                    : std::min (audioState.toneChainLatencySamples.load (std::memory_order_relaxed), 24000);
+            }
+            inputPluginChain->processBlock (input, toneChainOutputPtrs, numSamples);
+            juce::FloatVectorOperations::copy (mono, toneChainOutputPtrs[0], numSamples);
+            juce::FloatVectorOperations::add  (mono, toneChainOutputPtrs[1], numSamples);
+            juce::FloatVectorOperations::multiply (mono, 0.5f, numSamples);
+            flushNonFinite (mono, numSamples);   // AUD-L7: a misbehaving hosted plugin must not write NaN/Inf into a loop
+        }
         auto* dry = toneChainDry.getWritePointer (0);
         toneChainDryDelay.read (dry, numSamples, audioState.toneChainLatencySamples.load (std::memory_order_relaxed));
-        toneChainFade.apply (dry, mono, numSamples, wantChain);
+        // The dry leg is the latency-delayed raw input while the chain is (fading) in, and fades back to raw after the
+        // chain has faded out (second ramp): no waveform step at either end of a bypass toggle.
+        toneChainFade.applyAligned (input, dry, runChain ? mono : nullptr, mono, numSamples, wantChain && toneChainPrime <= 0);
+        toneChainPrime = std::max (0, toneChainPrime - numSamples);
 
         loopInput = mono;
     }
+    toneChainRanLastBlock = runChain && chainBlockFits;
 
     // Clear all output channels -- engines add to output (do not overwrite)
     for (int ch = 0; ch < numOutputChannels; ++ch)
@@ -813,7 +830,7 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     toneChainOutputPtrs[1] = toneChainOutput.getWritePointer (1);
     toneChainMono.setSize (1, bufferSize);
     toneChainDry.setSize (1, bufferSize);
-    toneChainDryDelay.prepare ((int) (sampleRate * 0.1), bufferSize);   // 100 ms: far above the 40 ms compensation cap
+    toneChainDryDelay.prepare ((int) (sampleRate * 0.5), bufferSize);   // 500 ms: far above any sane plugin latency (compensation is capped at 40 ms); more is clamped
     inputPluginChain->prepare (sampleRate, bufferSize);
     toneChainFade.prepare (sampleRate, toneChainEnabled.load (std::memory_order_relaxed));
 

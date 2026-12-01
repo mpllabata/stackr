@@ -857,7 +857,11 @@ private:
             }
         }
 
-        // (b) dropout + exact output model --------------------------------------------------------------
+        // (b) dropout + exact output model
+        // B5: the model needs no extra terms for the gain ramps (AUD-L1) or the overdub shift (AUD-M3). The gig only sets
+        // volume / mute / solo at setup and on session load (tracks are then not steady for a while), so steady blocks have
+        // gain == target. Overdubbing tracks are never "steady", and a finished overdub is modelled from the loop buffer
+        // itself (x.pre), which already contains the shifted layer. Only the output ceiling (AUD-L8) applies below.
         if (cfg.exactModel && ! cfg.tones && ! eng.getTempo().metronomeOn.load() && ! countInPossible() && ! drumsOn())
         {
             bool model = true, any = false;

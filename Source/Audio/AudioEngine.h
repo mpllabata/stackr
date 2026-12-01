@@ -230,6 +230,8 @@ private:
     juce::AudioBuffer<float> toneChainMono;   // 1ch, L+R summed to feed the (mono) loop engines
     juce::AudioBuffer<float> toneChainDry;    // 1ch, raw input delayed by the chain latency (bypass fade, B5)
     tonechain::DryDelay toneChainDryDelay;    // audio thread only
+    int  toneChainPrime = 0;                  // audio thread only: samples the restarted chain still runs silently (its latency) before fading in
+    bool toneChainRanLastBlock = false;       // audio thread only: reset the plugins when the chain restarts after a bypass
 
     // RT-owned loopback measurement state. Cross-thread request/result lives in AudioState.
     bool latencyMeasureActive = false;

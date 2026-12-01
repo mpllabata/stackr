@@ -836,6 +836,7 @@ public:
                 eng.getLoopEngine (t).refreshOverdubSnapshot();
         }
         publishTempoShape();
+        eng.refreshToneChainLatency();   // mirror of timerCallback (AUD-M7)
     }
 
     void showNotice (const char* text) { notices.emplace_back (text); }

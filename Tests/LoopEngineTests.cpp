@@ -1359,14 +1359,42 @@ int main()
             assert (maxDiff (all) < 0.002f);
         }
 
-        // AUD-L1: the first block after prepare snaps to its gain (no fade-in from silence on a fresh engine).
+        // AUD-L1: the first block of a fresh engine snaps to its gain (no fade-in from 0). Must fail without the snap.
         {
             TrackState st; LoopEngine e (st);
-            makeLoop (st, e, 20000, 0.5f);
-            runTo (st, e, 3000, 0.8f, MasterTimeline{});
-            StereoOutput o (50);
-            e.processBlock (nullptr, o.ptrs, 2, 50, 1.0f, 0.8f, 0.0f);
-            assert (nearlyEqual (o.left[10], 0.4f, 1e-4f));
+            e.prepare (48000.0, 512);
+            std::vector<float> loop (20000, 0.5f);
+            assert (e.installLoop (loop.data(), 20000, nullptr, 0));
+            e.resume();
+            StereoOutput o (512);
+            e.processBlock (nullptr, o.ptrs, 2, 512, 1.0f, 0.8f, 0.0f);   // the very first block this engine ever processes
+            assert (nearlyEqual (o.left[400], 0.4f, 1e-4f));               // snapped: without it ~0.31 (ramp 0 -> 0.8)
+        }
+
+        // AUD-M3: the overdub shift is latched when the overdub starts; a changed timeline value mid-overdub moves nothing.
+        {
+            const int L = 1000;
+            MasterTimeline tl30; tl30.overdubShift = 30;
+            MasterTimeline tl100; tl100.overdubShift = 100;
+            TrackState st; LoopEngine e (st);
+            makeLoop (st, e, L, 0.0f);
+            e.startOverdub();
+            runTo (st, e, 0, 1.0f, tl30);
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl30); }
+            runTo (st, e, 500, 1.0f, tl30);
+            std::vector<float> imp (100, 0.0f); imp[10] = 1.0f;
+            StereoOutput o (100);
+            e.processBlock (imp.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl100);   // latency estimate jumped to 100 mid-overdub
+            assert (nearlyEqual (e.getLoopBuffer().getSample (0, 510 - 30), 1.0f)); // still the latched 30
+            assert (nearlyEqual (e.getLoopBuffer().getSample (0, 510 - 100), 0.0f));
+            e.stopOverdub();
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl100); }
+            e.startOverdub();                                                        // the next overdub uses the new value
+            { std::vector<float> z (250, 0.0f); StereoOutput oo (250); e.processBlock (z.data(), oo.ptrs, 2, 250, 1.0f, 1.0f, 0.0f, tl100); }
+            runTo (st, e, 500, 1.0f, tl100);
+            StereoOutput o2 (100);
+            e.processBlock (imp.data(), o2.ptrs, 2, 100, 1.0f, 1.0f, 0.0f, tl100);
+            assert (nearlyEqual (e.getLoopBuffer().getSample (0, 510 - 100), 1.0f));
         }
     }
 
@@ -1398,7 +1426,12 @@ int main()
         assert (rcsync::compensationSamples (-1, 10.0, sr) == 480);
         assert (rcsync::compensationSamples (-1, 10.0, sr, 96) == 480 + 96);
         assert (rcsync::compensationSamples (300, 10.0, sr, 96) == 300 + 96);       // measured loopback + plugin
-        assert (rcsync::compensationSamples (-1, 30.0, sr, 4096) == (int64_t) (sr * rcsync::MAX_COMP_MS / 1000.0));
+        {   // each component is clamped on its own: a huge plugin latency keeps the device part, and vice versa
+            const int64_t cap = (int64_t) (sr * rcsync::MAX_COMP_MS / 1000.0);
+            assert (rcsync::compensationSamples (-1, 10.0, sr, 100000) == 480 + cap);
+            assert (rcsync::compensationSamples (-1, 90.0, sr, 96) == cap + 96);
+            assert (rcsync::compensationSamples (100000, 10.0, sr, 100000) == 2 * cap);
+        }
         assert (rcsync::compensationSamples (-1, 10.0, sr, -5) == 480);
     }
 
