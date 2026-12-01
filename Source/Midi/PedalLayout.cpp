@@ -142,12 +142,12 @@ PedalLayout PedalLayout::makeUnbound()
     return l;
 }
 
-PedalLayout PedalLayout::initialFromSaved (const std::string& savedJson)
+PedalLayout PedalLayout::initialFromSaved (const std::string& savedJson, bool legacyInstall)
 {
     if (! savedJson.empty())
         if (auto saved = fromJson (savedJson))
             return *saved;
-    return makeUnbound();
+    return legacyInstall ? makeDefault() : makeUnbound();
 }
 
 bool PedalLayout::anyBound() const noexcept

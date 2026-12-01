@@ -107,7 +107,8 @@ void ChannelSelector::applyChoice (bool isInput, int index)
         self.refresh();
     };
 
-    // A reopen at the same sample rate keeps the loops (APP-H1), so no confirmation is needed here.
+    // No confirmation (APP-H1) needed: the setup is read back from the manager, so sampleRate/bufferSize/device names are
+    // unchanged and only the channel mask differs. A same-rate restart keeps the loops (prepareAudio sameRate).
     apply (*this, isInput, index, numOut);
 }
 

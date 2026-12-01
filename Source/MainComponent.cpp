@@ -33,8 +33,6 @@ MainComponent::MainComponent()
     deviceSelector.onError = deviceErrorNotice;
     channelSelector.onError = deviceErrorNotice;
     bufferSizeSelector.onError = deviceErrorNotice;
-    if (const auto startupError = audioEngine.takeDeviceError(); startupError.isNotEmpty())
-        showNotice ("Audio device problem: " + startupError, 8000.0);
 
     // Buffer size selector
     bufferSizeSelector.setDeviceManager (&audioEngine.getDeviceManager());
@@ -240,7 +238,10 @@ MainComponent::MainComponent()
         if (auto* settings = audioEngine.getUserSettings())
             if (settings->containsKey ("pedalLayout"))
                 savedPedal = settings->getValue ("pedalLayout").toStdString();
-        PedalLayout initialLayout = PedalLayout::initialFromSaved (savedPedal);
+        PedalLayout initialLayout = PedalLayout::initialFromSaved (savedPedal, audioEngine.wasExistingInstall());
+        if (savedPedal.empty() && audioEngine.wasExistingInstall())   // make the migrated legacy layout permanent
+            if (auto* settings = audioEngine.getUserSettings())
+                settings->setValue ("pedalLayout", juce::String (initialLayout.toJson()));
         defaultPedalLayout = initialLayout;
 
         midiPedalController = std::make_unique<MidiPedalController> (
@@ -280,6 +281,10 @@ MainComponent::MainComponent()
 
     // Set size LAST -- triggers resized() which requires all components to exist
     setSize (1280, 800);
+
+    // Startup device-open error: shown here, after sampleRateNoticeLabel is set up (it clears the text when created).
+    if (const auto startupError = audioEngine.takeDeviceError(); startupError.isNotEmpty())
+        showNotice ("Audio device problem: " + startupError, 8000.0);
 
     // Offer (never force) the previous session once the window is up.
     juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<MainComponent> (this)]

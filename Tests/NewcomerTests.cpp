@@ -98,6 +98,29 @@ void testEngineRecordsChosenChannel()
     assert (record (picked) > 0.3f);          // the loop contains the guitar signal
 }
 
+// APP-H2: a stale saved pick beyond the device's channels must not leave zero active inputs
+void testClampToDevice()
+{
+    Setup s;
+    s.useDefaultInputChannels = false;  s.inputChannels.setBit (5);              // saved for a bigger interface
+    s.useDefaultOutputChannels = false; s.outputChannels.setBit (6); s.outputChannels.setBit (7);
+    assert (channelselect::clampToDevice (s, 2, 2));
+    assert (s.inputChannels.countNumberOfSetBits() == 1 && s.inputChannels[0]);   // first input active
+    assert (s.useDefaultOutputChannels);                                           // outputs 1/2
+
+    Setup ok;
+    ok.useDefaultInputChannels = false; ok.inputChannels.setBit (1);
+    ok.useDefaultOutputChannels = false; ok.outputChannels.setBit (2); ok.outputChannels.setBit (3);
+    assert (! channelselect::clampToDevice (ok, 2, 4) && ok.inputChannels[1] && ok.outputChannels[3]);
+
+    Setup part;   // partially valid: keep the valid bit
+    part.useDefaultInputChannels = false; part.inputChannels.setBit (1); part.inputChannels.setBit (4);
+    assert (channelselect::clampToDevice (part, 2, 2) && part.inputChannels[1] && ! part.inputChannels[4]);
+
+    Setup def;    // default setups are never touched
+    assert (! channelselect::clampToDevice (def, 1, 1));
+}
+
 // APP-M6
 void testMicPermission()
 {
@@ -112,7 +135,7 @@ void testMicPermission()
 void testPedalDefaults()
 {
     // Fresh settings file (nothing saved): unbound, so no CC 32-35 can trigger anything
-    const auto fresh = PedalLayout::initialFromSaved ("");
+    const auto fresh = PedalLayout::initialFromSaved ("", false);
     assert (fresh.numButtons() == PedalLayout::DEFAULT_TRACKS && ! fresh.anyBound());
     for (int cc = 32; cc <= 35; ++cc)
     {
@@ -120,17 +143,26 @@ void testPedalDefaults()
         assert (! fresh.match (m).has_value());
     }
     assert (fresh.button (0).tap.id == PedalActionId::TrackCycle);   // actions pre-assigned: learning is the only step
-    assert (! PedalLayout::initialFromSaved ("not json").anyBound());   // unreadable = unbound, not the old default
+    assert (! PedalLayout::initialFromSaved ("not json", false).anyBound());   // unreadable = unbound, not the old default
 
     // Existing user: the saved layout is returned unchanged (the old default and a custom one)
     const auto legacy = PedalLayout::makeDefault();
     assert (legacy.anyBound());
-    assert (PedalLayout::initialFromSaved (legacy.toJson()) == legacy);
+    assert (PedalLayout::initialFromSaved (legacy.toJson(), false) == legacy);
     auto custom = PedalLayout::makeUnbound();
     custom.setLearned (0, { PedalMsgType::Note, 60, 3 }, PedalBehaviour::SinglePerPress);
     custom.setNumButtons (2);
-    assert (PedalLayout::initialFromSaved (custom.toJson()) == custom);
-    assert (PedalLayout::initialFromSaved (custom.toJson()).anyBound());
+    assert (PedalLayout::initialFromSaved (custom.toJson(), true) == custom);   // saved wins, also on a legacy install
+    assert (PedalLayout::initialFromSaved (custom.toJson(), false).anyBound());
+
+    // Legacy install (settings file existed, no pedalLayout key yet): the author's CC 32-35 pedal keeps working
+    assert (PedalLayout::initialFromSaved ("", true) == PedalLayout::makeDefault());
+    PedalRawMessage cc; cc.number = 32; cc.channel = 1; cc.value = 127;
+    assert (PedalLayout::initialFromSaved ("", true).match (cc).has_value());
+
+    // AudioEngine records whether the settings file pre-existed (decided in the constructor, before any write)
+    AudioEngine probe;
+    (void) probe.wasExistingInstall();
 }
 
 // APP-L13
@@ -159,6 +191,7 @@ int main()
     juce::ScopedJuceInitialiser_GUI gui;
     testChannelMapping();
     testEngineRecordsChosenChannel();
+    testClampToDevice();
     testMicPermission();
     testPedalDefaults();
     testDrumAssetsPath();

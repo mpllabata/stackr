@@ -108,8 +108,9 @@ public:
     static PedalLayout makeUnbound();
 
     /** APP-L12: the layout to start with given the saved "pedalLayout" setting ("" = never saved). A saved, valid layout
-        is returned unchanged; nothing saved (or unreadable) = makeUnbound(), so no CC 32-35 surprises. */
-    static PedalLayout initialFromSaved (const std::string& savedJson);
+        is returned unchanged; nothing saved/unreadable = makeUnbound() for a fresh install, but makeDefault() (CC 32-35, what the app always did) for a
+        `legacyInstall` (settings file existed before, so the user may rely on it), so existing pedals keep working. */
+    static PedalLayout initialFromSaved (const std::string& savedJson, bool legacyInstall);
 
     /** True when at least one button has a learned binding. */
     bool anyBound() const noexcept;

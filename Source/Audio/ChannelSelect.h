@@ -67,6 +67,32 @@ namespace channelselect
         s.outputChannels = outputPairMask (pair, numOutputs);
     }
 
+    /** Make a (possibly stale) setup valid for a device with these channel counts. Input bits beyond the count are dropped;
+        none left = first input. Output bits likewise; none left = default outputs (1/2). Returns true if it changed. */
+    inline bool clampToDevice (Setup& s, int numInputs, int numOutputs)
+    {
+        bool changed = false;
+        if (! s.useDefaultInputChannels && numInputs > 0)
+        {
+            Setup before = s;
+            for (int ch = std::max (0, numInputs); ch <= s.inputChannels.getHighestBit(); ++ch)
+                s.inputChannels.clearBit (ch);
+            if (s.inputChannels.isZero())
+                applyInput (s, 0);
+            changed = changed || s.inputChannels != before.inputChannels;
+        }
+        if (! s.useDefaultOutputChannels && numOutputs > 0)
+        {
+            const auto before = s.outputChannels;
+            for (int ch = numOutputs; ch <= s.outputChannels.getHighestBit(); ++ch)
+                s.outputChannels.clearBit (ch);
+            if (s.outputChannels.isZero())
+                s.useDefaultOutputChannels = true;
+            changed = changed || s.outputChannels != before;
+        }
+        return changed;
+    }
+
     /** What JUCE's CoreAudio callback receives for a setup: only the active input channels, in device order. `allInputs`
         is one signal per device input channel. Test helper that models the delivery contract the picker relies on. */
     inline std::vector<const float*> deliveredInputs (const std::vector<const float*>& allInputs, const Setup& s)
