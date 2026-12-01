@@ -729,16 +729,24 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     const int    outLatency  = device->getOutputLatencyInSamples();
 
     flagSampleRateChangeIfNeeded (sampleRate);
-    prepareAudio (sampleRate, bufferSize, inLatency, outLatency);
+    prepareAudio (sampleRate, bufferSize, inLatency, outLatency, true);
 }
 
-void AudioEngine::prepareForTesting (double sampleRate, int bufferSize)
+void AudioEngine::prepareForTesting (double sampleRate, int bufferSize, bool keepLoops)
 {
-    prepareAudio (sampleRate, bufferSize, 0, 0);
+    prepareAudio (sampleRate, bufferSize, 0, 0, keepLoops);
 }
 
-void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency)
-{    groupControl.requestRuntimeReset();   // loops are cleared: the audio thread forgets any "let it finish" marks
+void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency, bool allowKeepLoops)
+{
+    // AUD-M5 / APP-H1: a restart at an unchanged sample rate keeps the finished loops (buffer-size change, hot-plug, another
+    // app). Only a rate change (or a first start) clears them. Decided BEFORE anything is reset.
+    const auto previousRate = lastPreparedSampleRate.load (std::memory_order_relaxed);
+    const bool sameRate = allowKeepLoops && previousRate > 0.0 && std::abs (sampleRate - previousRate) < 0.5;
+    const auto keptMasterLength = masterLength.load (std::memory_order_relaxed);
+    const auto keptMasterTrack  = masterTrack.load (std::memory_order_relaxed);
+
+    groupControl.requestRuntimeReset();   // the audio thread forgets any "let it finish" marks
 
     audioState.currentSampleRate.store  (sampleRate,  std::memory_order_relaxed);
     audioState.currentBufferSize.store  (bufferSize,  std::memory_order_relaxed);
@@ -774,8 +782,9 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     drumEngine.prepare (sampleRate, 16384, bufferSize);
 
     // Prepare all 4 LoopEngine instances
+    bool anyKept = false;
     for (int t = 0; t < NUM_TRACKS; ++t)
-        loopEngines[t]->prepare (sampleRate, bufferSize);
+        anyKept = loopEngines[t]->prepare (sampleRate, bufferSize, sameRate) || anyKept;
 
     // Tone Chain buffers (allocated regardless of toneChainEnabled -- cheap, and
     // avoids ever allocating on the audio thread if it's switched on at runtime).
@@ -795,9 +804,12 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     rtClock = 0;
     rtClockResync = false;
     rtInstantSeen = {};
-    masterLength.store (0, std::memory_order_relaxed);
+    // Kept loops keep their master length (the UI mirror survives); the clock itself restarts parked at 0.
+    masterLength.store (anyKept ? keptMasterLength : 0, std::memory_order_relaxed);
+    masterTrack.store (anyKept ? keptMasterTrack : 0, std::memory_order_relaxed);
 
     lastPreparedSampleRate.store (sampleRate, std::memory_order_relaxed);
+    audioState.loopsKeptOnPrepare.store (anyKept, std::memory_order_relaxed);
     audioState.prepareEpoch.fetch_add (1, std::memory_order_release);
 }
 

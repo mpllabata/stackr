@@ -26,29 +26,56 @@ LoopEngine::LoopEngine (TrackState& state)
 }
 
 //==============================================================================
-void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
+bool LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/, bool keepLoopContent)
 {
+    // AUD-M5 / APP-H1: a restart at the SAME sample rate (buffer-size change, hot-plug, another app) does not touch the
+    // loop content: same capacity, same rate -> the buffers stay valid. Only history/ghost/declick are re-prepared and a
+    // running track is parked Stopped at 0 (like a freshly loaded session; the master clock restarts too).
+    const auto newMaxLoopSamples = static_cast<int64_t> (sampleRate * 60.0 * MAX_LOOP_MINUTES);
+    const auto previousState = getState();
+    const bool keep = keepLoopContent
+                      && std::abs (sampleRate - currentSampleRate) < 0.5
+                      && loopBuf.getNumSamples() == static_cast<int> (newMaxLoopSamples)
+                      && loopLengthSamples > 0
+                      && (previousState == LoopState::Playing || previousState == LoopState::Overdubbing
+                          || previousState == LoopState::Stopped);
+
     currentSampleRate = sampleRate;
 
-    // Pre-allocate all buffers for the maximum loop duration.
-    // setSize args: (numChannels, numSamples, keepExistingContent, clearExtraSpace, avoidReallocating)
-    maxLoopSamples = static_cast<int64_t> (sampleRate * 60.0 * MAX_LOOP_MINUTES);
-    const int maxSamplesInt = static_cast<int> (maxLoopSamples);
+    if (keep)
+    {
+        trackState.loopState.store (static_cast<int> (LoopState::Stopped), std::memory_order_release);
+        if (previousState == LoopState::Overdubbing)
+            captureOverdubLayerSnapshot();   // the layer written so far is part of the loop: keep its thumbnail
 
-    loopBuf.setSize  (1, maxSamplesInt, false, true, false);
-    undoBuf.setSize  (1, maxSamplesInt, false, true, false);
-    redoBuf.setSize  (1, maxSamplesInt, false, true, false);
+        currentPlayPos = 0;
+        trackState.playbackPos.store (0, std::memory_order_relaxed);
+        trackState.hasPendingPlayPos.store (false, std::memory_order_relaxed);
+        trackState.discardOverdubRamp.store (false, std::memory_order_relaxed);
+        seamFadesPending.store (false, std::memory_order_relaxed);
+    }
+    else
+    {
+        // Pre-allocate all buffers for the maximum loop duration.
+        // setSize args: (numChannels, numSamples, keepExistingContent, clearExtraSpace, avoidReallocating)
+        maxLoopSamples = newMaxLoopSamples;
+        const int maxSamplesInt = static_cast<int> (maxLoopSamples);
 
-    loopBuf.clear();
-    undoBuf.clear();
-    redoBuf.clear();
+        loopBuf.setSize  (1, maxSamplesInt, false, true, false);
+        undoBuf.setSize  (1, maxSamplesInt, false, true, false);
+        redoBuf.setSize  (1, maxSamplesInt, false, true, false);
 
-    layerSnapshots.clear();
+        loopBuf.clear();
+        undoBuf.clear();
+        redoBuf.clear();
 
-    loopLengthSamples = 0;
-    recordedSamples   = 0;
-    usedSamples       = 0;
-    currentPlayPos    = 0;
+        layerSnapshots.clear();
+
+        loopLengthSamples = 0;
+        recordedSamples   = 0;
+        usedSamples       = 0;
+        currentPlayPos    = 0;
+    }
 
     history.assign (static_cast<size_t> (sampleRate * 0.2), 0.0f);   // 200 ms >= rcsync::GRACE_MS
     historyWrite  = 0;
@@ -67,6 +94,9 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
     overdubEnvelope    = 0.0f;
     lastProcessedState = LoopState::Empty;
 
+    if (keep)
+        return true;
+
     // Reset all loop-related atomics
     trackState.loopState.store   (static_cast<int> (LoopState::Empty), std::memory_order_relaxed);
     trackState.playbackPos.store (0, std::memory_order_relaxed);
@@ -76,6 +106,7 @@ void LoopEngine::prepare (double sampleRate, int /*maxBufferSize*/)
     trackState.redoAvailable.store (false, std::memory_order_relaxed);
     trackState.layerCount.store  (0,     std::memory_order_relaxed);
     trackState.hasPendingPlayPos.store (false, std::memory_order_relaxed);
+    return false;
 }
 
 //==============================================================================

@@ -1,10 +1,14 @@
 #include "../Source/Audio/LoopEngine.h"
+#include "../Source/Audio/ClearUndo.h"
+#include "../Source/Audio/DeviceChangePolicy.h"
+#include "../Source/Audio/ThumbnailFeed.h"
 #include "../Source/Audio/SampleSanitize.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <vector>
 
@@ -1030,6 +1034,107 @@ int main()
         g.apply (none, 2, 0, 100000, nullptr, 1.0f, nullptr, 1.0f);
         assert (! g.active());
         assert (g.capture (loop.data(), 1000, 0, false));              // finished: free again
+    }
+
+
+    // ---- AUD-M5 / APP-H1: a restart at the SAME sample rate keeps the loop bit-identical; a rate change clears ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+        std::vector<float> input (2000);
+        for (size_t i = 0; i < input.size(); ++i) input[i] = 0.3f * (float) std::sin (0.07 * (double) i);
+        StereoOutput out (2000);
+        engine.processBlock (input.data(), out.ptrs, 2, 2000, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+        StereoOutput play (64);
+        engine.processBlock (nullptr, play.ptrs, 2, 64, 1.0f, 1.0f, 0.0f);        // seam fades applied
+        const std::vector<float> before (engine.getLoopBuffer().getReadPointer (0),
+                                         engine.getLoopBuffer().getReadPointer (0) + 2000);
+
+        // buffer-size change (same rate): content kept, track parked Stopped at 0, ready to resume
+        assert (engine.prepare (48000.0, 64, true));
+        assert (engine.getState() == LoopState::Stopped && engine.getLoopLengthSamples() == 2000);
+        assert (std::memcmp (before.data(), engine.getLoopBuffer().getReadPointer (0), 2000 * sizeof (float)) == 0);
+        engine.resume();
+        StereoOutput after (16);
+        engine.processBlock (nullptr, after.ptrs, 2, 16, 1.0f, 1.0f, 0.0f);
+        assert (engine.getState() == LoopState::Playing);
+
+        // old behaviour / non-keep path: full reset
+        {
+            TrackState s2; LoopEngine e2 (s2);
+            e2.prepare (48000.0, 512);
+            e2.startRecording(); e2.processBlock (input.data(), out.ptrs, 2, 2000, 1.0f, 1.0f, 0.0f); e2.stopRecordingAndPlay();
+            assert (! e2.prepare (48000.0, 64, false));
+            assert (e2.getState() == LoopState::Empty && e2.getLoopLengthSamples() == 0);
+        }
+
+        // sample-rate change: cleared (capacity differs), even when keep was requested
+        assert (! engine.prepare (44100.0, 64, true));
+        assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
+        assert (engine.getLoopBuffer().getSample (0, 8) == 0.0f);
+    }
+
+    // ---- APP-M8: undo-clear brings the track back (audio bit-identical, master restored by the caller) ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();
+        std::vector<float> input (1000);
+        for (size_t i = 0; i < input.size(); ++i) input[i] = 0.4f * (float) std::sin (0.05 * (double) i);
+        StereoOutput out (1000);
+        engine.processBlock (input.data(), out.ptrs, 2, 1000, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+        StereoOutput play (32);
+        engine.processBlock (nullptr, play.ptrs, 2, 32, 1.0f, 1.0f, 0.0f);
+        LoopEngine::SaveSnapshot ref;
+        assert (engine.captureForSave (ref));
+
+        ClearUndo undo;
+        assert (undo.capture (engine, 2, 1000, 0));
+        engine.clear();
+        assert (engine.getState() == LoopState::Empty);
+        assert (undo.isValid() && undo.track() == 2 && undo.masterLength() == 1000);
+        assert (undo.restore (engine));
+        assert (engine.getState() == LoopState::Stopped && engine.getLoopLengthSamples() == 1000);
+        LoopEngine::SaveSnapshot back;
+        assert (engine.captureForSave (back));
+        assert (back.loop == ref.loop);
+        assert (! undo.isValid());                                   // one level only
+
+        // nothing to protect: an Empty / recording track is not captured
+        TrackState s2; LoopEngine e2 (s2);
+        e2.prepare (48000.0, 512);
+        assert (! undo.capture (e2, 0, 0, 0) && ! undo.isValid());
+        // restore refuses a track that is no longer Empty
+        assert (undo.capture (engine, 1, 1000, 0));
+        assert (! undo.restore (engine));                            // engine still holds the loop
+    }
+
+    // ---- APP-H1: when a device change needs a confirmation ----
+    {
+        using devicechange::Kind;
+        assert (! devicechange::needsConfirmation (false, Kind::Device, 48000.0, 0.0));        // no loops: never ask
+        assert (devicechange::needsConfirmation (true, Kind::Device, 48000.0, 0.0));           // new device: rate unknown
+        assert (! devicechange::needsConfirmation (true, Kind::BufferSize, 48000.0, 48000.0)); // buffer only: loops are kept
+        assert (devicechange::needsConfirmation (true, Kind::BufferSize, 48000.0, 44100.0));   // would change the rate
+    }
+
+    // ---- APP-L1: the first overdub on a loaded loop must not feed the whole loop in one frame ----
+    {
+        int64_t last = 0;                                            // 0 = what clearAll / session load leaves behind
+        auto r = thumbfeed::next (true, 240000, last);               // Overdubbing: recordPos == loop length
+        assert (r.count == 0 && last == 240000);
+        last = 0;
+        r = thumbfeed::next (false, 480, last);                      // Recording still feeds incrementally
+        assert (r.from == 0 && r.count == 480 && last == 480);
+        r = thumbfeed::next (false, 960, last);
+        assert (r.from == 480 && r.count == 480);
+        r = thumbfeed::next (false, 960, last);
+        assert (r.count == 0);
     }
 
     std::printf ("LoopEngineTests: all checks passed\n");

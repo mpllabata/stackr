@@ -1,5 +1,6 @@
 #include "DeviceSelector.h"
 #include "Theme.h"
+#include "../Audio/DeviceChangePolicy.h"
 
 //==============================================================================
 DeviceSelector::DeviceSelector()
@@ -26,7 +27,7 @@ DeviceSelector::DeviceSelector()
         auto setup = deviceManager->getAudioDeviceSetup();
         setup.inputDeviceName = inputCombo.getText();
         setup.useDefaultInputChannels = true;
-        deviceManager->setAudioDeviceSetup (setup, true);
+        applyOrConfirm (setup);
     };
     addAndMakeVisible (inputCombo);
 
@@ -40,9 +41,38 @@ DeviceSelector::DeviceSelector()
         auto setup = deviceManager->getAudioDeviceSetup();
         setup.outputDeviceName = outputCombo.getText();
         setup.useDefaultOutputChannels = true;
-        deviceManager->setAudioDeviceSetup (setup, true);
+        applyOrConfirm (setup);
     };
     addAndMakeVisible (outputCombo);
+}
+
+// APP-H1: a device switch may reopen at another sample rate, which clears the loops. Ask first while loops exist.
+void DeviceSelector::applyOrConfirm (const juce::AudioDeviceManager::AudioDeviceSetup& setup)
+{
+    const bool loops = hasLoops != nullptr && hasLoops();
+    const double currentRate = deviceManager->getAudioDeviceSetup().sampleRate;
+    if (! devicechange::needsConfirmation (loops, devicechange::Kind::Device, currentRate, 0.0))
+    {
+        deviceManager->setAudioDeviceSetup (setup, true);
+        return;
+    }
+
+    juce::Component::SafePointer<DeviceSelector> safe (this);
+    juce::AlertWindow::showAsync (
+        juce::MessageBoxOptions::makeOptionsOkCancel (
+            juce::MessageBoxIconType::WarningIcon, "Change audio device?",
+            "Switching device restarts audio. If the new device runs at a different sample rate, your recorded loops "
+            "are cleared (same rate: they are kept, stopped).",
+            "Change anyway", "Keep loops"),
+        [safe, setup] (int result)
+        {
+            if (safe == nullptr || safe->deviceManager == nullptr)
+                return;
+            if (result == 1)
+                safe->deviceManager->setAudioDeviceSetup (setup, true);
+            else
+                safe->refreshDeviceLists();   // put the combo back on the current device
+        });
 }
 
 DeviceSelector::~DeviceSelector()

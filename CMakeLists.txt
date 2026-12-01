@@ -426,6 +426,8 @@ add_executable(VirtualGigTests
     Source/Songs/SongModel.cpp
     Source/Songs/SongLibrary.cpp
     Source/Songs/SongController.cpp
+    Source/Drums/DrumSettings.cpp
+    Source/Drums/DrumNoteMap.cpp
 )
 target_compile_definitions(VirtualGigTests PRIVATE
     JUCE_PLUGINHOST_VST3=1
@@ -578,6 +580,49 @@ if(APPLE)
     target_link_libraries(DrumEngineTests PRIVATE "-framework CoreAudioKit")
 endif()
 add_test(NAME DrumEngineTests COMMAND DrumEngineTests)
+
+# B2 "never lose the user's work": same-rate restart keeps loops through the real AudioEngine, song/session apply decisions
+# (groups / drums / tempo defaults), the dirty check's contract with the host.
+add_executable(ProtectLoopsTests
+    Tests/ProtectLoopsTests.cpp
+    Source/Audio/AudioEngine.cpp
+    Source/Audio/LoopEngine.cpp
+    Source/Audio/Groups.cpp
+    Source/Audio/TempoGrid.cpp
+    Source/Audio/Metronome.cpp
+    Source/Drums/DrumSampler.cpp
+    Source/Drums/DrumBus.cpp
+    Source/Drums/DrumInstrument.cpp
+    Source/Drums/DrumNoteMap.cpp
+    Source/Drums/DrumPlayer.cpp
+    Source/Drums/DrumEngine.cpp
+    Source/Drums/DrumPattern.cpp
+    Source/Drums/DrumSettings.cpp
+    Source/Session/SessionModel.cpp
+    Source/Session/SessionIO.cpp
+    Source/Session/SessionController.cpp
+    Source/Audio/InputPluginChain.cpp
+    Source/Audio/PluginScan.cpp
+)
+target_compile_definitions(ProtectLoopsTests PRIVATE
+    JUCE_PLUGINHOST_VST3=1
+    JUCE_PLUGINHOST_AU=1
+    JUCE_USE_CURL=0
+    JUCE_WEB_BROWSER=0
+    JUCE_STANDALONE_APPLICATION=1
+    JUCE_MODAL_LOOPS_PERMITTED=1
+)
+target_compile_definitions(ProtectLoopsTests PRIVATE JUCE_APPLICATION_VERSION_STRING="0.0.0-test")
+target_compile_options(ProtectLoopsTests PRIVATE -UNDEBUG)
+target_include_directories(ProtectLoopsTests PRIVATE Source Source/Audio)
+target_link_libraries(ProtectLoopsTests PRIVATE
+    juce::juce_audio_basics juce::juce_audio_devices juce::juce_audio_formats juce::juce_audio_processors juce::juce_core
+    juce::juce_data_structures juce::juce_events juce::juce_gui_basics
+    juce::juce_recommended_config_flags)
+if(APPLE)
+    target_link_libraries(ProtectLoopsTests PRIVATE "-framework CoreAudioKit")
+endif()
+add_test(NAME ProtectLoopsTests COMMAND ProtectLoopsTests)
 
 # Drums through a hosted instrument plugin (M17): note map, instrument source scheduling, latency compensation, settings.
 add_executable(DrumPluginTests

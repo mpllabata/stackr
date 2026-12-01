@@ -331,6 +331,29 @@ int main()
         dir.deleteRecursively();
     }
 
+    //---- APP-M4: master track CLEARED on purpose (other loops keep the master bar) round-trips faithfully
+    {
+        const auto dir = tempDir ("clearedmaster");
+        const auto dest = dir.getChildFile ("c.stackr");
+        AudioSet audio;
+        audio[1].loop = sine (2000, 3); audio[2].loop = sine (3000, 5);        // track 1 (master, 1000) was cleared
+        SessionModel m; m.sampleRate = 48000.0; m.masterLoopLength = 1000; m.masterTrack = 0;
+        m.tracks[1].length = 2000; m.tracks[2].length = 3000;
+        m.masterTrack = pickMasterTrack (m);
+        assert (m.masterTrack == 0);                                           // no track holds exactly one bar: unchanged
+        assert (saveBundle (dest, m, audio).wasOk());
+        auto lr = loadBundle (dest, 48000.0, 48000 * 300);
+        assert (lr.ok && lr.model.masterLoopLength == 1000 && lr.model.masterTrack == 0 && lr.notices.isEmpty());
+
+        // a surviving track with exactly one master bar becomes the recorded master track
+        SessionModel m2; m2.sampleRate = 48000.0; m2.masterLoopLength = 1000; m2.masterTrack = 0;
+        m2.tracks[2].length = 1000; m2.tracks[3].length = 2000;
+        assert (pickMasterTrack (m2) == 2);
+        SessionModel m3 = m2; m3.tracks[0].length = 1000;                      // master still holds audio: untouched
+        assert (pickMasterTrack (m3) == 0);
+        dir.deleteRecursively();
+    }
+
     assert (withBundleExtension (juce::File ("/tmp/foo")).getFileName() == "foo.stackr");
     assert (withBundleExtension (juce::File ("/tmp/foo.stackr")).getFileName() == "foo.stackr");
 

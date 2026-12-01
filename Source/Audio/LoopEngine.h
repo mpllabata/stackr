@@ -62,8 +62,10 @@ public:
     ~LoopEngine() = default;
 
     //==========================================================================
-    // Called from AudioEngine::audioDeviceAboutToStart -- allocates buffers
-    void prepare (double sampleRate, int maxBufferSize);
+    // Called from AudioEngine::audioDeviceAboutToStart -- allocates buffers. keepLoopContent (AUD-M5): when the sample rate
+    // and buffer capacity are unchanged and the track holds a finished loop, the content is KEPT (the track is parked Stopped
+    // at 0) and only history/ghost/declick are re-prepared. Returns true when content was kept. Device stopped, msg thread.
+    bool prepare (double sampleRate, int maxBufferSize, bool keepLoopContent = false);
 
     // Called from AudioEngine::audioDeviceStopped
     void releaseResources();

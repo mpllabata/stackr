@@ -90,6 +90,18 @@ void DrumController::applySettings (const DrumSettings& sIn, bool fromUser, bool
         changed();
 }
 
+void DrumController::restoreDefaultGroove()
+{
+    if (props == nullptr || current.hasGroove())
+        return;
+    DrumSettings saved;
+    if (! DrumSettings::fromVar (juce::JSON::parse (props->getValue ("drumSettings")), saved) || ! saved.hasGroove())
+        return;
+    auto s = current;                 // keep the already-loaded preferences
+    s.grooveId = saved.grooveId;
+    applySettings (s, false, false);  // the persisted BPM stays; a groove that no longer exists is dropped silently
+}
+
 bool DrumController::setGroove (const juce::String& id, bool adoptGrooveBpm)
 {
     juce::String err;

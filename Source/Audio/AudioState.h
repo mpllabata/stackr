@@ -46,9 +46,13 @@ struct AudioState
     // cleared by UI via exchange(false) before it clears tracks on the message thread.
     std::atomic<bool> sampleRateChanged { false };
 
-    // Bumped by AudioEngine::prepareAudio on every device (re)start. prepareAudio clears all loops and the
+    // Bumped by AudioEngine::prepareAudio on every device (re)start. prepareAudio clears all loops (unless the
+    // rate is unchanged, see loopsKeptOnPrepare) and the
     // master clock, so the UI compares this against its last-seen value and resets its own state.
     std::atomic<unsigned> prepareEpoch { 0 };
+    // Set (before prepareEpoch is bumped) when that restart KEPT the finished loops (same sample rate: they are parked
+    // Stopped at 0 and the master length survives); false = everything was cleared.
+    std::atomic<bool> loopsKeptOnPrepare { false };
 
     // Updated in audioDeviceAboutToStart
     std::atomic<int> currentBufferSize { 128 };

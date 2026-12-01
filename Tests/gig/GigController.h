@@ -4,7 +4,7 @@
 // ============================  KEEP IN SYNC WITH Source/MainComponent.cpp  ============================
 // MainComponent mixes this logic with ~40 UI widgets (thumbnails, labels, FlexBox layout), so it could not be
 // extracted without a large, risky refactor. This class is a line-for-line mirror of the decision logic of:
-//   handleMainButtonTap(int), clearTrack, clearAllTracks, undo/redoActiveTrack, onPedalAction,
+//   handleMainButtonTap(int), clearTrack (+ ClearUndo / undoClearTrack), clearAllTracks, undo/redoActiveTrack, onPedalAction,
 //   pedalTrackCycle / pedalTrackStop / pedalStopAll / pedalResumeAll, keyPressed (space), the group
 //   helpers (applyGroupsConfig, switchToGroup, stepGroups, trackMayPlayNow, otherSetGroupRecording),
 //   the tempo helpers (publishTempoShape, onMasterChanged, applyTempoState) and the functional part of
@@ -16,11 +16,13 @@
 #pragma once
 
 #include "../../Source/Audio/AudioEngine.h"
+#include "../../Source/Audio/ClearUndo.h"
 #include "../../Source/Midi/PedalConfig.h"
 #include "../../Source/Midi/PedalDoubleTapPlan.h"
 #include "../../Source/Midi/PedalGestureRecognizer.h"
 #include "../../Source/Midi/PedalLayout.h"
 #include "../../Source/Session/SessionModel.h"
+#include "../../Source/Songs/SongApply.h"
 
 #include <array>
 #include <functional>
@@ -247,6 +249,7 @@ public:
     {
         log ("clear track " + std::to_string (trackIndex + 1));
         touch (trackIndex);
+        clearUndo.capture (eng.getLoopEngine (trackIndex), trackIndex, masterLoopLength, masterTrackIndex);   // APP-M8
         eng.getLoopEngine (trackIndex).clear();
         eng.getDrums().control().requestCancelArm();
         bool anyTrackHasContent = false;
@@ -263,8 +266,34 @@ public:
         }
     }
 
+    ClearUndo clearUndo;   ///< APP-M8: mirror of MainComponent::clearUndo
+
+    /** mirror of MainComponent::undoClearTrack */
+    bool undoClearTrack()
+    {
+        if (! clearUndo.isValid())
+            return false;
+        const int t = clearUndo.track();
+        const auto savedMaster = clearUndo.masterLength();
+        const auto savedMasterTrack = clearUndo.masterTrack();
+        if (! clearUndo.restore (eng.getLoopEngine (t)))
+            return false;
+        touch (t);
+        if (masterLoopLength <= 0 && savedMaster > 0)
+        {
+            ++loopEpochCounter;
+            masterLoopLength = savedMaster;
+            masterTrackIndex = savedMasterTrack;
+            eng.setMasterLength (masterLoopLength, masterTrackIndex);
+            onMasterChanged();
+        }
+        setActiveTrack (t);
+        return true;
+    }
+
     void clearAllTracks()
     {
+        clearUndo.discard();
         log ("clear all");
         eng.getDrums().control().requestCancelArm();
         for (int t = 0; t < N; ++t)
@@ -284,7 +313,10 @@ public:
     {
         auto& le = eng.getLoopEngine (activeTrack);
         if (! le.getTrackState().undoAvailable.load (std::memory_order_relaxed))
+        {
+            undoClearTrack();
             return;
+        }
         touch (activeTrack);
         log ("undo track " + std::to_string (activeTrack + 1));
         le.undoOverdub();
@@ -752,11 +784,14 @@ public:
             }
         }
 
-        if (m.groups.isObject())
+        // APP-M5: a session without drums / groups resets them (the gig has no settings file: user layout = factory default)
         {
-            groups::GroupsConfig cfg;
-            if (groups::GroupsConfig::fromJson (juce::JSON::toString (m.groups).toStdString(), cfg))
-                applyGroupsConfig (cfg);
+            bool own = false;
+            const auto ds = songapply::resolveDrums (m.drums, drumSettings, own);
+            drumSettings = ds;
+            drumsHaveGroove = own;
+            bool invalid = false;
+            applyGroupsConfig (songapply::resolveGroups (m.groups, groups::GroupsConfig::makeDefault(), invalid));
         }
         eng.getGroups().setCurrent (defaultCurrentGroup());
     }
@@ -770,7 +805,12 @@ public:
         const bool restarted = epoch != lastPrepareEpoch;
         lastPrepareEpoch = epoch;
         const bool rateChanged = audioState.sampleRateChanged.exchange (false, std::memory_order_relaxed);
-        if (rateChanged || restarted)
+        // AUD-M5: a same-rate restart keeps the loops (parked Stopped); only a rate change / first start clears them
+        if (restarted && ! rateChanged && audioState.loopsKeptOnPrepare.load (std::memory_order_relaxed))
+        {
+            // nothing to clear
+        }
+        else if (rateChanged || restarted)
             clearAllTracks();
 
         for (int t = 0; t < N; ++t)

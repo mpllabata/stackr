@@ -198,4 +198,15 @@ ParseResult fromJson (const juce::String& text)
     r.ok = true;
     return r;
 }
+
+int pickMasterTrack (const SessionModel& m)
+{
+    const int mt = std::clamp (m.masterTrack, 0, NUM_TRACKS - 1);
+    if (m.masterLoopLength <= 0 || m.tracks[(size_t) mt].length > 0)
+        return mt;
+    for (int i = 0; i < NUM_TRACKS; ++i)
+        if (m.tracks[(size_t) i].length == m.masterLoopLength)
+            return i;
+    return mt;
+}
 }

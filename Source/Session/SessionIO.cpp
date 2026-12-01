@@ -236,6 +236,11 @@ LoadResult loadBundle (const juce::File& src, double targetRate, int64_t maxLoop
     }
     const int64_t newMaster = needResample ? convertLength (srcMaster, srcRate, targetRate) : srcMaster;
 
+    // APP-M4: the master track may have been CLEARED on purpose (the other loops keep the master bar). Remember that the
+    // file said "no audio" there, so it is told apart from a master track whose audio failed to load.
+    const bool masterTrackClearedOnPurpose = r.model.masterTrack >= 0 && r.model.masterTrack < NUM_TRACKS
+                                             && ! r.model.tracks[(size_t) r.model.masterTrack].hasAudio();
+
     for (int i = 0; i < NUM_TRACKS; ++i)
     {
         auto& t = r.model.tracks[(size_t) i];
@@ -326,8 +331,9 @@ LoadResult loadBundle (const juce::File& src, double targetRate, int64_t maxLoop
 
     const auto len = [&] (int i) { return r.model.tracks[(size_t) i].length; };
     bool masterValid = ! alive.empty() && newMaster > 0 && r.model.masterTrack >= 0
-                       && ! r.audio[(size_t) r.model.masterTrack].loop.empty()
-                       && len (r.model.masterTrack) == newMaster;
+                       && ((! r.audio[(size_t) r.model.masterTrack].loop.empty()
+                            && len (r.model.masterTrack) == newMaster)
+                           || masterTrackClearedOnPurpose);
     for (int i : alive)
         masterValid = masterValid && newMaster > 0 && len (i) % newMaster == 0;
 

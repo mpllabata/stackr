@@ -212,6 +212,8 @@ void SessionController::saveTo (const juce::File& dest, std::function<void (bool
     if (rate <= 0.0) { say ("No audio device - cannot save"); done (false); return; }
 
     // 1. Snapshot (message thread, audio keeps running).
+    if (host.prepareForSave)
+        host.prepareForSave();   // APP-M3: the drum plug-in's state is captured here, not by the 4 Hz dirty check
     auto model = std::make_shared<session::SessionModel>();
     auto audio = std::make_shared<session::AudioSet>();
     const auto ui = captureUi();
@@ -252,6 +254,7 @@ void SessionController::saveTo (const juce::File& dest, std::function<void (bool
         for (auto& a : *audio) any = any || ! a.loop.empty();
         if (! any) model->masterLoopLength = 0;   // nothing recorded -> no master loop
     }
+    model->masterTrack = session::pickMasterTrack (*model);   // APP-M4: master track cleared -> a track that still holds the bar
     const auto sigAtSnapshot = computeSignature();
 
     // 2. Write on the worker.
