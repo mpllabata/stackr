@@ -1,7 +1,7 @@
 # M4 - Track sections (groups / scenes) - design
 
 Branch `mod/sections`. Builds on RC sync (M2: master clock / boundaries) and Pedal Setup (M3: reserved
-"switch section" action). Vision: `.planning/FEATURE-VISION.md` section 2 incl. the drag-to-split idea.
+"switch section" action). Vision: the feature vision notes (not published) section 2 incl. the drag-to-split idea.
 
 ## Model
 - The 4 tracks are partitioned into **ordered, contiguous sections** (a section = a run of adjacent rows).

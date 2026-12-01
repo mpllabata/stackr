@@ -236,7 +236,7 @@ void AudioEngine::processChunk (const float* input, float* const* outputChannelD
     const float inputGainValue   = audioState.inputGain.load   (std::memory_order_relaxed);
     const float monitorGainValue = audioState.monitorGain.load (std::memory_order_relaxed);
 
-    // Tone Chain (see .planning/TONE-CHAIN-ARCHITECTURE.md): when enabled, every loop
+    // Tone Chain (see docs/design/tone-chain.md): when enabled, every loop
     // track records/monitors the chain's wet output instead of the raw guitar signal.
     // Off by default -- disabled path below is byte-for-byte the pre-existing behavior.
     const float* loopInput = input;

@@ -12,13 +12,13 @@
 /**
     InputPluginChain -- hosts a small ordered chain of third-party AU/VST3 plugins
     at the head of the signal path (before any LoopEngine). See
-    .planning/TONE-CHAIN-ARCHITECTURE.md for the full design rationale.
+    docs/design/tone-chain.md for the full design rationale.
 
     Thread safety:
       - processBlock() runs on the real-time audio thread. It performs ZERO
         allocations of its own. Hosted plugin code also runs here -- this is a
         deliberate, accepted exception to the app's normal RT guarantee (see
-        TONE-CHAIN-ARCHITECTURE.md §5); Miggy Loops does not control what a
+        docs/design/tone-chain.md §5); Miggy Loops does not control what a
         third-party plugin does inside its own processBlock.
       - Every other method (scanning, addPlugin/removePlugin, loadPreset) is
         message-thread only. Chain topology is never touched from the audio
@@ -124,7 +124,7 @@ public:
     juce::AudioProcessor* getProcessorForNode (NodeID nodeId) const;
 
     //==========================================================================
-    // Presets -- see TONE-CHAIN-ARCHITECTURE.md §4. Whole-state capture, not a
+    // Presets -- see docs/design/tone-chain.md §4. Whole-state capture, not a
     // program/preset-list reference: no tested plugin exposes one to the host.
 
     struct PluginSlotState

@@ -126,7 +126,7 @@ public:
 
     //==========================================================================
     /**
-        Tone Chain (see .planning/TONE-CHAIN-ARCHITECTURE.md). Off by default --
+        Tone Chain (see docs/design/tone-chain.md). Off by default --
         Plan 08-01 lands the backend wired in but disabled until real-guitar
         verification (08-02) passes. Message-thread only.
     */
