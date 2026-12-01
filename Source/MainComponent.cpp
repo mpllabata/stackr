@@ -858,11 +858,7 @@ void MainComponent::applyPedalLayout (const PedalLayout& layout)
 {
     // Persists the DEFAULT layout (songs keep their own override in their file) and makes it live.
     defaultPedalLayout = layout;
-    if (auto* settings = audioEngine.getUserSettings())
-    {
-        settings->setValue ("pedalLayout", juce::String (layout.toJson()));
-        settings->saveIfNeeded();
-    }
+    persistSetting ("pedalLayout", juce::String (layout.toJson()));
     midiPedalController->setLayout (std::make_shared<const PedalLayout> (layout));
 }
 
@@ -1056,11 +1052,7 @@ void MainComponent::applyGroupsConfig (const groups::GroupsConfig& in, bool pers
     }
 
     if (persist)
-        if (auto* settings = audioEngine.getUserSettings())
-        {
-            settings->setValue ("groupsConfig", juce::String (l.toJson()));
-            settings->saveIfNeeded();
-        }
+        persistSetting ("groupsConfig", juce::String (l.toJson()));
 
     if (groupsPage != nullptr)
         groupsPage->setConfig (l);
@@ -1274,11 +1266,7 @@ void MainComponent::applyTempoState (bool persist)
     publishTempoShape (tempoState.metronomeOn && ! wasOn);   // a freshly enabled click starts on beat 1
 
     if (persist)
-        if (auto* settings = audioEngine.getUserSettings())
-        {
-            settings->setValue ("tempoState", juce::String (tempoState.toJson()));
-            settings->saveIfNeeded();
-        }
+        persistSetting ("tempoState", juce::String (tempoState.toJson()));
     updateTempoStrip();
 }
 
@@ -2192,6 +2180,15 @@ void MainComponent::onDrumsEdited (const drums::DrumSettings& s)
             saved.grooveId = {};
         settings->setValue ("drumSettings", juce::JSON::toString (saved.toVar(), true));
         settings->setValue ("drumGrooveRestore", 1);   // APP-M7 marker: this build keeps the groove in the default (old settings never do)
+        settings->saveIfNeeded();
+    }
+}
+
+void MainComponent::persistSetting (const juce::String& key, const juce::var& value)
+{
+    if (auto* settings = audioEngine.getUserSettings())
+    {
+        settings->setValue (key, value);
         settings->saveIfNeeded();
     }
 }

@@ -10,8 +10,7 @@
     names (actionIdToString) are what gets persisted, so enumerators may be
     reordered/added freely; never rename a string once shipped.
 
-    Placeholders ("coming soon") are real enumerators so later modules plug in
-    without changing the saved layout format; they dispatch as no-ops.
+    Unknown names in a saved layout (e.g. from a newer version) load as None, so the format can grow.
 */
 enum class PedalActionId
 {
@@ -77,9 +76,9 @@ const char* actionIdToString (PedalActionId id);
 /** Unknown names (e.g. from a newer version) map to None. */
 PedalActionId actionIdFromString (const std::string& name);
 
-/** Human label for the UI, e.g. "Rec / Play / Overdub - Track 2", "Next tone (coming soon)". */
+/** Human label for the UI, e.g. "Rec / Play / Overdub - Track 2", "Next tone". */
 std::string actionLabel (const PedalActionRef& action);
 
 /** Every selectable action, for dropdowns: None first, then per-track actions
-    expanded for numTracks, then global actions, then placeholders. */
+    expanded for numTracks, then global actions. */
 std::vector<PedalActionRef> actionCatalog (int numTracks);

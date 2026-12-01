@@ -60,7 +60,6 @@ int main()
         assert (cat.front().id == PedalActionId::None);
         assert (actionIdFromString ("drums_fill") == PedalActionId::DrumsFill);
         assert (actionLabel ({ PedalActionId::DrumsFill, 0 }).find ("fill") != std::string::npos);
-        assert (actionLabel ({ PedalActionId::DrumsStartStop, 0 }).find ("coming soon") == std::string::npos);
     }
 
     // --- Group actions (M12): not placeholders; the group index persists; old section names still load ---

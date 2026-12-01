@@ -66,7 +66,7 @@ public:
     /** While being dragged the lane shows as a dim placeholder; the GroupsView draws the lifted copy. */
     void setDragPlaceholder (bool on);
 
-    // ---- waveform data (delegates, same signatures as the old row)
+    // ---- waveform data (delegates)
     void startThumbnailRecording (double sampleRate);
     void feedThumbnail (const float* data, std::int64_t startSample, int numNewSamples);
     void rebuildLayerThumbnails (const std::vector<juce::AudioBuffer<float>>& layers, std::int64_t loopLen, double sampleRate);

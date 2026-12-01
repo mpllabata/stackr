@@ -494,12 +494,8 @@ void MainComponent::loadTrackNames()
 
 void MainComponent::saveTrackNames()
 {
-    if (auto* settings = audioEngine.getUserSettings())
-    {
-        juce::Array<juce::var> arr;
-        for (auto& n : trackNames)
-            arr.add (n);
-        settings->setValue ("trackNames", juce::JSON::toString (juce::var (arr), true));
-        settings->saveIfNeeded();
-    }
+    juce::Array<juce::var> arr;
+    for (auto& n : trackNames)
+        arr.add (n);
+    persistSetting ("trackNames", juce::JSON::toString (juce::var (arr), true));
 }

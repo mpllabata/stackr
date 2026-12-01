@@ -27,9 +27,6 @@ public:
     void setCurrentPage (Page p);
     Page getCurrentPage() const noexcept { return current; }
 
-    /** Pages whose content does not exist yet can be greyed out (tooltip explains). */
-    void setPageEnabled (Page p, bool enabled);
-
     int getDesiredWidth() const noexcept { return width; }
 
     std::function<void (Page)> onPageSelected;

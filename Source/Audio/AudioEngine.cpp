@@ -807,10 +807,8 @@ void AudioEngine::prepareAudio (double sampleRate, int bufferSize, int inLatency
     storeLatencyMeasureStatus (audioState, LatencyMeasureStatus::Idle);
     latencyMeasureActive = false;
 
-    // Allocate scratch buffer (2 channels, current buffer size)
+    // Prepared block size reference (oversize device blocks are chunked to this)
     scratchOutput.setSize (2, bufferSize);
-    scratchPtrs[0] = scratchOutput.getWritePointer (0);
-    scratchPtrs[1] = scratchOutput.getWritePointer (1);
 
     drumEngine.prepare (sampleRate, 16384, bufferSize);
 

@@ -130,6 +130,8 @@ private:
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
     bool tempoLocked() override;
     void applyTempoState (bool persist);
+    /** Writes one key to the app settings and saves (no-op when the settings file is unavailable). */
+    void persistSetting (const juce::String& key, const juce::var& value);
     void publishTempoShape (bool forceRestartClick = false);
     void onMasterChanged();
     void setBpm (double bpm);
@@ -226,7 +228,7 @@ private:
     AudioEngine audioEngine;
 
     //==========================================================================
-    // UI components -- Phase 1 minimal shell
+    // UI components
 
     /** Input and output device dropdowns (separate, always visible). */
     DeviceSelector deviceSelector;

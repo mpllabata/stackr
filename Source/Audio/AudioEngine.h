@@ -221,7 +221,6 @@ private:
 
     // Sizing reference for the prepared block (device blocks larger than this are chunked). Muted tracks no longer use it (AUD-L1).
     juce::AudioBuffer<float> scratchOutput;
-    float* scratchPtrs[2] = { nullptr, nullptr };
     std::atomic<double> lastPreparedSampleRate { 0.0 };
 
     // Tone Chain: pre-allocated buffers so processing it introduces no RT allocation.
