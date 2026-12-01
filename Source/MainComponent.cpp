@@ -1,4 +1,6 @@
 #include "MainComponent.h"
+#include "Audio/ThumbnailFeed.h"
+#include "Songs/SongApply.h"
 #include "UI/CreditsView.h"
 
 //==============================================================================
@@ -22,6 +24,7 @@ MainComponent::MainComponent()
     // Device selectors (input + output)
     // (hosted by the Audio page, see setupSongs())
     deviceSelector.setDeviceManager (&audioEngine.getDeviceManager());
+    deviceSelector.hasLoops = [this] { return hasLoops(); };   // APP-H1: confirm a device switch while loops exist
 
     // Buffer size selector
     bufferSizeSelector.setDeviceManager (&audioEngine.getDeviceManager());
@@ -239,17 +242,7 @@ MainComponent::MainComponent()
     // Restore the saved group config (needs every component to exist: it triggers a lane layout).
     // Settings written by the section version ("sectionLayout") are migrated by GroupsConfig::fromJson.
     {
-        groups::GroupsConfig initial = groups::GroupsConfig::makeDefault();
-        if (auto* settings = audioEngine.getUserSettings())
-        {
-            groups::GroupsConfig saved;
-            if (settings->containsKey ("groupsConfig")
-                && groups::GroupsConfig::fromJson (settings->getValue ("groupsConfig").toStdString(), saved))
-                initial = saved;
-            else if (settings->containsKey ("sectionLayout")
-                     && groups::GroupsConfig::fromJson (settings->getValue ("sectionLayout").toStdString(), saved))
-                initial = saved;     // migrated old layout; malformed data falls back to the default
-        }
+        groups::GroupsConfig initial = loadUserGroupsLayout();
         applyGroupsConfig (initial, false);
     }
 
@@ -666,7 +659,7 @@ void MainComponent::clearActiveTrack()
 void MainComponent::clearTrack (int trackIndex)
 {
     auto& le = audioEngine.getLoopEngine (trackIndex);
-    le.clear();
+    clearUndo.clearAndKeep (le, trackIndex, masterLoopLength, masterTrackIndex, nowMsForUndo(), clearUndoContext());   // APP-M8: Cmd+Z / Undo brings it back
     if (drumController != nullptr)
         drumController->cancelArm();   // a drum start waiting for this recording
     trackRows[trackIndex]->flashClear();
@@ -893,11 +886,61 @@ void MainComponent::applyPedalLayout (const PedalLayout& layout)
 //==============================================================================
 // Undo/redo of the active track's last overdub. LoopEngine ignores calls without history or in an
 // unsuitable state (Empty/Armed/Recording); guard here too so we only rebuild thumbnails on a real change.
+double MainComponent::nowMsForUndo() { return juce::Time::getMillisecondCounterHiRes(); }
+
+int64_t MainComponent::clearUndoContext()
+{
+    const auto* song = songController != nullptr ? songController->getActiveSong() : nullptr;
+    return ClearUndo::contextKey (audioEngine.getGroups().current(), tempoState.toJson(),
+                                  song != nullptr ? song->id.toStdString() : std::string());
+}
+
+bool MainComponent::anyTrackBusy()
+{
+    for (int t = 0; t < NUM_TRACKS; ++t)
+    {
+        const auto st = audioEngine.getLoopEngine (t).getState();
+        if (st == LoopState::Armed || st == LoopState::Recording || st == LoopState::Overdubbing)
+            return true;
+    }
+    return false;
+}
+
+bool MainComponent::undoClearTrack()
+{
+    if (! clearUndo.refresh (nowMsForUndo(), clearUndoContext(), anyTrackBusy()))
+        return false;
+    const int t = clearUndo.track();
+    const auto savedMaster = clearUndo.masterLength();
+    const auto savedMasterTrack = clearUndo.masterTrack();
+    if (! clearUndo.restore (audioEngine.getLoopEngine (t), nowMsForUndo(), clearUndoContext(), anyTrackBusy()))
+        return false;
+
+    if (masterLoopLength <= 0 && savedMaster > 0)   // the clear had also dropped the master: bring it back
+    {
+        ++loopEpochCounter;
+        masterLoopLength = savedMaster;
+        masterTrackIndex = savedMasterTrack;
+        audioEngine.setMasterLength (masterLoopLength, masterTrackIndex);
+        onMasterChanged();
+    }
+    lastThumbnailFeedPos[t] = 0;
+    rebuildLayerThumbnails (t);
+    setActiveTrack (t);
+    updateTrackVisibility();
+    showNotice ("Clear undone - press play to resume the track");
+    return true;
+}
+
 void MainComponent::undoActiveTrack()
 {
     auto& le = audioEngine.getLoopEngine (activeTrack);
+    // APP-M8: nothing to undo on the active track -> bring back the track that was just cleared.
     if (! le.getTrackState().undoAvailable.load (std::memory_order_relaxed))
+    {
+        undoClearTrack();
         return;
+    }
     le.undoOverdub();
     rebuildLayerThumbnails (activeTrack);
 }
@@ -913,6 +956,7 @@ void MainComponent::redoActiveTrack()
 
 void MainComponent::clearAllTracks()
 {
+    clearUndo.discard();
     if (drumController != nullptr)
         drumController->cancelArm();
     for (int t = 0; t < NUM_TRACKS; ++t)
@@ -1402,7 +1446,25 @@ void MainComponent::timerCallback()
     lastPrepareEpoch = epoch;
     const bool rateChanged = audioState.sampleRateChanged.exchange (false, std::memory_order_relaxed);
 
-    if (rateChanged || restarted)
+    // AUD-M5 / APP-H1: a restart at the same sample rate KEPT the loops (parked Stopped at 0, master length intact):
+    // nothing to clear, only per-track thumbnail feed state and the notice.
+    if (restarted && ! rateChanged && audioState.loopsKeptOnPrepare.load (std::memory_order_relaxed))
+    {
+        clearUndo.discard();
+        if (drumController != nullptr)
+            drumController->cancelArm();   // a drum start that was waiting for a recording that no longer exists
+        for (int t = 0; t < NUM_TRACKS; ++t)
+        {
+            lastThumbnailFeedPos[t] = 0;
+            if (audioEngine.getLoopEngine (t).getState() == LoopState::Empty)
+                trackRows[t]->flashClear();   // was Recording/Armed: its thumbnail goes
+            else
+                rebuildLayerThumbnails (t);   // an overdub in progress was dropped: show the restored loop
+        }
+        updateTrackVisibility();
+        showNotice ("Audio device restarted - loops kept (stopped)");
+    }
+    else if (rateChanged || restarted)
     {
         const bool hadLoops = masterLoopLength > 0 || tempoLocked();
         clearAllTracks();
@@ -1411,6 +1473,9 @@ void MainComponent::timerCallback()
         else if (hadLoops)
             showNotice ("Audio device restarted - loops cleared");
     }
+
+    if (clearUndo.isValid())   // APP-M8: window closes on another record/overdub, group/song/tempo change, or 30 s
+        clearUndo.refresh (nowMs, clearUndoContext(), anyTrackBusy());
 
     sampleRateNoticeLabel.setVisible (nowMs < sampleRateNoticeEndMs);
     updateExclusiveHint();
@@ -1506,13 +1571,12 @@ void MainComponent::timerCallback()
         // Feed waveform thumbnail during recording or overdubbing
         if (state == LoopState::Recording || state == LoopState::Overdubbing)
         {
-            int64_t recPos = ts.recordPos.load (std::memory_order_acquire);
-            if (recPos > lastThumbnailFeedPos[t])
+            const int64_t recPos = ts.recordPos.load (std::memory_order_acquire);
+            const auto feed = thumbfeed::next (state == LoopState::Overdubbing, recPos, lastThumbnailFeedPos[t]);   // APP-L1
+            if (feed.count > 0)
             {
-                const float* data = le.getLoopBuffer().getReadPointer (0, (int) lastThumbnailFeedPos[t]);
-                int count = (int) (recPos - lastThumbnailFeedPos[t]);
-                trackRows[t]->feedThumbnail (data, lastThumbnailFeedPos[t], count);
-                lastThumbnailFeedPos[t] = recPos;
+                const float* data = le.getLoopBuffer().getReadPointer (0, (int) feed.from);
+                trackRows[t]->feedThumbnail (data, feed.from, (int) feed.count);
             }
         }
     }
@@ -1634,11 +1698,14 @@ void MainComponent::setupSessions()
         t->setProperty ("state", juce::JSON::parse (juce::String (tempoState.toJson())));
         t->setProperty ("masterBars", masterBars);
         ui.tempo = juce::var (t);
-        if (drumController != nullptr)
-            drumController->flushInstrumentState();   // the drum plugin's kit / preset belongs to the song
         if (drumController != nullptr && drumController->hasGroove())
             ui.drums = drumController->settings().toVar();
         return ui;
+    };
+    host.prepareForSave = [this]
+    {
+        if (drumController != nullptr)
+            drumController->flushInstrumentState();   // the drum plugin's kit / preset belongs to the song
     };
     host.clearAll = [this] { clearAllTracks(); };
     host.resetMixer = [this] { resetMixer(); };
@@ -1677,6 +1744,7 @@ void MainComponent::resetMixer()
 
 void MainComponent::applyLoadedSession (const session::SessionModel& m, const std::array<bool, NUM_TRACKS>& installed)
 {
+    clearUndo.discard();
     for (int t = 0; t < NUM_TRACKS; ++t)
     {
         const auto& tm = m.tracks[(size_t) t];
@@ -1722,18 +1790,19 @@ void MainComponent::applyLoadedSession (const session::SessionModel& m, const st
         }
     }
 
-    if (m.drums.isObject() && drumController != nullptr)
+    // APP-M5: a session WITHOUT drums / groups resets them (no groove; the user's own layout) instead of keeping the
+    // previously open session's.
+    if (drumController != nullptr)
     {
-        drums::DrumSettings ds;
-        if (drums::DrumSettings::fromVar (m.drums, ds))
-            drumController->applySettings (ds, false, false);   // the session's tempo stays as loaded
+        const juce::ScopedValueSetter<bool> sessionScope (applyingSong, true);
+        bool own = false;
+        const auto ds = songapply::resolveDrums (m.drums, drumController->settings(), own);
+        drumController->applySettings (ds, false, false);   // the session's tempo stays as loaded
     }
 
-    if (m.groups.isObject())
     {
-        groups::GroupsConfig cfg;
-        if (groups::GroupsConfig::fromJson (juce::JSON::toString (m.groups).toStdString(), cfg))
-            applyGroupsConfig (cfg, false);   // session-scoped: not written to the app settings
+        bool invalid = false;
+        applyGroupsConfig (songapply::resolveGroups (m.groups, loadUserGroupsLayout(), invalid), false);   // session-scoped
     }
     audioEngine.getGroups().setCurrent (defaultCurrentGroup());
     refreshGroupUi();
@@ -1893,6 +1962,8 @@ void MainComponent::setupSongs()
     // ---- restore the last set list + song (layouts and tone list only; nothing audible is loaded)
     if (settings != nullptr)
         songController->restore (settings->getValue ("activeSetListId"), settings->getValue ("activeSongId"));
+    if (drumController != nullptr && (songController->getActiveSong() == nullptr))
+        drumController->restoreDefaultGroove();   // APP-M7: no song -> the groove picked last time comes back
     syncPedalLayout();
     showPage (Page::Play);
     updateStatusLine();
@@ -2014,18 +2085,21 @@ void MainComponent::applyToneList (const std::vector<juce::String>& ids, bool ap
 
 void MainComponent::applyGroups (const juce::var& v)
 {
-    auto cfg = groups::GroupsConfig::makeDefault();
-    if (v.isObject())
-    {
-        groups::GroupsConfig parsed;
-        if (groups::GroupsConfig::fromJson (juce::JSON::toString (v).toStdString(), parsed))
-            cfg = parsed;
-        else
-            showNotice ("The song's group config is invalid - using the default");
-    }
+    // APP-M1: a song without captured groups shows the USER'S layout (app-default setting), not the factory default.
+    bool invalid = false;
+    const auto cfg = songapply::resolveGroups (v, loadUserGroupsLayout(), invalid);
+    if (invalid)
+        showNotice ("The song's group config is invalid - using your default layout");
     applyGroupsConfig (cfg, false);   // per-song config: must not overwrite the global setting
 }
 
+groups::GroupsConfig MainComponent::loadUserGroupsLayout()
+{
+    auto* settings = audioEngine.getUserSettings();
+    if (settings == nullptr)
+        return groups::GroupsConfig::makeDefault();
+    return songapply::userGroupsLayout (settings->getValue ("groupsConfig"), settings->getValue ("sectionLayout"));
+}
 void MainComponent::applyPedal (const juce::var&)
 {
     if (const auto* s = songController->getActiveSong(); s != nullptr && s->hasPedalOverride() && ! validPedalOverride (s))
@@ -2052,7 +2126,7 @@ void MainComponent::applyTempo (const juce::var& v)
         return;
     }
     tempoState = parsed;
-    applyTempoState (true);
+    applyTempoState (false);   // APP-M2: a song's tempo is per-song; it must not become the app default
 }
 
 //==============================================================================
@@ -2112,12 +2186,22 @@ void MainComponent::updateDrumIndicator()
 void MainComponent::onDrumsEdited (const drums::DrumSettings& s)
 {
     // Edits belong to the active song; without a song they are the app default (preferences only: kit, level, ...).
+    // APP-M7: with no song the groove itself is remembered in the app default (restored at launch); with a song it belongs to
+    // the song and the default keeps preferences only.
+    bool haveSong = false;
     if (songController != nullptr)
         if (const auto* song = songController->getActiveSong())
+        {
+            haveSong = true;
             songController->setSongDrums (song->id, s.hasGroove() ? s.toVar() : juce::var());
+        }
     if (auto* settings = audioEngine.getUserSettings())
     {
-        settings->setValue ("drumSettings", juce::JSON::toString (s.toVar(), true));
+        auto saved = s;
+        if (haveSong)
+            saved.grooveId = {};
+        settings->setValue ("drumSettings", juce::JSON::toString (saved.toVar(), true));
+        settings->setValue ("drumGrooveRestore", 1);   // APP-M7 marker: this build keeps the groove in the default (old settings never do)
         settings->saveIfNeeded();
     }
 }
@@ -2126,17 +2210,13 @@ void MainComponent::applyDrums (const juce::var& v)
 {
     if (drumController == nullptr)
         return;
-    drums::DrumSettings ds;
-    if (drums::DrumSettings::fromVar (v, ds) && ds.hasGroove())
-    {
+    const juce::ScopedValueSetter<bool> songScope (applyingSong, true);
+    bool own = false;
+    const auto ds = songapply::resolveDrums (v, drumController->settings(), own);
+    if (own)
         drumController->applySettings (ds, false, ! songSuppliedTempo);
-    }
     else
-    {
-        auto cleared = drumController->settings();   // keep the user's kit / level preferences
-        cleared.grooveId = {};
-        drumController->applySettings (cleared, false);
-    }
+        drumController->applySettings (ds, false);   // keep the user's kit / level preferences, no groove
 }
 
 void MainComponent::setDrumTempo (double bpm, int beatsPerBar, bool compound)
@@ -2149,7 +2229,7 @@ void MainComponent::setDrumTempo (double bpm, int beatsPerBar, bool compound)
     tempoState.compound = compound;
     tempoState.beatsPerBar = juce::jlimit (tempo::MIN_BEATS_PER_BAR, tempo::MAX_BEATS_PER_BAR, beatsPerBar);
     tapTempo.reset();
-    applyTempoState (true);
+    applyTempoState (! applyingSong);   // APP-M2: only a user's groove pick persists; a song's groove tempo stays per-song
 }
 
 void MainComponent::confirmClearLoops (const juce::String& songName, std::function<void (bool)> answer)

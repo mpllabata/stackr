@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 
 #include <juce_audio_devices/juce_audio_devices.h>
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -39,8 +40,12 @@ public:
     // juce::ChangeListener -- auto-refresh when devices appear/disappear
     void changeListenerCallback (juce::ChangeBroadcaster* source) override;
 
+    /** Set by MainComponent: true while any track holds a loop (device switches then ask first). */
+    std::function<bool()> hasLoops;
+
 private:
     //==========================================================================
+    void applyOrConfirm (bool isInput, const juce::String& deviceName);
     void applyDarkStyle (juce::ComboBox& box);
 
     //==========================================================================

@@ -68,6 +68,11 @@ struct ParseResult
     juce::StringArray notices;       ///< non-fatal repairs
 };
 
+/** APP-M4: the master track was cleared while other loops kept the master bar. Returns the track that should be recorded as
+    `masterTrack` in the file: the saved one while it still holds audio, else a track whose length equals the master (so the
+    file stays self-consistent), else the saved one (the loader then keeps the master bar, see SessionIO). Pure. */
+int pickMasterTrack (const SessionModel& m);
+
 juce::String toJson (const SessionModel& m);
 ParseResult  fromJson (const juce::String& text);
 

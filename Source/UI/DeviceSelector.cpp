@@ -23,10 +23,7 @@ DeviceSelector::DeviceSelector()
         if (refreshing || deviceManager == nullptr)
             return;
 
-        auto setup = deviceManager->getAudioDeviceSetup();
-        setup.inputDeviceName = inputCombo.getText();
-        setup.useDefaultInputChannels = true;
-        deviceManager->setAudioDeviceSetup (setup, true);
+        applyOrConfirm (true, inputCombo.getText());
     };
     addAndMakeVisible (inputCombo);
 
@@ -37,12 +34,46 @@ DeviceSelector::DeviceSelector()
         if (refreshing || deviceManager == nullptr)
             return;
 
-        auto setup = deviceManager->getAudioDeviceSetup();
-        setup.outputDeviceName = outputCombo.getText();
-        setup.useDefaultOutputChannels = true;
-        deviceManager->setAudioDeviceSetup (setup, true);
+        applyOrConfirm (false, outputCombo.getText());
     };
     addAndMakeVisible (outputCombo);
+}
+
+// APP-H1: a device switch may reopen at another sample rate, which clears the loops. Ask first while loops exist.
+// `isInput`: which name changed. On confirm the CURRENT setup is re-read and only that name is overlaid (the setup may have
+// changed while the dialog was open).
+void DeviceSelector::applyOrConfirm (bool isInput, const juce::String& deviceName)
+{
+    const auto apply = [] (DeviceSelector& self, bool input, const juce::String& name)
+    {
+        auto setup = self.deviceManager->getAudioDeviceSetup();
+        if (input) { setup.inputDeviceName = name;  setup.useDefaultInputChannels = true; }
+        else       { setup.outputDeviceName = name; setup.useDefaultOutputChannels = true; }
+        self.deviceManager->setAudioDeviceSetup (setup, true);
+    };
+
+    if (hasLoops == nullptr || ! hasLoops())
+    {
+        apply (*this, isInput, deviceName);
+        return;
+    }
+
+    juce::Component::SafePointer<DeviceSelector> safe (this);
+    juce::AlertWindow::showAsync (
+        juce::MessageBoxOptions::makeOptionsOkCancel (
+            juce::MessageBoxIconType::WarningIcon, "Change audio device?",
+            "Switching device restarts audio. If the new device runs at a different sample rate, your recorded loops "
+            "are cleared (same rate: they are kept, stopped).",
+            "Change anyway", "Keep loops"),
+        [safe, apply, isInput, deviceName] (int result)
+        {
+            if (safe == nullptr || safe->deviceManager == nullptr)
+                return;
+            if (result == 1)
+                apply (*safe, isInput, deviceName);
+            else
+                safe->refreshDeviceLists();   // put the combo back on the current device
+        });
 }
 
 DeviceSelector::~DeviceSelector()

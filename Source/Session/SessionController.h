@@ -36,7 +36,8 @@ public:
 
     struct Host
     {
-        std::function<UiState()> captureUi;
+        std::function<UiState()> captureUi;       ///< SIDE-EFFECT FREE: also polled at 4 Hz for the dirty signature (APP-M3)
+        std::function<void()> prepareForSave;     ///< optional: flush plug-in state etc. right before a save snapshot
         std::function<void()> clearAll;           ///< stop + clear every track, master length 0
         /** Called after buffers are installed: apply mixer, master length, groups, thumbnails, UI.
             `installed[i]` = track i now holds a loop. */

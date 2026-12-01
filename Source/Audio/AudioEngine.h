@@ -90,6 +90,8 @@ public:
         masterLength.store (lengthSamples, std::memory_order_release);
     }
 
+    int64_t getMasterLengthPublished() const noexcept { return masterLength.load (std::memory_order_relaxed); }   ///< tests / diagnostics
+
     /** Samples until the next master-loop boundary as of the last audio block; -1 when there is no
         running master timeline. Message thread (relaxed read; stale by up to one block). */
     int64_t getMasterSamplesToBoundary() const noexcept
@@ -111,7 +113,8 @@ public:
     drums::DrumEngine& getDrums() { return drumEngine; }
 
     /** Test hook: do what a device start does (buffers, click voices) without a device. */
-    void prepareForTesting (double sampleRate, int bufferSize);
+    /** keepLoops=false (default) = a full reset like a first start, so test rigs can re-prepare at the same rate. */
+    void prepareForTesting (double sampleRate, int bufferSize, bool keepLoops = false);
 
     /** Convenience: number of tracks. */
     static constexpr int getNumTracks() { return NUM_TRACKS; }
@@ -191,7 +194,7 @@ private:
     std::array<int, NUM_TRACKS> rtInstantSeen {};   // last armSerial of an instant record start already handled
     bool    rtClockResync = false;     // masterLength changed: re-read the master playhead after the block
     int64_t rtIdleClock = 0;           // free-running click clock while nothing else defines the position
-    void prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency);
+    void prepareAudio (double sampleRate, int bufferSize, int inLatency, int outLatency, bool allowKeepLoops);
     /** One callback block of at most the prepared size (AUD-H1: the public callback chunks oversize blocks). */
     void processChunk (const float* input, float* const* outputChannelData, int numOutputChannels, int numSamples);
 

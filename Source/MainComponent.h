@@ -1,4 +1,5 @@
 #pragma once
+#include "Audio/ClearUndo.h"
 
 // CMake builds include JUCE module headers directly (no JuceHeader.h needed)
 #include <juce_gui_extra/juce_gui_extra.h>
@@ -319,6 +320,11 @@ private:
     /** Per-track thumbnail feed position (tracks last sample position fed to
         the waveform thumbnail during recording). */
     int64_t lastThumbnailFeedPos[NUM_TRACKS] = {};
+    ClearUndo clearUndo;                         ///< APP-M8: the last cleared loop (one level), dropped on the next record
+    bool undoClearTrack();
+    static double nowMsForUndo();
+    int64_t clearUndoContext();
+    bool anyTrackBusy();
     double sampleRateNoticeEndMs = 0.0;
 
     //==========================================================================
@@ -353,6 +359,8 @@ private:
     std::unique_ptr<DrumsPage> drumsPage;
     std::unique_ptr<ToneGuidesPage> toneGuidesPage;   // M19
     DrumIndicator drumIndicator;
+    bool applyingSong = false;        ///< inside SongHost::applyDrums: tempo changes stay per-song (APP-M2)
+    groups::GroupsConfig loadUserGroupsLayout();
     bool songSuppliedTempo = false;   ///< the last applied song carried a tempo (its BPM wins over the groove's)
 
     // Session save/load (M6)

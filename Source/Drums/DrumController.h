@@ -59,6 +59,9 @@ public:
     // Settings. fromUser edits fire onEdited; loading a song / session does not.
     /** adoptGrooveBpm: a loaded groove sets the tempo to its own BPM (false when the song supplies a tempo). */
     void applySettings (const DrumSettings& s, bool fromUser, bool adoptGrooveBpm = true);
+    /** APP-M7: at launch with no active song, bring back the groove saved in the app-default `drumSettings` (the constructor
+        deliberately starts groove-less because a song normally owns it). Keeps the saved BPM. No-op if none/unknown. */
+    void restoreDefaultGroove();
     bool setGroove (const juce::String& id, bool adoptGrooveBpm = true);   ///< false (with a notice) when it can't be used
     bool useGroove (const juce::String& id) { if (! setGroove (id)) return false; edited(); return true; }   ///< UI path
     void clearGroove();
