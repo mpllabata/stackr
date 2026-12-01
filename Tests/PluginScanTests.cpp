@@ -234,6 +234,53 @@ void testIntelOnlyClassification()
     for (auto& f : { intel, arm1, uni }) f.deleteRecursively();
 }
 
+void pump (const bool& flag, int maxMs);
+
+// PLG-M7 review: a timeout (licence dialog) is never persisted; the next scan retries it and names it as skipped.
+void testTimeoutNotBlacklistedAndRetried()
+{
+    auto fake = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("StackrSlow", ".vst3", false);
+    fake.createDirectory();
+    auto listFile = juce::File::getSpecialLocation (juce::File::tempDirectory).getNonexistentChildFile ("stackr-bl", ".xml", false);
+
+    juce::AudioPluginFormatManager formats;
+    juce::addDefaultFormatsToManager (formats);
+    juce::KnownPluginList list;
+    Blacklist blacklist;
+    blacklist.setFile (listFile);
+    int launches = 0;
+    {
+        Scanner scanner (list, blacklist);
+        scanner.setTimeoutMs (300);
+        scanner.setCommandBuilder ([&launches] (const ScanArgs&) { ++launches; return juce::StringArray { "/bin/sleep", "30" }; });
+
+        bool done = false;
+        juce::String err;
+        scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String& e) { err = e; done = true; });
+        pump (done, 20000);
+        assert (done && launches == 1 && err.containsIgnoreCase ("timed out"));
+        assert (! blacklist.contains (fake.getFullPathName()));
+        assert (scanner.getLastSkipped().size() == 1 && scanner.getLastSkipped()[0].contains ("StackrSlow"));
+
+        Blacklist reloaded;                      // "after save/load"
+        reloaded.setFile (listFile);
+        assert (! reloaded.contains (fake.getFullPathName()));
+
+        // A rescan tries it again (and a licensed, working child then adds it).
+        scanner.setCommandBuilder ([&launches] (const ScanArgs& a)
+        {
+            ++launches;
+            return juce::StringArray { "/bin/sh", "-c", "printf '<STACKR_SCAN/>' > \"$0\"", a.outFile };
+        });
+        done = false;
+        scanner.scanFileAsync (formats, fake, [&] (auto, const juce::String& e) { err = e; done = true; });
+        pump (done, 20000);
+        assert (done && launches == 2 && err.isEmpty());
+    }
+    fake.deleteRecursively();
+    listFile.deleteFile();
+}
+
 void pump (const bool& flag, int maxMs)
 {
     const auto end = juce::Time::getMillisecondCounter() + (juce::uint32) maxMs;
@@ -366,6 +413,7 @@ int main (int argc, char** argv)
     testBlacklist();
     testChildScanner();
     testIntelOnlyClassification();
+    testTimeoutNotBlacklistedAndRetried();
     testScannerBlacklistsFailure();
 
     std::printf ("PluginScanTests: all checks passed\n");

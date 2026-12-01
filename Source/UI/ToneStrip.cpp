@@ -126,6 +126,9 @@ ToneStrip::ToneStrip (AudioEngine& engine) : audioEngine (engine)
 
     backend = std::make_unique<ChainBackend> (audioEngine, this);
     audioEngine.getInputPluginChain().onBeforeTeardown = [this] { closeEditor(); }; // editor must not outlive its plugin
+    // PLG-H2: every load path (picker, restore, tone switches) is covered by the crash marker.
+    audioEngine.getInputPluginChain().onPluginLoadBegin = [this] (const juce::String& name) { guard.arm (name); };
+    audioEngine.getInputPluginChain().onPluginLoadEnd   = [this] { guard.disarm(); };
     switcher = std::make_unique<ToneSwitcher> (*backend, toneList,
                                                [this] (const juce::String& id) { return findTone (id); });
     switcher->onApplied = [this] (const Tone& tone, bool ok, double silentMs)
@@ -202,6 +205,10 @@ void ToneStrip::shutdown()
     saveTimer.stopTimer();
     audioEngine.getInputPluginChain().onBeforeTeardown = nullptr;
     backend.reset(); // late switch completions must not reach the switcher
+    // A quit during an async load is not a crash: the load callbacks are now no-ops, so clear the marker here.
+    audioEngine.getInputPluginChain().onPluginLoadBegin = nullptr;
+    audioEngine.getInputPluginChain().onPluginLoadEnd = nullptr;
+    guard.disarm();
     saveToneSettings();
     if (hasPlugin())
         saveToSettings();
@@ -690,7 +697,7 @@ void ToneStrip::showPicker()
                 return;
 
             if (result == idRescan)
-                self->scanThen ([weakSelf] { if (auto* s2 = weakSelf.get()) s2->showPicker(); });
+                self->scanThen ([weakSelf] { if (auto* s2 = weakSelf.get()) s2->showPicker(); }, true);
             else if (result == idGr7)
             {
                 if (const auto* d = tonechain::findGuitarRig (effects))
@@ -703,7 +710,7 @@ void ToneStrip::showPicker()
         });
 }
 
-void ToneStrip::scanThen (std::function<void()> next)
+void ToneStrip::scanThen (std::function<void()> next, bool retryBlocked)
 {
     if (scanning)
         return;
@@ -713,7 +720,7 @@ void ToneStrip::scanThen (std::function<void()> next)
     refresh();
 
     juce::WeakReference<ToneStrip> weakSelf (this);
-    audioEngine.getInputPluginChain().scanForPluginsAsync (false,
+    audioEngine.getInputPluginChain().scanForPluginsAsync (retryBlocked,   // Rescan: clears blocked entries so everything is retried
         [weakSelf] (const juce::String& current)
         {
             if (auto* self = weakSelf.get())
@@ -727,8 +734,9 @@ void ToneStrip::scanThen (std::function<void()> next)
 
             self->scanning = false;
             self->persistKnownPlugins();
+            const auto names = self->audioEngine.getInputPluginChain().getScanner().getLastSkipped();
             self->showMessage (juce::String (added) + " plugin(s) found" + (skipped > 0 ? ", " + juce::String (skipped)
-                                   + " skipped (blocked, timed out waiting for a licence dialog, or Intel-only)" : juce::String()), false);
+                                   + " skipped: " + (names.isEmpty() ? juce::String ("blocked") : names.joinIntoString (", ")) : juce::String()), false);
             self->refresh();
             if (next)
                 next();
@@ -1037,12 +1045,16 @@ void ToneStrip::restoreFromSettings()
     const auto crashedWhileLoading = tonechain::LoadGuard::takeStale (*settings);
 
     const auto encoded = settings->getValue (keyState);
-    if (encoded.isEmpty())
-        return;
-
     juce::MemoryBlock block;
-    if (! block.fromBase64Encoding (encoded) || block.getSize() == 0)
+    const bool haveSaved = encoded.isNotEmpty() && block.fromBase64Encoding (encoded) && block.getSize() > 0;
+
+    if (! haveSaved)
+    {
+        // A fresh pick that died while loading never got saved: still say which plugin it was.
+        if (crashedWhileLoading.isNotEmpty())
+            showMessage ("Stackr closed while loading " + crashedWhileLoading + ": it was not loaded", true);
         return;
+    }
 
     tonechain::savedPluginId (*settings);   // migration: settings from before the picker get their plugin id now
     const auto savedName = tonechain::savedPluginName (*settings);

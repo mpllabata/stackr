@@ -151,6 +151,8 @@ namespace pluginscan
         void scanFileAsync (juce::AudioPluginFormatManager& formats, const juce::File& file,
                             FileDone done);
 
+        /** Plugins the last scan skipped without blacklisting (timed out / Intel-only), by file name. Message thread. */
+        const juce::StringArray& getLastSkipped() const noexcept { return lastSkipped; }
         bool isScanning() const noexcept { return busy.load(); }
         void cancelAndWait();
 
@@ -172,6 +174,7 @@ namespace pluginscan
         std::atomic<bool> busy { false };
         std::unique_ptr<Job> job;
         std::atomic<bool> cancelFlag { false };
+        juce::StringArray lastSkipped;
         juce::StringArray knownSnapshot;   // fileOrIdentifier of already-known types (set on message thread)
         std::vector<std::pair<juce::String, juce::String>> knownNames;   // name, fileOrIdentifier
         bool scanAll = false;

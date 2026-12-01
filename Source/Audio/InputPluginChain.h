@@ -183,6 +183,12 @@ public:
         plugin editors that would otherwise outlive their processor. */
     std::function<void()> onBeforeTeardown;
 
+    /** Crash-guard hooks (message thread): begin(name) before a plugin is created / has its state restored, end()
+        once that is done (success, failure or abandoned). Lets the owner arm a "was loading" marker around every
+        load path, including tone switches. */
+    std::function<void (const juce::String& pluginName)> onPluginLoadBegin;
+    std::function<void()> onPluginLoadEnd;
+
     /** Silent time of the most recent switchToPreset(), ms (0 before any). */
     double getLastSwitchSilentMs() const noexcept { return lastSwitchSilentMs.load (std::memory_order_relaxed); }
 

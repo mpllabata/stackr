@@ -609,6 +609,21 @@ void testBypassCrossfadeHasNoDiscontinuity()
     f2.apply (nullptr, w2.data(), 1000, false);
     assert (near (w2.back(), 0.0f));
 }
+// PLG-H2 review: tone-switch loads are covered by the crash marker, begin/end balanced even when the plug-in is missing.
+void testLoadHooksBalancedAroundAsyncLoad()
+{
+    InputPluginChain chain;
+    chain.prepare (kSampleRate, kBlock);
+    int begins = 0, ends = 0, depth = 0;
+    juce::String lastName;
+    chain.onPluginLoadBegin = [&] (const juce::String& n) { ++begins; ++depth; lastName = n; assert (depth == 1); };
+    chain.onPluginLoadEnd   = [&] { ++ends; --depth; };
+
+    bool done = false;
+    chain.loadPresetAsync (makeMissingPreset(), [&] (int, int) { done = true; });
+    juce::MessageManager::getInstance()->runDispatchLoopUntil (500);
+    assert (done && begins == 2 && ends == 2 && depth == 0 && lastName == "DoesNotExist");
+}
 } // namespace
 
 int main()
@@ -632,6 +647,7 @@ int main()
     testCrashGuardMarker();
     testMissingPluginKeepsSavedChain();
     testBypassCrossfadeHasNoDiscontinuity();
+    testLoadHooksBalancedAroundAsyncLoad();
 
     std::printf ("InputPluginChainTests: all passed\n");
     return 0;

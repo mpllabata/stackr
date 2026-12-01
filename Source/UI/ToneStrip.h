@@ -104,7 +104,7 @@ private:
 
     void showPicker();
     void chooseEffect (const juce::PluginDescription& description);
-    void scanThen (std::function<void()> next);
+    void scanThen (std::function<void()> next, bool retryBlocked = false);
     void persistKnownPlugins();
     void loadGuitarRig();
     void probeCandidate (std::shared_ptr<std::vector<juce::File>> candidates, size_t index,

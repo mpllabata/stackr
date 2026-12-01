@@ -438,6 +438,7 @@ void Scanner::run()
     int added = 0, blacklisted = 0;
     auto fileTypes = std::make_shared<juce::OwnedArray<juce::PluginDescription>>();
     juce::String fileError;
+    juce::StringArray skippedNames;
 
     for (auto& item : j->items)
     {
@@ -462,12 +463,16 @@ void Scanner::run()
             if (cancelFlag.load())
                 break;
             fileError = outcome.error;
-            if (outcome.intelOnly)
+            if (outcome.intelOnly || outcome.timedOut)
             {
-                ++blacklisted;       // counted as skipped, but not persisted: installing the ARM build fixes it
+                // Counted as skipped but never persisted: installing the ARM build / authorising the licence fixes it,
+                // and the next scan simply tries again.
+                ++blacklisted;
+                skippedNames.add (juce::File (item.second).getFileNameWithoutExtension()
+                                  + (outcome.timedOut ? " (timed out: licence dialog?)" : " (Intel-only)"));
                 continue;
             }
-            if (outcome.crashed || outcome.timedOut)
+            if (outcome.crashed)
             {
                 // Aliases: identifiers of known plugins whose name matches this bundle's name
                 // (an AU's fileOrIdentifier is "AudioUnit:..." not the .component path).
@@ -496,12 +501,13 @@ void Scanner::run()
         });
     }
 
-    juce::MessageManager::callAsync ([weak, j = std::shared_ptr<Job> (std::move (j)), added, blacklisted, fileTypes, fileError]
+    juce::MessageManager::callAsync ([weak, j = std::shared_ptr<Job> (std::move (j)), added, blacklisted, fileTypes, fileError, skippedNames]
     {
         auto* self = weak.get();
         if (self == nullptr)
             return;
         self->busy = false;
+        self->lastSkipped = skippedNames;
         if (j->done)     j->done (added, blacklisted);
         if (j->fileDone) j->fileDone (fileTypes, fileTypes->isEmpty() ? fileError : juce::String());
     });

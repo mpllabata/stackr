@@ -588,8 +588,12 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
     for (size_t i = 0; i < preset.slots.size(); ++i)
         if (auto* proc = getProcessorForNode (orderedPluginNodes[i]); proc != nullptr)
         {
+            if (onPluginLoadBegin)
+                onPluginLoadBegin (preset.slots[i].description.name);
             if (preset.slots[i].state.getSize() > 0)
                 proc->setStateInformation (preset.slots[i].state.getData(), (int) preset.slots[i].state.getSize());
+            if (onPluginLoadEnd)
+                onPluginLoadEnd();
             proc->reset(); // flush delay/reverb tails of the previous tone so they can't bleed in on unmute
         }
 
@@ -704,13 +708,19 @@ void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
         return;
     }
 
+    if (onPluginLoadBegin)
+        onPluginLoadBegin (slot.description.name);
+
     formatManager.createPluginInstanceAsync (slot.description, currentSampleRate, currentBlockSize,
         [load, slot] (std::unique_ptr<juce::AudioPluginInstance> instance, const juce::String& error)
         {
             auto* chain = load->self.get();
 
+            const auto endGuard = [&] { if (chain != nullptr && chain->onPluginLoadEnd) chain->onPluginLoadEnd(); };
+
             if (chain == nullptr || chain->loadGeneration.load() != load->generation)
             {
+                endGuard();
                 // Chain destroyed or superseded by a newer load: tell the owner so it never waits forever.
                 if (load->cb.abandoned)
                     load->cb.abandoned();
@@ -723,10 +733,11 @@ void InputPluginChain::startAsyncSlot (std::shared_ptr<AsyncLoad> load)
                                           + "': " + error);
                 ++load->skipped;
             }
-            else if (chain->adoptInstance (std::move (instance), slot).uid != 0)
+            else if (chain->adoptInstance (std::move (instance), slot).uid != 0)   // restores the state
                 ++load->loaded;
             else
                 ++load->skipped;
+            endGuard();
 
             ++load->index;
             chain->startAsyncSlot (load);
