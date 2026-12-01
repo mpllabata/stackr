@@ -1,9 +1,11 @@
 #include "../Source/Audio/LoopEngine.h"
+#include "../Source/Audio/SampleSanitize.h"
 
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace
@@ -903,6 +905,131 @@ int main()
         state.alignOnResume.store (true);
         engine.clear();
         assert (! state.alignOnResume.load());
+    }
+
+
+    // ---- AUD-M1: stop()/resume()/overdub transitions only leave their documented source state ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.stop();                              // Empty: no-op (used to become a zero-length Stopped track)
+        assert (engine.getState() == LoopState::Empty);
+        engine.resume();                            // Empty: no-op (used to become a Playing track of length 0)
+        assert (engine.getState() == LoopState::Empty);
+        engine.startOverdub();
+        engine.stopOverdub();
+        assert (engine.getState() == LoopState::Empty);
+        assert (! state.undoAvailable.load() && state.layerCount.load() == 0);
+
+        // stop during the arm -> record transition: the audio thread already flipped Armed -> Recording, the
+        // message thread's stop() lost the race. It must NOT turn the Recording track into a zero-length Stopped one.
+        engine.armRecordingAtBoundary();
+        assert (engine.getState() == LoopState::Armed);
+        std::vector<float> in = { 0.1f, 0.2f, 0.3f, 0.4f };
+        StereoOutput out (4);
+        engine.processBlock (in.data(), out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);   // no timeline: starts at once
+        assert (engine.getState() == LoopState::Recording);
+        engine.stop();
+        assert (engine.getState() == LoopState::Recording);
+        engine.resume();
+        engine.startOverdub();
+        engine.stopOverdub();
+        assert (engine.getState() == LoopState::Recording);
+        engine.processBlock (in.data(), out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingAndPlay();
+        assert (engine.getState() == LoopState::Playing && engine.getLoopLengthSamples() == 8);
+
+        // stopOverdub on a Playing track adds no layer; stop on Armed still cancels.
+        const int layers = state.layerCount.load();
+        engine.stopOverdub();
+        assert (engine.getState() == LoopState::Playing && state.layerCount.load() == layers);
+        engine.resume();                            // Playing: no-op, no stale resume flag
+        assert (! state.alignOnResume.load());
+        engine.stop();
+        assert (engine.getState() == LoopState::Stopped);
+        engine.stop();                              // already Stopped
+        engine.startOverdub();                      // Stopped: not allowed
+        assert (engine.getState() == LoopState::Stopped && ! state.undoAvailable.load());
+        engine.resume();
+        assert (engine.getState() == LoopState::Playing);
+
+        engine.clear();
+        engine.armRecordingAtBoundary();
+        engine.stop();
+        assert (engine.getState() == LoopState::Empty);
+    }
+
+    // ---- AUD-L3: a take can never become a Playing track of length 0 ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0, 512);
+        engine.startRecording();                    // closed before a single sample was recorded
+        engine.stopRecordingAndPlay();
+        assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
+
+        engine.startRecording();
+        engine.stopRecordingQuantized (0);          // no master length: falls back to the plain close
+        assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
+
+        engine.startRecording();
+        engine.stopRecordingToGrid (0, 8);          // no grid unit
+        assert (engine.getState() == LoopState::Empty && engine.getLoopLengthSamples() == 0);
+
+        std::vector<float> in = { 0.1f, 0.2f, 0.3f, 0.4f };
+        StereoOutput out (4);
+        engine.startRecording();
+        engine.processBlock (in.data(), out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingQuantized (0);          // with content: plain close at the recorded length
+        assert (engine.getState() == LoopState::Playing && engine.getLoopLengthSamples() == 4);
+
+        engine.clear();
+        engine.startRecording();
+        engine.processBlock (in.data(), out.ptrs, 2, 4, 1.0f, 1.0f, 0.0f);
+        engine.stopRecordingToGrid (0, 8);
+        assert (engine.getState() == LoopState::Playing && engine.getLoopLengthSamples() == 4);
+    }
+
+    // ---- AUD-L2: startRecordingWithLength is clamped to the buffer (recordInto trusts the target) ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (1000.0, 512);                // capacity 300000 samples
+        const int64_t cap = engine.getBufferCapacity();
+        engine.startRecordingWithLength (cap * 4);
+        std::vector<float> in (static_cast<size_t> (cap + 5000), 0.5f);
+        StereoOutput out (static_cast<int> (in.size()));
+        engine.processBlock (in.data(), out.ptrs, 2, static_cast<int> (in.size()), 1.0f, 1.0f, 0.0f);
+        assert (engine.getState() == LoopState::Playing);              // auto-closed at the buffer end, nothing written past it
+        assert (engine.getLoopLengthSamples() == cap);
+        engine.clear();
+        engine.startRecordingWithLength (0);                           // nonsense length: refused
+        assert (engine.getState() == LoopState::Empty);
+    }
+
+    // ---- AUD-L7: NaN / Inf flush ----
+    {
+        std::vector<float> v = { 0.25f, std::numeric_limits<float>::quiet_NaN(), -0.5f, std::numeric_limits<float>::infinity(),
+                                 -std::numeric_limits<float>::infinity(), 0.0f };
+        flushNonFinite (v.data(), static_cast<int> (v.size()));
+        assert (v[0] == 0.25f && v[1] == 0.0f && v[2] == -0.5f && v[3] == 0.0f && v[4] == 0.0f && v[5] == 0.0f);
+    }
+
+    // ---- AUD-L4: declick ghost -- a capture can never rewrite the buffer once the audio thread activated it ----
+    {
+        DeclickGhost g;
+        g.prepare (240, 16384);
+        std::vector<float> loop (1000, 0.5f);
+        assert (g.capture (loop.data(), 1000, 0, false));
+        g.publish();
+        float* none[2] = { nullptr, nullptr };
+        g.activate (0);
+        assert (g.active());
+        assert (! g.capture (loop.data(), 1000, 0, false));            // fading: capture refused (busy before activated)
+        g.apply (none, 2, 0, 100000, nullptr, 1.0f, nullptr, 1.0f);
+        assert (! g.active());
+        assert (g.capture (loop.data(), 1000, 0, false));              // finished: free again
     }
 
     std::printf ("LoopEngineTests: all checks passed\n");
