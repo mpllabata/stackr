@@ -42,6 +42,8 @@ public:
 
     /** Set by MainComponent: true while any track holds a loop (device switches then ask first). */
     std::function<bool()> hasLoops;
+    /** APP-H2: setAudioDeviceSetup's error string (a device that fails to open) for the user; never swallowed. */
+    std::function<void (const juce::String&)> onError;
 
 private:
     //==========================================================================

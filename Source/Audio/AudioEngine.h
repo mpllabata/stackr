@@ -60,6 +60,8 @@ public:
         Expose the AudioDeviceManager so the UI can embed JUCE device selectors.
     */
     juce::AudioDeviceManager& getDeviceManager() { return deviceManager; }
+    /** APP-H2: the last device open/restore error (initialise / hot-plug reopen), returned once then cleared. Message thread. */
+    juce::String takeDeviceError() { auto e = deviceError; deviceError.clear(); return e; }
     juce::PropertiesFile* getUserSettings() { return appProperties.getUserSettings(); }
 
     /**
@@ -231,6 +233,7 @@ private:
     juce::ApplicationProperties appProperties;
 
     // Message-thread only: hot-plug recovery of the saved interface.
+    juce::String deviceError;
     bool preferredWasAvailable = false;
     bool reopeningPreferred = false;
 

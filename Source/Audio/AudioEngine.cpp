@@ -137,13 +137,12 @@ void AudioEngine::initialise()
 
     // initialise(numInputChannels, numOutputChannels, savedState, selectDefaultDeviceOnFailure)
     // 1 input channel (guitar mono), 2 output channels (stereo monitoring)
+    // APP-H2: the saved XML carries the user's input/output channel picks (absent in older settings = first input, outs 1/2).
+    // A failure is non-fatal (continue with no device) but is kept so the UI can tell the user (takeDeviceError).
     juce::String initError = deviceManager.initialise (1, 2, savedXml.get(), true);
 
     if (initError.isNotEmpty())
-    {
-        // Non-fatal: device may not be connected. Continue with no device.
-        // Error will be reflected via deviceConnected == false.
-    }
+        deviceError = initError;
 
     // Determine initial connection state
     auto* currentDevice = deviceManager.getCurrentAudioDevice();
@@ -889,8 +888,9 @@ bool AudioEngine::currentDeviceIsBuiltIn() const
 
 void AudioEngine::updateDeviceConnectedFlag()
 {
-    const bool connected = deviceManager.getCurrentAudioDevice() != nullptr
-                        && ! currentDeviceIsBuiltIn();
+    // APP-M6: "connected" = a device is open and streaming. The built-in mic/speakers count (audio is running); whether
+    // it is a guitar interface only matters for hot-plug recovery (currentDeviceIsBuiltIn), not for the UI.
+    const bool connected = deviceManager.getCurrentAudioDevice() != nullptr;
     audioState.deviceConnected.store (connected, std::memory_order_relaxed);
 }
 
@@ -949,7 +949,9 @@ void AudioEngine::handleDeviceListChange()
         return;
 
     const juce::ScopedValueSetter<bool> guard (reopeningPreferred, true);
-    deviceManager.initialise (1, 2, savedXml.get(), true);
+    const auto reopenError = deviceManager.initialise (1, 2, savedXml.get(), true);
+    if (reopenError.isNotEmpty())
+        deviceError = reopenError;
     updateDeviceConnectedFlag();
 }
 

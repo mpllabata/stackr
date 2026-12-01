@@ -127,6 +127,7 @@ private:
     void openGroupsPage (int group);
     void onGroupChangedLive();
     void showNotice (const juce::String& text, double durationMs = 2500.0);
+    void updateMicPermission();
 
     // Tempo grid / metronome / count-in (M8, docs/superpowers/specs/2026-10-24-tempo-design.md)
     bool tempoLocked() override;
@@ -211,6 +212,9 @@ private:
     void saveTrackNames();
     juce::String pedalHintText() const;
     bool initialFocusDone = false;       ///< keyboard focus is taken once the window is up (shortcuts work without a first click)
+    bool micBlocked = false;             ///< APP-M6: macOS microphone permission denied/restricted
+    bool micStatusShown = false;
+    int  micPollCounter = 0;
     bool deckDemo = false;               ///< STACKR_DEMO=1|2: synthetic loops for screenshots (audio only; default off)
     std::array<juce::String, NUM_TRACKS> trackNames;
     std::uint64_t deckSignature = 0;
@@ -229,6 +233,9 @@ private:
 
     /** Input and output device dropdowns (separate, always visible). */
     DeviceSelector deviceSelector;
+
+    /** APP-H2: guitar input channel + output pair pickers (Audio page). */
+    ChannelSelector channelSelector;
 
     /** Buffer size dropdown filtered by device capabilities. */
     BufferSizeSelector bufferSizeSelector;
@@ -340,7 +347,7 @@ private:
     //==========================================================================
     // MIDI pedal control (see docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
     std::unique_ptr<MidiPedalController> midiPedalController;
-    PedalLayout defaultPedalLayout = PedalLayout::makeDefault();   ///< the "pedalLayout" setting; songs may override
+    PedalLayout defaultPedalLayout = PedalLayout::makeUnbound();   ///< the "pedalLayout" setting; songs may override
     bool pedalEditInProgress = false;
 
     // Navigation + pages (M7). The Play view lives in playContainer so a page switch is one setVisible.

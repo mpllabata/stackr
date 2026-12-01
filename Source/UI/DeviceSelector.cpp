@@ -49,7 +49,10 @@ void DeviceSelector::applyOrConfirm (bool isInput, const juce::String& deviceNam
         auto setup = self.deviceManager->getAudioDeviceSetup();
         if (input) { setup.inputDeviceName = name;  setup.useDefaultInputChannels = true; }
         else       { setup.outputDeviceName = name; setup.useDefaultOutputChannels = true; }
-        self.deviceManager->setAudioDeviceSetup (setup, true);
+        const auto err = self.deviceManager->setAudioDeviceSetup (setup, true);
+        if (err.isNotEmpty() && self.onError != nullptr)
+            self.onError ("Could not open " + name + ": " + err);
+        self.refreshDeviceLists();   // show what is actually selected now (the open may have failed)
     };
 
     if (hasLoops == nullptr || ! hasLoops())

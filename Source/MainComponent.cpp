@@ -2,6 +2,7 @@
 #include "Audio/ThumbnailFeed.h"
 #include "Songs/SongApply.h"
 #include "UI/CreditsView.h"
+#include "Audio/MicPermission.h"
 
 //==============================================================================
 MainComponent::MainComponent()
@@ -25,6 +26,15 @@ MainComponent::MainComponent()
     // (hosted by the Audio page, see setupSongs())
     deviceSelector.setDeviceManager (&audioEngine.getDeviceManager());
     deviceSelector.hasLoops = [this] { return hasLoops(); };   // APP-H1: confirm a device switch while loops exist
+
+    // APP-H2: channel pickers + surface device-open errors instead of swallowing them
+    channelSelector.setDeviceManager (&audioEngine.getDeviceManager());
+    const auto deviceErrorNotice = [this] (const juce::String& e) { showNotice (e, 6000.0); };
+    deviceSelector.onError = deviceErrorNotice;
+    channelSelector.onError = deviceErrorNotice;
+    bufferSizeSelector.onError = deviceErrorNotice;
+    if (const auto startupError = audioEngine.takeDeviceError(); startupError.isNotEmpty())
+        showNotice ("Audio device problem: " + startupError, 8000.0);
 
     // Buffer size selector
     bufferSizeSelector.setDeviceManager (&audioEngine.getDeviceManager());
@@ -225,11 +235,12 @@ MainComponent::MainComponent()
     // MIDI pedal control (4-button footswitch -> per-track actions; see
     // docs/superpowers/specs/2026-09-10-midi-pedal-control-design.md)
     {
-        PedalLayout initialLayout = PedalLayout::makeDefault();
+        // APP-L12: a first-time user starts unbound (no CC 32-35 default); a saved layout is loaded as before.
+        std::string savedPedal;
         if (auto* settings = audioEngine.getUserSettings())
             if (settings->containsKey ("pedalLayout"))
-                if (auto saved = PedalLayout::fromJson (settings->getValue ("pedalLayout").toStdString()))
-                    initialLayout = *saved;
+                savedPedal = settings->getValue ("pedalLayout").toStdString();
+        PedalLayout initialLayout = PedalLayout::initialFromSaved (savedPedal);
         defaultPedalLayout = initialLayout;
 
         midiPedalController = std::make_unique<MidiPedalController> (
@@ -1244,6 +1255,22 @@ void MainComponent::renameGroup (int group)
                         true);
 }
 
+// APP-M6: macOS silently delivers silence when microphone access is denied: say so (Play banner + Audio page row).
+void MainComponent::updateMicPermission()
+{
+    const auto status = micpermission::current();
+    const bool blocked = micpermission::isBlocked (status);
+    if (micStatusShown && blocked == micBlocked)
+        return;
+    micStatusShown = true;
+    micBlocked = blocked;
+    noDeviceLabel.setText (blocked ? "Microphone access is off for Stackr - open the Audio page to fix it"
+                                   : "Connect an audio interface to get started (Audio page)",
+                           juce::dontSendNotification);
+    if (audioPage != nullptr)
+        audioPage->setMicBlockedMessage (blocked ? micpermission::blockedMessage (status) : juce::String());
+}
+
 void MainComponent::showNotice (const juce::String& text, double durationMs)
 {
     sampleRateNoticeLabel.setText (text, juce::dontSendNotification);
@@ -1494,6 +1521,11 @@ void MainComponent::timerCallback()
 
     // Read connection state
     displayConnected = audioState.deviceConnected.load (std::memory_order_relaxed);
+    if (++micPollCounter >= 30)   // ~2 Hz: the user may flip the privacy switch while the app runs
+    {
+        micPollCounter = 0;
+        updateMicPermission();
+    }
 
     // Read and decay peak level
     float newPeak = audioState.inputPeakLevel.exchange (0.0f, std::memory_order_relaxed);
@@ -1518,7 +1550,7 @@ void MainComponent::timerCallback()
         glitchIndicator.flash();
 
     // Show/hide "no device" label and meter based on connection
-    noDeviceLabel .setVisible (!displayConnected && currentPage == Page::Play && ! deckDemo);
+    noDeviceLabel .setVisible ((!displayConnected || micBlocked) && currentPage == Page::Play && ! deckDemo);
     inputMeter    .setVisible ( displayConnected);
     latencyDisplay.setVisible ( displayConnected);
     measureLatencyButton.setVisible (displayConnected);
@@ -1888,7 +1920,9 @@ void MainComponent::setupSongs()
 
     // ---- pages
     tonesPage = std::make_unique<TonesPage> (*toneStrip);
-    audioPage = std::make_unique<AudioPage> (deviceSelector, bufferSizeSelector, measureLatencyButton);
+    audioPage = std::make_unique<AudioPage> (deviceSelector, channelSelector, bufferSizeSelector, measureLatencyButton);
+    micStatusShown = false;   // the page now exists: push the current state into it
+    updateMicPermission();
     pedalSetupPage = std::make_unique<PedalSetupPage> (
         *midiPedalController,
         [this] (const PedalLayout& l) { onPedalPageEdited (l); },
