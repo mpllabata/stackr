@@ -770,8 +770,10 @@ private:
     //----------------------------------------------------------------------
     void runCheckers (int n)
     {
-        const bool master = ctl->masterLoopLength > 0;
-        const int64_t M = ctl->masterLoopLength;
+        // The engine's published master length, not the controller's copy: a message-thread action (onMessageThread)
+        // may be rewriting the controller while this block renders.
+        const int64_t M = eng.getMasterLengthPublished();
+        const bool master = M > 0;
         ++covBlocks;
 
         // (e) level sanity ---------------------------------------------------------------------------
