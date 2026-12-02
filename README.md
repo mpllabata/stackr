@@ -94,7 +94,18 @@ HOME="$(mktemp -d)" ctest --test-dir build -C Debug --output-on-failure -j4
 | `T` / `M` | Tap tempo / metronome on-off |
 | `⌘N` `⌘O` `⌘S` `⌘⇧S` | New / open / save / save as session |
 
-## Build
+## Install
+
+**Easiest:** download `Stackr.zip` from the [latest release](https://github.com/mpllabata/stackr/releases/latest),
+unzip, and drag `Stackr.app` into Applications (then see *First launch on macOS* below).
+
+**From source, one command** (builds Release and installs to `/Applications/Stackr.app`):
+
+```bash
+git clone https://github.com/mpllabata/stackr.git && cd stackr && scripts/install.sh
+```
+
+## Build (development)
 
 Requirements: macOS 14+, Xcode 15+, CMake 3.25+. JUCE is a git submodule.
 
