@@ -99,7 +99,7 @@ HOME="$(mktemp -d)" ctest --test-dir build -C Debug --output-on-failure -j4
 Requirements: macOS 14+, Xcode 15+, CMake 3.25+. JUCE is a git submodule.
 
 ```bash
-git clone --recurse-submodules <this repo>
+git clone --recurse-submodules https://github.com/mpllabata/stackr.git
 cd stackr
 # already cloned without submodules?  git submodule update --init --recursive
 cmake -B build -G Xcode
@@ -139,6 +139,12 @@ Building from source avoids the Gatekeeper prompt.
 | v0.4 Robustness | Double-buffered undo/redo, smaller loop memory footprint, interface hot-plug recovery, session autosave and crash restore |
 | v0.5 Tone without plug-ins | Built-in Neural Amp Modeler support |
 | Later | Developer ID signing and notarization, auto-updates, track sections |
+
+## How it was built
+
+Designed, directed and play-tested by me on my own rig; much of the implementation, code review and test writing
+was done with AI coding assistants (Claude, Codex, Gemini) working to the architecture and real-time rules in
+[ARCHITECTURE.md](ARCHITECTURE.md). Every change went through review and the automated test suite.
 
 ## Contributing
 

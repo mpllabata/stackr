@@ -54,5 +54,5 @@ development history, condensed.
 - Only Guitar Rig 7 has been tested as a hosted plug-in; others should work but are untested.
 - Hosted plug-in code runs inside the audio callback and cannot be made real-time safe by Stackr.
 
-[Unreleased]: https://github.com/OWNER/stackr/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/stackr/releases/tag/v0.1.0
+[Unreleased]: https://github.com/mpllabata/stackr/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/mpllabata/stackr/releases/tag/v0.1.0
