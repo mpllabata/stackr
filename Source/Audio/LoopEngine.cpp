@@ -104,6 +104,14 @@ bool LoopEngine::prepare (double sampleRate, bool keepLoopContent)
     overdubShift = 0;
     lastProcessedState = LoopState::Empty;
 
+    // The audio thread writes the loop through this cached pointer instead of loopBuf.getWritePointer(), which also
+    // writes AudioBuffer's internal "isClear" flag every block -- a data race with the message thread's
+    // clear()/copyFrom() calls, which read it (found by ThreadSanitizer). Taking the pointer here, on the message thread
+    // with the device stopped, also leaves isClear false for good, so those region clears/copies always run.
+    liveLoop = loopBuf.getWritePointer (0);
+    undoBuf.getWritePointer (0);
+    redoBuf.getWritePointer (0);
+
     if (keep)
         return true;
 
@@ -231,8 +239,8 @@ void LoopEngine::processBlock (const float* input,
         lastProcessedState = state;
 
     // Get pointer to the live loop buffer's channel data (mono, channel 0)
-    const float* loopData  = loopBuf.getReadPointer (0);
-    float*       loopWrite = loopBuf.getWritePointer (0);
+    const float* loopData  = liveLoop;
+    float*       loopWrite = liveLoop;
 
     switch (state)
     {
@@ -365,7 +373,7 @@ void LoopEngine::recordInto (const float* input, int numSamples, float inputGain
     const int64_t remaining  = maxLoopSamples - recordedSamples;
     const int     writeCount = static_cast<int> (
         std::min (static_cast<int64_t> (std::max (numSamples, 0)), remaining));
-    float* loopWrite = loopBuf.getWritePointer (0);
+    float* loopWrite = liveLoop;
 
     if (writeCount > 0 && input != nullptr)
         juce::FloatVectorOperations::copyWithMultiply (loopWrite + recordedSamples, input, inputGain, writeCount);
@@ -435,7 +443,7 @@ void LoopEngine::copyHistoryTail (int64_t count, float inputGain)
     if (count <= 0)
         return;
 
-    float* dst = loopBuf.getWritePointer (0);
+    float* dst = liveLoop;
     const int64_t start = ((historyWrite - count) % size + size) % size;
     const int64_t first = std::min (count, size - start);
 
@@ -702,7 +710,7 @@ void LoopEngine::applySeamFades()
     if (fade < 2)
         return;
 
-    float* data = loopBuf.getWritePointer (0);
+    float* data = liveLoop;
     for (int i = 0; i < fade; ++i)
     {
         const float g = static_cast<float> (i) / static_cast<float> (fade);

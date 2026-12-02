@@ -416,7 +416,9 @@ void testChainSwitchInPlace()
     assert (raw->overlaps.load() == 0);           // never ran the plugin during a state change
     assert (discontinuities.load() == 0);         // gain moved only along the ramp
     assert (chain.getPublishedGain() == 1.0f);
-    assert (res.silentMs >= 30.0 && res.silentMs < 150.0);   // 30 ms plugin load + ramps
+    // 30 ms fake plugin load + ramps. Wall-clock: the upper bound is only a sanity check, loose enough for a slow
+    // shared CI runner (it measured >150 ms on GitHub's macOS runners while ~40 ms locally).
+    assert (res.silentMs >= 30.0 && res.silentMs < 2000.0);
     assert (((const char*) raw->state.getData())[0] == 14);
     std::printf ("  in-place switch silent time: %.1f ms (fake plugin load 30 ms)\n", res.silentMs);
 }

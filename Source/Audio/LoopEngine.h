@@ -235,6 +235,7 @@ private:
     juce::AudioBuffer<float> loopBuf;    // The live loop (mono)
     juce::AudioBuffer<float> undoBuf;    // Pre-overdub snapshot
     juce::AudioBuffer<float> redoBuf;    // Post-undo snapshot for redo
+    float* liveLoop = nullptr;           // loopBuf channel 0, cached in prepare(): the audio thread writes through this
 
     // Per-layer snapshots for UI waveform rendering (message thread only).
     // Index 0 = base recording. Index 1 = post-overdub (when present).

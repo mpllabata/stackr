@@ -192,7 +192,9 @@ public:
         ctl = std::make_unique<GigController> (eng);
         ctl->nowMs = [this] { return ms(); };
         ctl->log = [this] (const std::string& a) { trail.push_back ({ ms(), a }); if (trail.size() > 8) trail.erase (trail.begin()); };
-        ctl->touch = [this] (int t) { w[(size_t) t].touched = true; w[(size_t) t].stable = 0; w[(size_t) t].settleUntil = pos + 2400; };   // declick tails ring for ~5 ms
+        // touch() can run on the simulated message thread while a block renders: only flag it here (atomic) and let
+        // renderBlock fold it into the watch state on the render thread (TSan-clean; applied before this block's checks).
+        ctl->touch = [this] (int t) { pendingTouch[(size_t) t].store (true, std::memory_order_release); };
 
         in.assign ((size_t) std::max (cfg.blockSize, 64), 0.0f);
         outL = outR = in;
@@ -426,6 +428,7 @@ public:
             }
         }
         n = std::min (n, (int) in.size());
+        applyPendingTouches();   // touches from this block's events
 
         for (int t = 0; t < NT; ++t)
         {
@@ -490,6 +493,7 @@ public:
             }
         }
 
+        applyPendingTouches();   // touches from a message-thread action that ran while this block rendered
         runCheckers (n);
         for (int i = 0; i < n; ++i) pushRing (outL[(size_t) i]);
         feedDumps (n);
@@ -1036,6 +1040,18 @@ private:
     std::multimap<int64_t, Event> events;
     std::multimap<int64_t, std::function<void()>> inputEvents;
     std::array<Watch, NT> w;
+    std::array<std::atomic<bool>, NT> pendingTouch {};
+
+    void applyPendingTouches()
+    {
+        for (size_t t = 0; t < (size_t) NT; ++t)
+            if (pendingTouch[t].exchange (false, std::memory_order_acquire))
+            {
+                w[t].touched = true;
+                w[t].stable = 0;
+                w[t].settleUntil = pos + 2400;   // declick tails ring for ~5 ms
+            }
+    }
     std::vector<float> in, outL, outR, ring, expected;
     std::vector<Dump> dumps;
     int dumpsWritten = 0;
