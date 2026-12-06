@@ -3,12 +3,10 @@
 **A native macOS live looper for guitarists, written in C++17 with JUCE: four synced loop tracks, a hosted amp-sim
 plug-in chain, a MIDI foot-pedal workflow and a drum machine, built around a real-time-safe audio engine.**
 
-<!-- TODO(demo): record a 20-40 s screen capture with guitar audio (building a loop, adding a layer, switching a
-     group, a drum fill) and save it as docs/media/demo.gif (keep it under ~10 MB), or upload a video to the
-     GitHub release and link it here. Remove this comment and the "coming soon" line when done. -->
-![Stackr demo](docs/media/demo.gif)
+[![Stackr explainer: how it works in 66 seconds](docs/media/explainer.gif)](docs/media/stackr-explainer.mp4)
 
-*Demo clip coming soon.*
+*A 66-second animated explainer of how Stackr works ([full video, MP4](docs/media/stackr-explainer.mp4)).
+A live playing demo with guitar audio is still to come.*
 
 | Play screen | Groups | Drums |
 |---|---|---|
@@ -16,6 +14,51 @@ plug-in chain, a MIDI foot-pedal workflow and a drum machine, built around a rea
 
 > **Status:** v0.1.0, a personal project. It is used live by its author but has rough edges, and it has been
 > tested on one machine and one audio interface. macOS only. See [CHANGELOG.md](CHANGELOG.md).
+
+## How it works
+
+Stackr is a looper pedal that lives in your Mac. You plug your guitar into an audio interface, play a phrase, and
+Stackr repeats it while you play over the top. Each new layer locks in time with the first one.
+
+```mermaid
+flowchart LR
+    G["Guitar"] --> IO["Audio interface<br/>(Core Audio, 64-sample buffers)"]
+    IO --> TONE["Tone chain<br/>your AU / VST3 amp sim"]
+    TONE --> L1["Track 1"] & L2["Track 2"] & L3["Track 3"] & L4["Track 4"]
+    L1 & L2 & L3 & L4 --> MIX["Mix<br/>volume · mute · solo"]
+    DR["Drums + click"] -. "added after the loopers,<br/>never recorded" .-> MIX
+    MIX --> OUT["Speakers / headphones"]
+```
+
+1. **Your tone first.** The guitar goes through the amp-sim plug-in you pick (e.g. Guitar Rig 7) *before* the
+   loopers, so every loop sounds exactly like what you heard while playing it.
+2. **The first loop sets the length.** Tap a pedal to record, tap again to close the loop. That length becomes the
+   master loop that everything else follows.
+3. **Every other layer snaps to it.** Press a bit early and the track waits (*armed*) and starts exactly on the next
+   loop point. Press up to 80 ms late and it still starts on the beat: Stackr keeps a short buffer of what you just
+   played and fills in the start. Stops snap to a whole number of master loops, and the interface and plug-in
+   latency is compensated so layers line up with what you heard.
+4. **Overdub, undo, redo.** Tap a playing track to overdub on top of it; undo removes the last layer.
+5. **Arrange songs with groups.** Put tracks in groups A-D:
+
+   | Mode | What it does | Typical use |
+   |---|---|---|
+   | **Free** | Plays alongside everything, never stopped by other groups | A bass line or pad under the whole song |
+   | **Exclusive** | One exclusive group at a time; starting one hands over from the other | Verse ↔ chorus |
+   | **Step** | Plays its turn (N times), then hands over to the next step, by pedal or automatically | Intro → verse → chorus → outro |
+
+   Changes happen at the loop end, on the next bar or instantly, and the outgoing loops can cut, fade or ring out.
+6. **Drums and click stay out of your loops.** The metronome, count-in and drum machine are mixed in *after* the
+   loopers have taken the input, so they can never be recorded by accident.
+7. **Play hands-free.** Learn any MIDI foot controller by pressing a button. Each button gets three gestures
+   (tap, hold, double-tap), each mapped to any action. Devices can be unplugged and plugged back in mid-set.
+8. **Save it as a song.** A song keeps its tones, groups, drums, tempo and pedal layout; sessions save as `.stackr`
+   bundles with one WAV per track.
+
+Behind the stage view, the audio engine follows strict real-time rules: no allocation, no locks and no system calls
+in the audio callback, with threads talking through lock-free atomics. Plug-ins are scanned in a separate process,
+so one that crashes can't take the app down. See [Engineering highlights](#engineering-highlights) below and
+[ARCHITECTURE.md](ARCHITECTURE.md) for the details.
 
 ## Features
 
@@ -143,13 +186,17 @@ Building from source avoids the Gatekeeper prompt.
 
 ## Roadmap
 
+v0.1 works on stage today, but there is plenty of room left. The engine was built so that new plug-ins and systems
+plug in around the real-time core without changing it: the tone chain, drum machine and group logic are each
+separate modules behind narrow interfaces.
+
 | Milestone | Scope |
 |---|---|
 | v0.2 Plugin breadth | Verified compatibility list of free plug-ins; host playhead/tempo/MIDI to plug-ins; optional stereo looping; off-thread plug-in loading |
 | v0.3 First-run experience | Setup wizard, splash and safe mode, unified Settings |
 | v0.4 Robustness | Double-buffered undo/redo, smaller loop memory footprint, interface hot-plug recovery, session autosave and crash restore |
 | v0.5 Tone without plug-ins | Built-in Neural Amp Modeler support |
-| Later | Developer ID signing and notarization, auto-updates, track sections |
+| Later | Track sections (drag a loop to split it into song parts), loop FX (reverse, one-shot, per-track effects), Developer ID signing and notarization, auto-updates |
 
 ## How it was built
 
