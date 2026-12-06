@@ -113,6 +113,8 @@ void InputPluginChain::processChunk (const float* inputMono, float* outL, float*
     graphBusy.store (true, std::memory_order_seq_cst);
     chunksStarted.store (chunk, std::memory_order_seq_cst);
     const float target = targetGain.load (std::memory_order_seq_cst);
+    if (forceIdle.load (std::memory_order_seq_cst))
+        currentGain = 0.0f;   // the message thread stopped waiting for a ramp: hard mute (audio had stalled anyway)
     const bool idle = currentGain <= 0.0f && target <= 0.0f;
 
     if (idle)
@@ -478,10 +480,15 @@ bool InputPluginChain::waitForGraphIdle (int timeoutMs)
 
         const auto elapsed = (int) (juce::Time::getMillisecondCounter() - start);
 
-        // Audio isn't running -- but only trust that if the audio thread is not inside a chunk (e.g. stuck
-        // in a plugin). If it isn't, any chunk it starts later will see the mute and skip the graph.
+        // Audio isn't running. Its gain may never have ramped down, so force the next chunk idle, then trust
+        // that only if the audio thread is not inside a chunk (e.g. stuck in a plugin): forceIdle is stored
+        // before graphBusy is read and a chunk sets graphBusy before reading forceIdle (all seq_cst), so a chunk
+        // we did not see as busy is guaranteed to see forceIdle. The caller clears forceIdle afterwards.
         if (elapsed >= grace && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
+        {
+            forceIdle.store (true, std::memory_order_seq_cst);
             return ! graphBusy.load (std::memory_order_seq_cst);
+        }
 
         if (elapsed >= timeoutMs)
             return false;
@@ -590,6 +597,7 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
     targetGain.store (0.0f, std::memory_order_seq_cst); // seq_cst: pairs with the audio thread's chunk numbering
     if (! waitForGraphIdle (muteWaitTimeoutMs))
     {
+        forceIdle.store (false, std::memory_order_release);
         targetGain.store (1.0f, std::memory_order_release);
         SwitchResult r;
         r.inPlace = true;
@@ -613,6 +621,7 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
     if (beforeUnmute)
         beforeUnmute();
 
+    forceIdle.store (false, std::memory_order_release);
     targetGain.store (1.0f, std::memory_order_release);
 
     SwitchResult r;

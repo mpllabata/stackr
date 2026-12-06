@@ -280,6 +280,9 @@ private:
     std::atomic<unsigned> chunksStarted { 0 };
     std::atomic<unsigned> lastIdleChunk { 0 };
     std::atomic<bool> graphBusy { false }; // audio thread is inside a chunk, up to the end of the graph call
+    // Set by the message thread when audio has not run for the grace period (stalled elsewhere, or stopped):
+    // the next chunk must skip the graph even though its gain never ramped down (it hard-mutes instead).
+    std::atomic<bool> forceIdle { false };
     float currentGain = 1.0f;
     float rampStepPerSample = 0.01f; // set in prepare()
     std::atomic<unsigned> loadGeneration { 0 };
