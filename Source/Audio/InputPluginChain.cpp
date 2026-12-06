@@ -53,7 +53,6 @@ void InputPluginChain::prepare (double sampleRate, int blockSize)
     currentGain = startGain;
     targetGain.store (startGain, std::memory_order_relaxed);
     publishedGain.store (startGain, std::memory_order_relaxed);
-    graphIdle.store (false, std::memory_order_relaxed);
 
     connectChainInOrder();
     prepared.store (true, std::memory_order_release);
@@ -105,18 +104,22 @@ void InputPluginChain::processChunk (const float* inputMono, float* outL, float*
         juce::FloatVectorOperations::clear (r, n);
     }
 
-    // Fully muted and staying muted: skip the graph entirely. The message thread relies on
-    // graphIdle to change plugin state without racing a plugin's processBlock (tone switching).
-    // acquire pairs with the message thread's release store of targetGain: plugin state written while
-    // muted is visible before the graph runs again.
-    const float target = targetGain.load (std::memory_order_acquire);
+    // Fully muted and staying muted: skip the graph entirely. The message thread relies on this to
+    // change plugin state without racing a plugin's processBlock (tone switching): mark the chunk busy
+    // and number it *before* reading targetGain (seq_cst), so a chunk the message thread counts as
+    // "started after I muted" is guaranteed to see the mute. The target load also acquires plugin
+    // state written while muted before the graph runs again.
+    const unsigned chunk = chunksStarted.load (std::memory_order_relaxed) + 1; // audio thread is the only writer
+    graphBusy.store (true, std::memory_order_seq_cst);
+    chunksStarted.store (chunk, std::memory_order_seq_cst);
+    const float target = targetGain.load (std::memory_order_seq_cst);
     const bool idle = currentGain <= 0.0f && target <= 0.0f;
-    graphIdle.store (idle, std::memory_order_release);
 
     if (idle)
     {
         juce::FloatVectorOperations::clear (l, n);
         juce::FloatVectorOperations::clear (r, n);
+        lastIdleChunk.store (chunk, std::memory_order_release);
     }
     else
     {
@@ -124,11 +127,10 @@ void InputPluginChain::processChunk (const float* inputMono, float* outL, float*
         // accepted exception to the app's normal RT guarantee (see class doc).
         // The view aliases our pre-allocated scratch memory (no allocation) and has
         // exactly n samples, so the graph never processes more than the host gave us.
-        graphBusy.store (true, std::memory_order_release);
         juce::AudioBuffer<float> view (scratchPtrs, 2, n);
         graph.processBlock (view, scratchMidi);
-        graphBusy.store (false, std::memory_order_release);
     }
+    graphBusy.store (false, std::memory_order_release);
 
     // Mute-swap-unmute: linear ramp towards whatever the message thread last requested.
 
@@ -461,6 +463,9 @@ int InputPluginChain::idleGraceMs() const noexcept
 
 bool InputPluginChain::waitForGraphIdle (int timeoutMs)
 {
+    // Caller has already stored targetGain = 0 (seq_cst). Any chunk numbered after `muteChunk` read
+    // that target; if it also skipped the graph, the graph is stopped and stays stopped while muted.
+    const auto muteChunk = chunksStarted.load (std::memory_order_seq_cst);
     const auto start = juce::Time::getMillisecondCounter();
     const auto blocksAtStart = blocksProcessed.load (std::memory_order_relaxed);
     const int grace = idleGraceMs();
@@ -468,14 +473,15 @@ bool InputPluginChain::waitForGraphIdle (int timeoutMs)
 
     for (;;)
     {
-        if (graphIdle.load (std::memory_order_acquire))
+        if ((int) (lastIdleChunk.load (std::memory_order_acquire) - muteChunk) > 0)
             return true;
 
         const auto elapsed = (int) (juce::Time::getMillisecondCounter() - start);
 
-        // Audio isn't running -- but only trust that if the audio thread is not stuck inside a plugin.
+        // Audio isn't running -- but only trust that if the audio thread is not inside a chunk (e.g. stuck
+        // in a plugin). If it isn't, any chunk it starts later will see the mute and skip the graph.
         if (elapsed >= grace && blocksProcessed.load (std::memory_order_relaxed) == blocksAtStart)
-            return ! graphBusy.load (std::memory_order_acquire);
+            return ! graphBusy.load (std::memory_order_seq_cst);
 
         if (elapsed >= timeoutMs)
             return false;
@@ -581,7 +587,7 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
 
     // Mute and wait until the audio thread has stopped running the graph. If that can't be confirmed
     // (stalled audio thread / timeout) we must NOT touch plugin state: put the gain back and fail.
-    targetGain.store (0.0f, std::memory_order_release);
+    targetGain.store (0.0f, std::memory_order_seq_cst); // seq_cst: pairs with the audio thread's chunk numbering
     if (! waitForGraphIdle (muteWaitTimeoutMs))
     {
         targetGain.store (1.0f, std::memory_order_release);
@@ -607,7 +613,6 @@ void InputPluginChain::switchToPreset (const Preset& preset, std::function<void 
     if (beforeUnmute)
         beforeUnmute();
 
-    graphIdle.store (false, std::memory_order_release);
     targetGain.store (1.0f, std::memory_order_release);
 
     SwitchResult r;

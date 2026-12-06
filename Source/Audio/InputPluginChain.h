@@ -272,10 +272,14 @@ private:
     std::atomic<float> publishedGain { 1.0f };
     std::atomic<unsigned> blocksProcessed { 0 };
     std::atomic<bool> prepared { false };
-    // Audio thread: true while it is skipping the graph (muted at gain 0 and target 0). Lets the message
-    // thread change plugin state without racing the plugin's processBlock.
-    std::atomic<bool> graphIdle { false };
-    std::atomic<bool> graphBusy { false }; // audio thread is inside graph.processBlock right now
+    // Idle handshake (tone switching), so the message thread can change plugin state without racing the
+    // plugin's processBlock. The audio thread numbers each chunk (chunksStarted, bumped before it reads
+    // targetGain) and records the last chunk that skipped the graph (lastIdleChunk). A chunk that started
+    // after the message thread muted and still skipped the graph proves the graph has stopped for good.
+    // seq_cst on graphBusy / chunksStarted / targetGain makes "mute, then check" race-free (store-load).
+    std::atomic<unsigned> chunksStarted { 0 };
+    std::atomic<unsigned> lastIdleChunk { 0 };
+    std::atomic<bool> graphBusy { false }; // audio thread is inside a chunk, up to the end of the graph call
     float currentGain = 1.0f;
     float rampStepPerSample = 0.01f; // set in prepare()
     std::atomic<unsigned> loadGeneration { 0 };
