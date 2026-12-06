@@ -963,6 +963,15 @@ void testStepSequence()
         s.runTo (3000, 100);
         assert (s.changes() == 0);
     }
+    // ...nor while one is armed to start on the next boundary (advancing would cancel the arm and drop the press)
+    {
+        Sim s (stepsABC (0, AfterRepeats::NextStep, Advance::Auto, EndOfList::Stop)); initSteps (s);
+        s.setTrack (3, LoopState::Armed, 0);
+        s.cfg.groupOf = { 0, 1, 2, 0 };
+        auto c = s.cfg; s.ctl.publish (c);
+        s.runTo (3000, 100);
+        assert (s.changes() == 0);
+    }
     // The cycle track is the LONGEST playing track of the group
     {
         GroupsConfig c;

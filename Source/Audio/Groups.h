@@ -917,7 +917,7 @@ public:
             {
                 counted = true;
                 done = std::min (done + 1, MAX_REPEAT_COUNT);
-                if (cfg.advance == Advance::Auto && rep > 0 && done >= rep && ! pendingReq && ! anyRecording (cfg, cur, tv))
+                if (cfg.advance == Advance::Auto && rep > 0 && done >= rep && ! pendingReq && ! anyRecordingOrArmed (cfg, cur, tv))
                 {
                     const auto r = autoAdvance (cfg, cur, has);
                     if (r.kind == StepKind::Go && r.target == cur)
@@ -1096,10 +1096,13 @@ private:
                 return true;
         return false;
     }
-    static bool anyRecording (const GroupsConfig& c, int group, const TrackViews& tv) noexcept
+    // Auto-advance waits for a take in the live step: one being recorded, or one armed to start on the next
+    // boundary (a record press during the count wins; advancing would cancel the arm and drop the press).
+    static bool anyRecordingOrArmed (const GroupsConfig& c, int group, const TrackViews& tv) noexcept
     {
         for (int t = 0; t < MAX_TRACKS; ++t)
-            if (c.groupOf[(size_t) t] == group && tv[(size_t) t].state == LoopState::Recording)
+            if (c.groupOf[(size_t) t] == group
+                && (tv[(size_t) t].state == LoopState::Recording || tv[(size_t) t].state == LoopState::Armed))
                 return true;
         return false;
     }
