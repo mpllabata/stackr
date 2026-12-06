@@ -230,6 +230,7 @@ void LoopEngine::processBlock (const float* input,
 
     // A recording just closed into a loop: fade its head and tail so the
     // wrap-around seam never jumps. Retried next block if undo/redo holds the lock.
+    const LoopState previousState = lastProcessedState;
     const bool recordingJustClosed = lastProcessedState == LoopState::Recording
                                      && (state == LoopState::Playing || state == LoopState::Overdubbing);
     if (recordingJustClosed && tryLock.isLocked()
@@ -341,6 +342,26 @@ void LoopEngine::processBlock (const float* input,
         case LoopState::Stopped:
         default:
         {
+            // Stopped straight out of an overdub (Space / stop-all): there is no Playing block to run the
+            // punch-out ramp, so write a short one here, or the layer would end in a step (a click every pass).
+            if (state == LoopState::Stopped && previousState == LoopState::Overdubbing && overdubEnvelope > 0.0f
+                && tryLock.isLocked() && input != nullptr && loopLengthSamples > 0)
+            {
+                const int64_t len = loopLengthSamples;
+                const int n = static_cast<int> (std::min<int64_t> ({ static_cast<int64_t> (numSamples),
+                                                                     static_cast<int64_t> (declickSamples), len }));
+                int64_t w = currentPlayPos - overdubShift;
+                if (w < 0)
+                    w += len;
+                const float start = overdubEnvelope;
+                for (int i = 0; i < n; ++i)
+                {
+                    const float g = start * (1.0f - static_cast<float> (i + 1) / static_cast<float> (n));
+                    loopWrite[w] += input[i] * inputGain * g;
+                    if (++w >= len)
+                        w = 0;
+                }
+            }
             overdubEnvelope = 0.0f;
             sectionGain = sectionTarget = 1.0f;   // no fade can be pending while not playing
             wrapFade = 0;
@@ -705,7 +726,14 @@ void LoopEngine::applySeamFades()
 {
     // Fade the tail of what was actually recorded (a quantized loop may be
     // padded with silence after it, or truncated before it).
-    const int64_t audibleEnd = std::min (recordedSamples, loopLengthSamples);
+    int64_t audibleEnd = std::min (recordedSamples, loopLengthSamples);
+    if (closedAt >= 0 && closedAt < audibleEnd)
+    {
+        // The audio thread recorded past the point where the message thread closed the take (and possibly after
+        // it zero-filled from there). Drop the overrun -- at most a block or two -- so the take ends at the close.
+        juce::FloatVectorOperations::clear (liveLoop + closedAt, static_cast<int> (audibleEnd - closedAt));
+        audibleEnd = closedAt;
+    }
     const int fade = static_cast<int> (std::min<int64_t> (declickSamples, audibleEnd / 4));
     if (fade < 2)
         return;
@@ -865,6 +893,7 @@ void LoopEngine::prepareRecording (int64_t targetLength)
     maxLoopSamples = std::clamp<int64_t> (targetLength, 0, static_cast<int64_t> (loopBuf.getNumSamples()));
 
     recordedSamples = 0;
+    closedAt = -1;
     usedSamples = 0;
     layerSnapshots.clear();
 
@@ -885,10 +914,11 @@ bool LoopEngine::abortZeroLengthTake()
 
 void LoopEngine::stopRecordingAndPlay (bool captureSnapshot)
 {
-    loopLengthSamples = static_cast<int64_t> (recordedSamples);
+    closedAt = recordedSamples;
+    loopLengthSamples = closedAt;
     if (abortZeroLengthTake())
         return;
-    usedSamples = loopLengthSamples;   // loopLengthSamples == recordedSamples here
+    usedSamples = loopLengthSamples;   // loopLengthSamples == closedAt here
 
     // Store loopLength BEFORE loopState (correct ordering: audio thread reads loopLength
     // after seeing loopState == Playing)
@@ -915,12 +945,15 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
         stopRecordingAndPlay();
         return;
     }
+    // Read the audio thread's count ONCE: it keeps recording until it sees the state change below.
+    const int64_t recorded = recordedSamples;
+    closedAt = recorded;
     // Any whole number of master loops that fits the buffer (no fixed multiplier cap).
     const int64_t fits = masterLength > 0 ? static_cast<int64_t> (loopBuf.getNumSamples()) / masterLength : 1;
     const int cap = static_cast<int> (std::clamp<int64_t> (std::min<int64_t> (fits, maxMultiplier), 1, std::numeric_limits<int>::max()));
     const int64_t mult = nearest && masterLength > 0
-                             ? std::clamp<int64_t> ((recordedSamples + masterLength / 2) / masterLength, 1, cap)
-                             : quantizedMultiplier (recordedSamples, masterLength, cap);
+                             ? std::clamp<int64_t> ((recorded + masterLength / 2) / masterLength, 1, cap)
+                             : quantizedMultiplier (recorded, masterLength, cap);
     loopLengthSamples = masterLength * mult;
 
     // Clamp to what we actually have buffer space for
@@ -929,14 +962,15 @@ void LoopEngine::stopRecordingQuantized (int64_t masterLength, int maxMultiplier
     if (abortZeroLengthTake())
         return;
 
-    // Zero-fill any gap between what was recorded and the quantized length
-    if (recordedSamples < loopLengthSamples)
+    // Zero-fill any gap between what was recorded and the quantized length. A block the audio thread is still
+    // recording may land in [recorded, ...) meanwhile; applySeamFades() re-clears that overrun on the audio thread.
+    if (recorded < loopLengthSamples)
     {
-        loopBuf.clear (0, static_cast<int> (recordedSamples),
-                       static_cast<int> (loopLengthSamples - recordedSamples));
+        loopBuf.clear (0, static_cast<int> (recorded),
+                       static_cast<int> (loopLengthSamples - recorded));
     }
 
-    usedSamples = std::max<int64_t> (loopLengthSamples, recordedSamples);
+    usedSamples = std::max<int64_t> (loopLengthSamples, recorded);
 
     trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
@@ -969,18 +1003,20 @@ void LoopEngine::stopRecordingToGrid (int64_t unitSamples, int maxUnits)
     }
     const auto bufCap = static_cast<int64_t> (loopBuf.getNumSamples());
     const int64_t cappedUnits = unitSamples > 0 ? std::max<int64_t> (1, std::min<int64_t> (maxUnits, bufCap / unitSamples)) : 1;
-    loopLengthSamples = unitSamples * quantizedMultiplier (recordedSamples, unitSamples, (int) cappedUnits);
+    const int64_t recorded = recordedSamples;   // read once (see stopRecordingQuantized)
+    closedAt = recorded;
+    loopLengthSamples = unitSamples * quantizedMultiplier (recorded, unitSamples, (int) cappedUnits);
     if (loopLengthSamples > bufCap)
         loopLengthSamples = bufCap;
     if (abortZeroLengthTake())
         return;
 
     // Stopped early: the rest of the last bar is silence.
-    if (recordedSamples < loopLengthSamples)
-        loopBuf.clear (0, static_cast<int> (recordedSamples),
-                       static_cast<int> (loopLengthSamples - recordedSamples));
+    if (recorded < loopLengthSamples)
+        loopBuf.clear (0, static_cast<int> (recorded),
+                       static_cast<int> (loopLengthSamples - recorded));
 
-    usedSamples = std::max<int64_t> (loopLengthSamples, recordedSamples);
+    usedSamples = std::max<int64_t> (loopLengthSamples, recorded);
     trackState.loopLength.store (loopLengthSamples, std::memory_order_relaxed);
 
     trackState.alignToRecorded.store (true, std::memory_order_release);
@@ -1097,8 +1133,11 @@ void LoopEngine::cancelOverdub()
         return;
 
     const bool ghosted = captureGhostIfSounding();   // declick: the discarded layer fades out instead of vanishing
-    trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                std::memory_order_release);
+    // CAS, not a store: a group change on the audio thread may have just stopped this track (Overdubbing ->
+    // Stopped), and the cancel must not start it again. The layer is discarded either way.
+    int expected = static_cast<int> (LoopState::Overdubbing);
+    trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                  std::memory_order_acq_rel, std::memory_order_acquire);
     trackState.discardOverdubRamp.store (true, std::memory_order_release);
 
     {
@@ -1252,8 +1291,10 @@ void LoopEngine::undoOverdub()
     const bool wasOverdubbing = st == LoopState::Overdubbing;
     if (wasOverdubbing)
     {
-        trackState.loopState.store (static_cast<int> (LoopState::Playing),
-                                    std::memory_order_release);
+        // CAS, not a store (see cancelOverdub): never restart a track the audio thread has just stopped.
+        int expected = static_cast<int> (LoopState::Overdubbing);
+        trackState.loopState.compare_exchange_strong (expected, static_cast<int> (LoopState::Playing),
+                                                      std::memory_order_acq_rel, std::memory_order_acquire);
         trackState.discardOverdubRamp.store (true, std::memory_order_release);
     }
     // Playing stays Playing, Stopped stays Stopped (undo never starts playback).

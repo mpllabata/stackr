@@ -249,6 +249,10 @@ private:
 
     RelaxedInt64 loopLengthSamples;   // AUD-M4: written by either thread (audio auto-close / message close), read by both
     RelaxedInt64 recordedSamples;
+    // Message thread: recordedSamples as read when it closed the take (-1 = none). Published by the loopState
+    // release store; the audio thread may record a little past it before it sees the close, and
+    // applySeamFades() drops that overrun so the take ends (and is faded) exactly here.
+    int64_t closedAt = -1;
     int64_t usedSamples = 0;          // message thread only
     RelaxedInt64 maxLoopSamples;
 

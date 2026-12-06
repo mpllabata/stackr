@@ -325,6 +325,38 @@ int main()
             assert (nearlyEqual (engine.getLoopBuffer().getSample (0, i), base[(size_t) i]));
     }
 
+    // ---- stop() straight out of an overdub still ramps the layer out (no step baked into the loop) ----
+    {
+        TrackState state;
+        LoopEngine engine (state);
+        engine.prepare (48000.0);
+        engine.startRecording();
+        std::vector<float> zeros (100, 0.0f), ones (100, 1.0f);
+        for (int b = 0; b < 10; ++b)
+        {
+            StereoOutput o (100);
+            engine.processBlock (zeros.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+        }
+        engine.stopRecordingAndPlay();                 // a silent 1000-sample loop
+        engine.startOverdub();
+        for (int b = 0; b < 5; ++b)                    // overdub a constant 1.0 past the punch-in ramp
+        {
+            StereoOutput o (100);
+            engine.processBlock (ones.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+        }
+        engine.stop();                                 // Space / stop-all mid-overdub
+        for (int b = 0; b < 2; ++b)
+        {
+            StereoOutput o (100);
+            engine.processBlock (ones.data(), o.ptrs, 2, 100, 1.0f, 1.0f, 0.0f);
+        }
+        assert (engine.getState() == LoopState::Stopped);
+        float maxStep = 0.0f;
+        for (int i = 1; i < 1000; ++i)
+            maxStep = std::max (maxStep, std::fabs (engine.getLoopBuffer().getSample (0, i) - engine.getLoopBuffer().getSample (0, i - 1)));
+        assert (maxStep < 0.05f);                      // was a 1.0 step where the overdub was cut
+    }
+
     // ---- Playback gain scales playback output only -- never what is recorded
     // or overdubbed into the loop. ----
     {
