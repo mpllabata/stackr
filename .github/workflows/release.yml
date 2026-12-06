@@ -1,0 +1,49 @@
+name: Release
+
+# Builds a Universal (arm64 + x86_64) Release Stackr.app on a tag push and attaches the zip to a
+# GitHub Release. Run it by hand for an existing tag from the Actions tab.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (e.g. v0.1.1)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+          submodules: recursive
+      - name: Build and zip
+        env:
+          CMAKE_EXTRA_ARGS: -DCMAKE_OSX_ARCHITECTURES=arm64;x86_64
+        run: scripts/package-release.sh "${TAG#v}"
+      - name: Check the app is Universal
+        run: lipo -archs build-release/MiggyLoops_artefacts/Release/Stackr.app/Contents/MacOS/Stackr
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          Universal build (Apple silicon and Intel), macOS 14+.
+
+          **First launch:** this build is ad-hoc signed, not notarized. Unzip, move `Stackr.app` to Applications,
+          then right-click it and choose **Open** (or use System Settings > Privacy & Security > **Open Anyway**).
+          See the README's *First launch on macOS* section and [CHANGELOG.md](CHANGELOG.md).
+          NOTES
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.zip --clobber
+          else
+            gh release create "$TAG" dist/*.zip --title "Stackr $TAG" --notes-file notes.md
+          fi

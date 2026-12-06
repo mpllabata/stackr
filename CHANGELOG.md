@@ -6,6 +6,23 @@ All notable changes to Stackr are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Tone switching race:** an in-place tone switch could load the new preset while the hosted plug-in was still
+  processing audio (a stale "graph idle" flag), which could click or upset the plug-in. The audio thread now numbers
+  its blocks and the switch only proceeds once a block that started after the mute has skipped the plug-in.
+  If audio had stalled, the next block is now hard-muted instead of running the plug-in un-ramped.
+- **Stop during an overdub** baked a click into the loop (no punch-out ramp); it now ramps out like a normal
+  overdub end.
+- **Closing a synced recording** could cut or overwrite the last block the audio thread was still recording, and
+  fade the seam in the wrong place; the take now ends and is faded exactly where it was closed.
+- **Cancel/undo during an overdub** could restart a track that a group change had just stopped.
+- **Step groups on Auto** skipped ahead and dropped a record press armed in the live step near its last repeat.
+
+### Added
+- Release workflow: tagging `v*` builds a Universal (Apple silicon + Intel) app in CI and attaches it to a GitHub
+  Release; the bundle is now ad-hoc signed as a whole.
+- ThreadSanitizer CI job also runs the tone-switching tests.
+
 ## [0.1.0] - first public release
 
 First public release. Developed privately from February to December 2026; the milestones below are the

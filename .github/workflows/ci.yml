@@ -52,7 +52,7 @@ jobs:
           # plus a SpinLock, so only the engine-level suites are run, and failures do not block the build.
           - name: tsan
             flags: "-fsanitize=thread"
-            tests: "LoopEngine|GroupsEngine|TempoEngine|SessionEngine|VirtualGig"
+            tests: "LoopEngine|GroupsEngine|TempoEngine|SessionEngine|VirtualGig|ToneTests"
             experimental: true
     steps:
       - uses: actions/checkout@v4

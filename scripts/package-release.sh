@@ -16,10 +16,17 @@ APP="$BUILD_DIR/MiggyLoops_artefacts/Release/Stackr.app"
 OUT_DIR="dist"
 ZIP="$OUT_DIR/Stackr-$VERSION-macos-unsigned.zip"
 
-cmake -B "$BUILD_DIR" -G Xcode
+# CMAKE_EXTRA_ARGS lets CI add e.g. -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" for a Universal build.
+# shellcheck disable=SC2086
+cmake -B "$BUILD_DIR" -G Xcode ${CMAKE_EXTRA_ARGS:-}
 cmake --build "$BUILD_DIR" --config Release --target MiggyLoops
 
 [ -d "$APP" ] || { echo "error: $APP not found" >&2; exit 1; }
+
+# The Xcode project has signing disabled; ad-hoc sign the whole bundle so a downloaded copy gets the
+# normal "unidentified developer" Gatekeeper prompt instead of "damaged".
+codesign --force --deep --sign - "$APP"
+codesign --verify --deep --strict "$APP"
 
 mkdir -p "$OUT_DIR"
 rm -f "$ZIP"

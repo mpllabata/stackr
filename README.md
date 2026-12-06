@@ -1,5 +1,10 @@
 # Stackr
 
+[![CI](https://github.com/mpllabata/stackr/actions/workflows/ci.yml/badge.svg)](https://github.com/mpllabata/stackr/actions/workflows/ci.yml)
+[![License: AGPL v3](https://img.shields.io/badge/license-AGPL--3.0-blue.svg)](LICENSE)
+![Platform: macOS](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)
+![C++17 · JUCE 8](https://img.shields.io/badge/C%2B%2B17-JUCE%208-orange)
+
 **A native macOS live looper for guitarists, written in C++17 with JUCE: four synced loop tracks, a hosted amp-sim
 plug-in chain, a MIDI foot-pedal workflow and a drum machine, built around a real-time-safe audio engine.**
 
