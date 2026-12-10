@@ -17,7 +17,7 @@ A live playing demo with guitar audio is still to come.*
 |---|---|---|
 | ![Play screen](docs/screenshots/play-screen.png) | ![Groups](docs/screenshots/groups-page.png) | ![Drums](docs/screenshots/drums-page.png) |
 
-> **Status:** v0.1.0, a personal project. It is used live by its author but has rough edges, and it has been
+> **Status:** v0.1.1, a personal project. It is used live by its author but has rough edges, and it has been
 > tested on one machine and one audio interface. macOS only. See [CHANGELOG.md](CHANGELOG.md).
 
 ## How it works

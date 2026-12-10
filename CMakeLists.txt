@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(MiggyLoops VERSION 0.1.0)
+project(MiggyLoops VERSION 0.1.1)
 enable_language(OBJCXX)   # MicPermission.mm (APP-M6)
 
 set(CMAKE_CXX_STANDARD 17)

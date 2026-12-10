@@ -6,6 +6,8 @@ All notable changes to Stackr are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-10
+
 ### Fixed
 - **Tone switching race:** an in-place tone switch could load the new preset while the hosted plug-in was still
   processing audio (a stale "graph idle" flag), which could click or upset the plug-in. The audio thread now numbers
